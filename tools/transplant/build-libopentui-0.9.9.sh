@@ -40,7 +40,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 OPENTUI_VERSION="0.9.9"
-OPENTUI_COMMIT="ff939592dc7bd102a4665bf340c4960b868b306b"
+OPENTUI_COMMIT="c93d6f5a57c6d206399d2506aa7e05153b88ffd5"
 ZIG_VERSION="0.17.1"
 
 # --- configurable locations (override via env) ---------------------------------

@@ -1,4 +1,4 @@
-# android-bionic-0.9.9 — build OpenTUI 0.9.9 (git ff939592dc7bd102a4665bf340c4960b868b306b)
+# android-bionic-0.9.9 — build OpenTUI 0.9.9 (git c93d6f5a57c6d206399d2506aa7e05153b88ffd5)
 # packages/native for aarch64-linux-android (Termux/bionic). Apply with
 # `patch -p1` at the OpenTUI source root before building; verified by
 # tools/transplant/build-libopentui-0.9.9.sh (CI runs it with the NDK sysroot).
