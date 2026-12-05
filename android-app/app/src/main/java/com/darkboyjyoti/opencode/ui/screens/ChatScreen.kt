@@ -26,12 +26,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -43,6 +46,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -99,16 +103,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.darkboyjyoti.opencode.data.ChatMessage
 import com.darkboyjyoti.opencode.data.ChatPart
 import com.darkboyjyoti.opencode.data.TermuxBridge
@@ -123,6 +133,7 @@ import com.darkboyjyoti.opencode.ui.theme.CoralError
 import com.darkboyjyoti.opencode.ui.theme.EmeraldOk
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
 import com.darkboyjyoti.opencode.ui.theme.VioletSkill
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -140,6 +151,8 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     val clipboard = LocalClipboardManager.current
+    val density = LocalDensity.current
+    val isKeyboardOpen = WindowInsets.ime.getBottom(density) > 0
 
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -150,19 +163,51 @@ fun ChatScreen(
     }
 
     val hasLiveItem = state.streamingText.isNotEmpty() || state.streamingReasoning.isNotEmpty() || state.isCurrentSessionBusy
-    val totalItems = state.messages.size + if (hasLiveItem) 1 else 0
+    // +1 for the "bottom_anchor" sentinel item so scrolling always reaches the absolute bottom of tall messages
+    val bottomAnchorIndex = state.messages.size + (if (hasLiveItem) 1 else 0)
 
-    val isAtBottom by remember(totalItems) {
+    // Smart Claude-style sticky-bottom scroll: instantly yields when user scrolls up!
+    var userPinnedToBottom by remember(state.currentSession?.id) { mutableStateOf(true) }
+
+    val isAnchorVisible by remember {
         derivedStateOf {
-            val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            totalItems == 0 || lastVisible >= (totalItems - 2).coerceAtLeast(0)
+            val visible = listState.layoutInfo.visibleItemsInfo
+            visible.isEmpty() || visible.any { it.key == "bottom_anchor" }
         }
     }
 
-    LaunchedEffect(state.messages.size, state.streamingText.length, state.streamingReasoning.length, state.isCurrentSessionBusy) {
-        if (totalItems > 0 && isAtBottom) {
-            listState.animateScrollToItem(totalItems - 1)
+    // Re-pin if user manually scrolls all the way back down to the anchor
+    LaunchedEffect(isAnchorVisible, listState.isScrollInProgress) {
+        if (isAnchorVisible && !listState.isScrollInProgress) {
+            userPinnedToBottom = true
+        }
+    }
+
+    val nestedScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // Positive Y drag = user scrolling UP toward older messages -> immediately stop auto-scroll!
+                if (source == NestedScrollSource.UserInput && available.y > 4f) {
+                    userPinnedToBottom = false
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    // Smoothly follow new messages & throttled streaming deltas ONLY when userPinnedToBottom is true
+    LaunchedEffect(state.messages.size) {
+        if (userPinnedToBottom && state.messages.isNotEmpty()) {
+            listState.scrollToItem(bottomAnchorIndex)
+        }
+    }
+
+    LaunchedEffect(state.streamingText.length, state.streamingReasoning.length) {
+        if (userPinnedToBottom && !listState.isScrollInProgress && (state.streamingText.isNotEmpty() || state.streamingReasoning.isNotEmpty())) {
+            delay(80)
+            if (userPinnedToBottom && !listState.isScrollInProgress) {
+                listState.scrollToItem(bottomAnchorIndex)
+            }
         }
     }
 
@@ -173,7 +218,7 @@ fun ChatScreen(
             .statusBarsPadding()
             .imePadding(),
     ) {
-        // Claude-style Top Bar with circular elevated buttons
+        // Claude-style Top Bar with Menu on left, Title in center, Diff + New Chat on right
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -188,7 +233,7 @@ fun ChatScreen(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
@@ -213,11 +258,15 @@ fun ChatScreen(
                 )
             }
 
-            if (state.connection == ConnectionState.CONNECTED && state.currentSession != null && state.messages.isNotEmpty()) {
-                CircularChromeButton(onClick = { vm.openSessionDiff() }) {
-                    Icon(Icons.Rounded.Difference, contentDescription = "Diff", tint = colors.onSurface, modifier = Modifier.size(20.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (state.connection == ConnectionState.CONNECTED && state.currentSession != null && state.messages.isNotEmpty()) {
+                    CircularChromeButton(onClick = { vm.openSessionDiff() }) {
+                        Icon(Icons.Rounded.Difference, contentDescription = "Diff", tint = colors.onSurface, modifier = Modifier.size(19.dp))
+                    }
                 }
-            } else {
                 val canNew = !state.isBlankChat
                 CircularChromeButton(
                     onClick = { if (canNew) vm.startFreshBlankChat() },
@@ -233,7 +282,7 @@ fun ChatScreen(
             }
         }
 
-        // Main Claude Rounded-Top Surface Sheet (flows seamlessly into bottom nav bar!)
+        // Main Claude Rounded-Top Surface Sheet (flows seamlessly all the way to bottom edge)
         Surface(
             color = colors.surface,
             shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
@@ -249,7 +298,10 @@ fun ChatScreen(
                 ) {
                     when {
                         state.needsPasswordSetup -> {
-                            FirstOpenPasswordSetupCard(vm = vm)
+                            EmptyChatHero(
+                                serverVersion = state.serverInfo?.version.orEmpty(),
+                                onOpenConnect = { vm.navigate(AppScreen.CONNECT) },
+                            )
                         }
                         state.connection != ConnectionState.CONNECTED -> {
                             DisconnectedOnboardingCard(
@@ -257,6 +309,17 @@ fun ChatScreen(
                                 vm = vm,
                                 onRequestTermuxPermission = onRequestTermuxPermission,
                             )
+                        }
+                        state.isLoadingMessages -> {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    CircularProgressIndicator(color = colors.primary, strokeWidth = 2.5.dp)
+                                    Text("Loading conversation...", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                }
+                            }
                         }
                         state.messages.isEmpty() && !hasLiveItem -> {
                             EmptyChatHero(
@@ -269,7 +332,9 @@ fun ChatScreen(
                                 state = listState,
                                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 28.dp),
                                 verticalArrangement = Arrangement.spacedBy(20.dp),
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .nestedScroll(nestedScrollConnection),
                             ) {
                                 items(state.messages, key = { it.id }) { msg ->
                                     MessageItem(msg = msg, showReasoning = state.settings.showReasoning)
@@ -290,7 +355,7 @@ fun ChatScreen(
                                                     id = "live_stream",
                                                     type = "assistant",
                                                     agent = state.currentSession?.agent,
-                                                    modelId = state.currentSession?.model?.id,
+                                                    modelId = state.resolvedModelLabel,
                                                     parts = liveParts,
                                                     isStreaming = true,
                                                 ),
@@ -299,16 +364,20 @@ fun ChatScreen(
                                         } else {
                                             TypingIndicatorRow(
                                                 agent = state.currentSession?.agent ?: "opencode",
-                                                modelId = state.currentSession?.model?.id,
+                                                modelId = state.resolvedModelLabel,
                                             )
                                         }
                                     }
+                                }
+                                // Sentinel anchor item so Scroll-to-Bottom ALWAYS reaches the very bottom of tall messages
+                                item(key = "bottom_anchor") {
+                                    Spacer(Modifier.height(2.dp))
                                 }
                             }
 
                             // Claude-style Floating Scroll-to-Bottom Button (↓)
                             androidx.compose.animation.AnimatedVisibility(
-                                visible = !isAtBottom && totalItems > 1,
+                                visible = !isAnchorVisible && state.messages.isNotEmpty(),
                                 enter = fadeIn() + scaleIn(initialScale = 0.85f),
                                 exit = fadeOut() + scaleOut(targetScale = 0.85f),
                                 modifier = Modifier
@@ -324,8 +393,9 @@ fun ChatScreen(
                                         .border(1.dp, colors.outline, CircleShape)
                                         .clip(CircleShape)
                                         .clickable {
+                                            userPinnedToBottom = true
                                             scope.launch {
-                                                if (totalItems > 0) listState.animateScrollToItem(totalItems - 1)
+                                                listState.animateScrollToItem(bottomAnchorIndex)
                                             }
                                         },
                                 ) {
@@ -365,7 +435,7 @@ fun ChatScreen(
                             .border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
                     ) {
                         LazyColumn(
-                            modifier = Modifier.heightIn(max = 240.dp),
+                            modifier = Modifier.heightIn(max = 220.dp),
                             contentPadding = PaddingValues(vertical = 6.dp),
                         ) {
                             items(filteredCommands, key = { it.name }) { cmd ->
@@ -462,7 +532,12 @@ fun ChatScreen(
                     shadowElevation = 2.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .padding(
+                            start = 14.dp,
+                            end = 14.dp,
+                            top = 6.dp,
+                            bottom = if (isKeyboardOpen) 10.dp else 6.dp,
+                        )
                         .border(1.dp, colors.outline, RoundedCornerShape(26.dp)),
                 ) {
                     Column(
@@ -471,7 +546,6 @@ fun ChatScreen(
                             .padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        // Top Row: Clean text input
                         BasicTextField(
                             value = inputText,
                             onValueChange = { inputText = it },
@@ -491,7 +565,6 @@ fun ChatScreen(
                             },
                         )
 
-                        // Bottom Row inside composer: [+]  [@agent] [model]   [Send / Stop+Spinner]
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -550,7 +623,7 @@ fun ChatScreen(
 
                             if (state.connection == ConnectionState.CONNECTED) {
                                 val agentLabel = state.currentSession?.agent ?: "build"
-                                val modelLabel = state.currentSession?.model?.id ?: "default"
+                                val modelLabel = state.resolvedModelLabel
 
                                 Row(
                                     modifier = Modifier
@@ -611,6 +684,7 @@ fun ChatScreen(
                                         .clickable(enabled = canSend) {
                                             val toSend = inputText
                                             inputText = ""
+                                            userPinnedToBottom = true
                                             vm.submitInput(toSend)
                                         },
                                 ) {
@@ -628,13 +702,22 @@ fun ChatScreen(
                     }
                 }
 
-                // Seamless Claude-style Bottom Navigation Pill Bar (same surface color, NO black strip!)
-                ClaudeBottomNavBar(
-                    current = state.screen,
-                    onNavigate = { vm.navigate(it) },
-                )
+                // Automatically hide bottom nav bar when soft keyboard is open!
+                if (!isKeyboardOpen) {
+                    ClaudeBottomNavBar(
+                        current = state.screen,
+                        mcpCount = state.mcpServers.size,
+                        skillsCount = state.skills.size,
+                        onNavigate = { vm.navigate(it) },
+                    )
+                }
             }
         }
+    }
+
+    // First-open password setup as a clean Modal AlertDialog so keyboard never hides Save button!
+    if (state.needsPasswordSetup) {
+        FirstOpenPasswordModal(vm = vm)
     }
 
     if (showUrlDialog) {
@@ -712,6 +795,53 @@ fun ChatScreen(
 }
 
 @Composable
+private fun FirstOpenPasswordModal(vm: MainViewModel) {
+    val colors = MaterialTheme.colorScheme
+    var pass by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = { /* Required on first launch */ },
+        containerColor = colors.surfaceVariant,
+        icon = { Icon(Icons.Rounded.Key, null, tint = ClaudeAccent, modifier = Modifier.size(26.dp)) },
+        title = { Text("Set OpenCode Password") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Choose a simple password for your local OpenCode server (used as OPENCODE_PASSWORD). You can change it anytime in Settings.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = pass,
+                    onValueChange = { pass = it },
+                    label = { Text("Password (e.g. mycode)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { vm.setInitialPassword(pass) },
+                enabled = pass.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.secondary,
+                    contentColor = colors.onSecondary,
+                    disabledContainerColor = colors.secondaryContainer,
+                    disabledContentColor = colors.onSurfaceVariant,
+                ),
+            ) {
+                Text("Save & Connect")
+            }
+        },
+    )
+}
+
+@Composable
 private fun AnimatedStopButton(onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val transition = rememberInfiniteTransition(label = "stop_ring")
@@ -732,7 +862,6 @@ private fun AnimatedStopButton(onClick: () -> Unit) {
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        // Smooth rotating circular spinner arc around the Stop button outline
         Canvas(modifier = Modifier.fillMaxSize().padding(2.dp)) {
             val strokePx = 2.5.dp.toPx()
             drawCircle(
@@ -864,100 +993,63 @@ fun CircularChromeButton(
 @Composable
 fun ClaudeBottomNavBar(
     current: AppScreen,
+    mcpCount: Int = 0,
+    skillsCount: Int = 0,
     onNavigate: (AppScreen) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    // Seamless same-surface background like Claude (no harsh black bar!)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.surface)
             .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 8.dp),
+            .padding(horizontal = 20.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        data class NavTab(val screen: AppScreen, val icon: androidx.compose.ui.graphics.vector.ImageVector, val desc: String, val badge: Int = 0)
         val tabs = listOf(
-            Triple(AppScreen.CHAT, Icons.Rounded.ChatBubbleOutline, "Chat"),
-            Triple(AppScreen.MCPS, Icons.Rounded.Extension, "MCPs"),
-            Triple(AppScreen.SKILLS, Icons.Rounded.AutoAwesome, "Skills"),
-            Triple(AppScreen.SETTINGS, Icons.Rounded.Settings, "Settings"),
+            NavTab(AppScreen.CHAT, Icons.Rounded.ChatBubbleOutline, "Chat"),
+            NavTab(AppScreen.MCPS, Icons.Rounded.Extension, "Connectors", mcpCount),
+            NavTab(AppScreen.SKILLS, Icons.Rounded.AutoAwesome, "Skills", skillsCount),
+            NavTab(AppScreen.SETTINGS, Icons.Rounded.Settings, "Settings"),
         )
-        tabs.forEach { (screen, icon, desc) ->
-            val active = screen == current
+        tabs.forEach { tab ->
+            val active = tab.screen == current
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(22.dp))
                     .background(if (active) colors.secondaryContainer else Color.Transparent)
-                    .clickable { onNavigate(screen) }
-                    .padding(horizontal = 22.dp, vertical = 9.dp),
+                    .clickable { onNavigate(tab.screen) }
+                    .padding(horizontal = 20.dp, vertical = 9.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = desc,
-                    tint = if (active) colors.onSurface else colors.onSurfaceVariant,
-                    modifier = Modifier.size(23.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FirstOpenPasswordSetupCard(vm: MainViewModel) {
-    val colors = MaterialTheme.colorScheme
-    var pass by remember { mutableStateOf("") }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Surface(
-            color = colors.surfaceVariant,
-            shape = RoundedCornerShape(24.dp),
-            shadowElevation = 2.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, colors.outline, RoundedCornerShape(24.dp)),
-        ) {
-            Column(
-                modifier = Modifier.padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Key, null, tint = ClaudeAccent, modifier = Modifier.size(24.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Text("Set OpenCode Password", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
-                }
-                Text(
-                    text = "Choose a simple password for your local OpenCode server (used as OPENCODE_PASSWORD). You can change it anytime in Settings.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = pass,
-                    onValueChange = { pass = it },
-                    label = { Text("Password (e.g. mycode)") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Button(
-                    onClick = { vm.setInitialPassword(pass) },
-                    enabled = pass.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.secondary,
-                        contentColor = colors.onSecondary,
-                        disabledContainerColor = colors.secondaryContainer,
-                        disabledContentColor = colors.onSurfaceVariant,
-                    ),
-                ) {
-                    Text("Save & Connect")
+                Box {
+                    Icon(
+                        imageVector = tab.icon,
+                        contentDescription = tab.desc,
+                        tint = if (active) colors.onSurface else colors.onSurfaceVariant,
+                        modifier = Modifier.size(23.dp),
+                    )
+                    if (tab.badge > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 9.dp, y = (-5).dp)
+                                .clip(CircleShape)
+                                .background(colors.primary)
+                                .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (tab.badge > 99) "99+" else tab.badge.toString(),
+                                fontSize = 9.5.sp,
+                                lineHeight = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1197,7 +1289,7 @@ private fun EmptyChatHero(
                 .clickable(onClick = onOpenConnect),
         ) {
             Text(
-                text = "OpenCode v$serverVersion · Connect Providers",
+                text = if (serverVersion.isNotBlank()) "OpenCode v$serverVersion · Connect Providers" else "Connect Providers",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -1219,6 +1311,7 @@ private fun DisconnectedOnboardingCard(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(20.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,

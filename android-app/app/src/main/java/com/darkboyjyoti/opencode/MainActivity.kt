@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -207,8 +208,28 @@ class MainActivity : ComponentActivity() {
                             hostState = snackbarHostState,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(bottom = 110.dp, start = 14.dp, end = 14.dp),
-                        )
+                                .padding(bottom = 178.dp, start = 20.dp, end = 20.dp),
+                        ) { data ->
+                            val colors = androidx.compose.material3.MaterialTheme.colorScheme
+                            androidx.compose.material3.Surface(
+                                color = colors.surfaceVariant,
+                                contentColor = colors.onSurface,
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                                shadowElevation = 6.dp,
+                                modifier = Modifier.border(
+                                    1.dp,
+                                    colors.outline,
+                                    androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                                ),
+                            ) {
+                                androidx.compose.material3.Text(
+                                    text = data.visuals.message,
+                                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurface,
+                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                                )
+                            }
+                        }
                     }
                 }
 

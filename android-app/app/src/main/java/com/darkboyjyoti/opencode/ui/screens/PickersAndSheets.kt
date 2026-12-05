@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,8 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
-import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
@@ -47,6 +47,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -201,32 +202,6 @@ fun SessionDrawerContent(
 
             HorizontalDivider(color = colors.outline)
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { vm.navigate(AppScreen.CONNECT); onCloseDrawer() }
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Icon(Icons.Rounded.Key, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(21.dp))
-                Text("Providers (/connect)", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { vm.navigate(AppScreen.MCPS); onCloseDrawer() }
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Icon(Icons.Rounded.Extension, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(21.dp))
-                Text("Connectors (${state.mcpServers.size})", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
-            }
-
             // Claude-style bottom row: circular Settings on left, circular New Chat on right
             Row(
                 modifier = Modifier
@@ -366,30 +341,32 @@ private fun SessionDrawerRow(
             )
         }
 
-        // Claude-style Long-Press Floating Context Menu (Pin / Rename / Delete)
-        DropdownMenu(
-            expanded = menuExpanded,
-            onDismissRequest = onDismissMenu,
-            shape = RoundedCornerShape(18.dp),
-            containerColor = colors.surfaceVariant,
-            modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
-        ) {
-            DropdownMenuItem(
-                text = { Text(if (pinned) "Unpin" else "Pin", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
-                leadingIcon = { Icon(Icons.Rounded.PushPin, null, tint = colors.onSurface, modifier = Modifier.size(20.dp)) },
-                onClick = onTogglePin,
-            )
-            DropdownMenuItem(
-                text = { Text("Rename", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
-                leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.onSurface, modifier = Modifier.size(20.dp)) },
-                onClick = onRename,
-            )
-            HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 2.dp))
-            DropdownMenuItem(
-                text = { Text("Delete", style = MaterialTheme.typography.bodyMedium, color = CoralError) },
-                leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = CoralError, modifier = Modifier.size(20.dp)) },
-                onClick = onDelete,
-            )
+        // Claude-style Long-Press Floating Context Menu anchored on the RIGHT side
+        Box(modifier = Modifier.align(Alignment.BottomEnd)) {
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = onDismissMenu,
+                shape = RoundedCornerShape(18.dp),
+                containerColor = colors.surfaceVariant,
+                modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
+            ) {
+                DropdownMenuItem(
+                    text = { Text(if (pinned) "Unpin" else "Pin", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                    leadingIcon = { Icon(Icons.Rounded.PushPin, null, tint = colors.onSurface, modifier = Modifier.size(20.dp)) },
+                    onClick = onTogglePin,
+                )
+                DropdownMenuItem(
+                    text = { Text("Rename", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                    leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.onSurface, modifier = Modifier.size(20.dp)) },
+                    onClick = onRename,
+                )
+                HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 2.dp))
+                DropdownMenuItem(
+                    text = { Text("Delete", style = MaterialTheme.typography.bodyMedium, color = CoralError) },
+                    leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = CoralError, modifier = Modifier.size(20.dp)) },
+                    onClick = onDelete,
+                )
+            }
         }
     }
 }
@@ -406,13 +383,17 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
         }
     }
 
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = { vm.toggleModelPicker(false) },
+        sheetState = sheetState,
         containerColor = colors.surface,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {

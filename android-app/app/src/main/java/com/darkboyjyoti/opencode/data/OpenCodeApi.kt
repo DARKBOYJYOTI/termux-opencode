@@ -449,6 +449,26 @@ class OpenCodeApi(
         return pretty.encodeToString(JsonElement.serializer(), el)
     }
 
+    suspend fun getDefaultModelId(directory: String? = null): String? {
+        val el = executeJson(buildRequest("/api/config", locQuery(directory)).get().build()) ?: return null
+        val root = (el as? JsonObject) ?: return null
+        val data = root["data"]
+        fun extractModel(obj: JsonObject?): String? {
+            if (obj == null) return null
+            val direct = obj["model"]?.jsonPrimitive?.contentOrNull
+            if (!direct.isNullOrBlank()) return direct.substringAfter("/")
+            val mObj = (obj["model"] as? JsonObject)
+            val id = mObj?.get("id")?.jsonPrimitive?.contentOrNull
+            if (!id.isNullOrBlank()) return id
+            return null
+        }
+        return when (data) {
+            is JsonObject -> extractModel(data)
+            is JsonArray -> data.firstNotNullOfOrNull { extractModel(it as? JsonObject) }
+            else -> extractModel(root)
+        }
+    }
+
     suspend fun listProjects(): List<ProjectInfo> {
         val el = executeJson(buildRequest("/api/project").get().build()) ?: return emptyList()
         val arr = if (el is JsonArray) el else el.jsonObject["data"]?.jsonArray ?: return emptyList()

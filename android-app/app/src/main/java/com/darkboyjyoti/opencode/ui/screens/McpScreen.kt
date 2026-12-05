@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -63,8 +62,7 @@ fun McpScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .statusBarsPadding(),
     ) {
         Row(
             modifier = Modifier
@@ -76,7 +74,7 @@ fun McpScreen(
             CircularChromeButton(onClick = onOpenDrawer) {
                 Icon(Icons.Rounded.Menu, "Menu", tint = colors.onSurface, modifier = Modifier.size(20.dp))
             }
-            Text("MCP Servers", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
+            Text("Connectors (${state.mcpServers.size})", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
             CircularChromeButton(onClick = { vm.refreshMcps() }) {
                 Icon(Icons.Rounded.Refresh, "Refresh", tint = colors.onSurface, modifier = Modifier.size(20.dp))
             }
@@ -89,85 +87,92 @@ fun McpScreen(
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                if (state.mcpServers.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text("No MCP servers configured", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-                        Text(
-                            "Tap + to add a local stdio or remote MCP server.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(state.mcpServers, key = { it.name }) { mcp ->
-                            val status = mcp.status.status
-                            val statusColor = when (status) {
-                                "connected" -> EmeraldOk
-                                "failed", "needs_auth" -> CoralError
-                                "pending" -> AmberWarn
-                                else -> colors.onSurfaceVariant
-                            }
-                            Surface(
-                                color = colors.surfaceVariant,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, colors.outline, RoundedCornerShape(16.dp)),
-                            ) {
-                                Row(
+            Column(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    if (state.mcpServers.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text("No MCP servers configured", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                            Text(
+                                "Tap + to add a local stdio or remote MCP server.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(state.mcpServers, key = { it.name }) { mcp ->
+                                val status = mcp.status.status
+                                val statusColor = when (status) {
+                                    "connected" -> EmeraldOk
+                                    "failed", "needs_auth" -> CoralError
+                                    "pending" -> AmberWarn
+                                    else -> colors.onSurfaceVariant
+                                }
+                                Surface(
+                                    color = colors.surfaceVariant,
+                                    shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                        .border(1.dp, colors.outline, RoundedCornerShape(16.dp)),
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(mcp.title?.ifBlank { mcp.name } ?: mcp.name, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-                                        Text(status, style = MaterialTheme.typography.labelSmall, color = statusColor)
-                                        if (!mcp.status.error.isNullOrBlank()) {
-                                            Text(mcp.status.error, style = MaterialTheme.typography.bodySmall, color = CoralError)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(mcp.title?.ifBlank { mcp.name } ?: mcp.name, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                                            Text(status, style = MaterialTheme.typography.labelSmall, color = statusColor)
+                                            if (!mcp.status.error.isNullOrBlank()) {
+                                                Text(mcp.status.error, style = MaterialTheme.typography.bodySmall, color = CoralError)
+                                            }
                                         }
-                                    }
-                                    Switch(
-                                        checked = status == "connected",
-                                        onCheckedChange = { vm.toggleMcp(mcp) },
-                                        colors = claudeSwitchColors(),
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    IconButton(onClick = { vm.removeMcp(mcp.name) }) {
-                                        Icon(Icons.Rounded.Delete, "Remove", tint = colors.onSurfaceVariant)
+                                        Switch(
+                                            checked = status == "connected",
+                                            onCheckedChange = { vm.toggleMcp(mcp) },
+                                            colors = claudeSwitchColors(),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        IconButton(onClick = { vm.removeMcp(mcp.name) }) {
+                                            Icon(Icons.Rounded.Delete, "Remove", tint = colors.onSurfaceVariant)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+
+                    FloatingActionButton(
+                        onClick = { showAddDialog = true },
+                        containerColor = colors.secondary,
+                        contentColor = colors.onSecondary,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(18.dp),
+                    ) {
+                        Icon(Icons.Rounded.Add, "Add MCP")
+                    }
                 }
 
-                FloatingActionButton(
-                    onClick = { showAddDialog = true },
-                    containerColor = colors.secondary,
-                    contentColor = colors.onSecondary,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(18.dp),
-                ) {
-                    Icon(Icons.Rounded.Add, "Add MCP")
-                }
+                ClaudeBottomNavBar(
+                    current = state.screen,
+                    mcpCount = state.mcpServers.size,
+                    skillsCount = state.skills.size,
+                    onNavigate = { vm.navigate(it) },
+                )
             }
         }
-
-        ClaudeBottomNavBar(current = state.screen, onNavigate = { vm.navigate(it) })
     }
 
     if (showAddDialog) {

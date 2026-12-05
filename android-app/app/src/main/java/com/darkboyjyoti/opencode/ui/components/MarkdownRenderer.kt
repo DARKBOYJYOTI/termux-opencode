@@ -258,6 +258,12 @@ fun MarkdownText(
                         MarkdownTable(headers = block.headers, rows = block.rows)
                     }
                     is MdBlock.CodeBlock -> {
+                        val isVisualChart = remember(block.code) {
+                            block.code.any { it in "█▓▒░─│┌┐└┘├┤┬┴┼" } ||
+                                block.code.lines().any { it.length > 48 }
+                        }
+                        val codeFontSize = if (isVisualChart) 11.5.sp else 13.5.sp
+                        val codeLineHeight = if (isVisualChart) 17.sp else 20.sp
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -269,39 +275,40 @@ fun MarkdownText(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(colors.secondaryContainer)
-                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = block.lang.ifBlank { "code" },
+                                    text = block.lang.ifBlank { if (isVisualChart) "chart" else "code" },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.onSurfaceVariant,
                                 )
                                 IconButton(
                                     onClick = { clipboard.setText(AnnotatedString(block.code)) },
-                                    modifier = Modifier.size(28.dp),
+                                    modifier = Modifier.size(26.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.ContentCopy,
                                         contentDescription = "Copy code",
                                         tint = colors.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(15.dp),
                                     )
                                 }
                             }
                             Text(
                                 text = block.code,
+                                softWrap = false,
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     fontFamily = MonoFontFamily,
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 20.sp,
+                                    fontSize = codeFontSize,
+                                    lineHeight = codeLineHeight,
                                 ),
                                 color = colors.onSurface,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .horizontalScroll(rememberScrollState())
-                                    .padding(14.dp),
+                                    .padding(if (isVisualChart) 10.dp else 13.dp),
                             )
                         }
                     }

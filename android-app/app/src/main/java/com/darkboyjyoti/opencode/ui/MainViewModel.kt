@@ -65,12 +65,14 @@ data class AppUiState(
     val activeSessionIds: Set<String> = emptySet(),
     val currentSession: SessionInfo? = null,
     val messages: List<ChatMessage> = emptyList(),
+    val isLoadingMessages: Boolean = false,
     val streamingText: String = "",
     val streamingReasoning: String = "",
     val pendingAttachments: List<PromptAttachment> = emptyList(),
     val isSending: Boolean = false,
     val agents: List<AgentInfo> = emptyList(),
     val models: List<ModelInfo> = emptyList(),
+    val defaultModelId: String? = null,
     val providers: List<ProviderInfo> = emptyList(),
     val integrations: List<IntegrationInfo> = emptyList(),
     val oauthAttempt: OAuthAttemptState? = null,
@@ -94,6 +96,20 @@ data class AppUiState(
 
     val isBlankChat: Boolean
         get() = currentSession == null || (messages.isEmpty() && streamingText.isEmpty() && streamingReasoning.isEmpty() && !isSending)
+
+    val resolvedModelLabel: String
+        get() {
+            val fromSession = currentSession?.model?.id?.takeIf { it.isNotBlank() && !it.equals("default", true) }
+            if (fromSession != null) return fromSession
+            val fromLastMsg = messages.lastOrNull { it.type == "assistant" && !it.modelId.isNullOrBlank() }?.modelId
+            if (!fromLastMsg.isNullOrBlank()) return fromLastMsg
+            val activeAgentId = currentSession?.agent ?: "build"
+            val fromAgent = agents.find { it.id == activeAgentId }?.model?.id?.takeIf { it.isNotBlank() }
+            if (fromAgent != null) return fromAgent
+            val fromConfig = defaultModelId?.takeIf { it.isNotBlank() }
+            if (fromConfig != null) return fromConfig
+            return models.firstOrNull()?.let { it.modelID?.ifBlank { it.id } ?: it.id } ?: "Model"
+        }
 
     val allSlashCommands: List<CommandInfo>
         get() {
@@ -130,6 +146,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var sseJob: Job? = null
     private var refreshJob: Job? = null
+    private var loadMessagesJob: Job? = null
     private var fallbackPollJob: Job? = null
     private var oauthPollJob: Job? = null
     @Volatile private var lastSseEventMs: Long = 0L
@@ -433,6 +450,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cmdsDef = async { runCatching { api.listCommands(dir) }.getOrDefault(emptyList()) }
         val skillsDef = async { runCatching { api.listSkills(dir) }.getOrDefault(emptyList()) }
         val permsDef = async { runCatching { api.listPermissions(dir) }.getOrDefault(emptyList()) }
+        val defaultModelDef = async { runCatching { api.getDefaultModelId(dir) }.getOrNull() }
 
         val sessions = sessionsDef.await()
         val active = activeDef.await()
@@ -442,6 +460,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             AgentInfo(id = "plan", name = "plan", description = "Read-only planning & architecture mode"),
         )
         val models = modelsDef.await().filter { it.enabled }
+        val defaultModel = defaultModelDef.await()
 
         // Keep currentSession if already selected; on cold start keep null (fresh New Chat!)
         val current = _state.value.currentSession?.let { cur ->
@@ -455,6 +474,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 currentSession = current,
                 agents = agents,
                 models = models,
+                defaultModelId = defaultModel ?: it.defaultModelId,
                 providers = providersDef.await(),
                 integrations = integrationsDef.await(),
                 savedPermissions = savedPermsDef.await(),
@@ -677,15 +697,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectSession(session: SessionInfo) {
         fallbackPollJob?.cancel()
+        refreshJob?.cancel()
+        loadMessagesJob?.cancel()
         _state.update {
             it.copy(
                 currentSession = session,
                 screen = AppScreen.CHAT,
+                messages = emptyList(),
+                isLoadingMessages = true,
                 streamingText = "",
                 streamingReasoning = "",
             )
         }
-        viewModelScope.launch { loadMessages(session.id) }
+        loadMessagesJob = viewModelScope.launch {
+            try {
+                loadMessages(session.id)
+            } finally {
+                if (_state.value.currentSession?.id == session.id) {
+                    _state.update { it.copy(isLoadingMessages = false) }
+                }
+            }
+        }
     }
 
     fun startFreshBlankChat() {
@@ -693,11 +725,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         fallbackPollJob?.cancel()
+        refreshJob?.cancel()
+        loadMessagesJob?.cancel()
         feedback.hapticTick(_state.value.settings.hapticFeedback)
         _state.update {
             it.copy(
                 currentSession = null,
                 messages = emptyList(),
+                isLoadingMessages = false,
                 streamingText = "",
                 streamingReasoning = "",
                 pendingAttachments = emptyList(),

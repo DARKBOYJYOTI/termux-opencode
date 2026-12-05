@@ -108,13 +108,15 @@ fun SettingsScreen(
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
                 SectionCard("Appearance & Feedback") {
                     Text("Theme", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     ThemeModeSelector(
@@ -221,10 +223,16 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
+                }
+
+                ClaudeBottomNavBar(
+                    current = state.screen,
+                    mcpCount = state.mcpServers.size,
+                    skillsCount = state.skills.size,
+                    onNavigate = { vm.navigate(it) },
+                )
             }
         }
-
-        ClaudeBottomNavBar(current = state.screen, onNavigate = { vm.navigate(it) })
     }
 }
 
