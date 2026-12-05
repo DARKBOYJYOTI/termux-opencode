@@ -1,7 +1,7 @@
-# android-bionic-0.9.9 — build OpenTUI 0.9.9 (git c93d6f5a57c6d206399d2506aa7e05153b88ffd5)
+# android-bionic-0.9.13 — build OpenTUI 0.9.13 (git 81983f305f5300dbd906ccdb05cd4161128acfbe)
 # packages/native for aarch64-linux-android (Termux/bionic). Apply with
 # `patch -p1` at the OpenTUI source root before building; verified by
-# tools/transplant/build-libopentui-0.9.9.sh (CI runs it with the NDK sysroot).
+# tools/transplant/build-libopentui-0.9.13.sh (CI runs it with the NDK sysroot).
 #
 # Why: OpenCode v2 embeds a glibc libopentui.so that cannot dlopen on bionic,
 # and the JS FFI layer stores pointers as numbers (safe-integer checked), so
@@ -22,15 +22,15 @@
 #     - constructor that calls mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL, NONE)
 #       so scudo returns canonical (<= 2^53) heap pointers to JS.
 #   packages/native/src/buffer.zig
-#     - FFI negative-coordinate guards ported to 0.9.9: clamp u32 scissor
+#     - FFI negative-coordinate guards ported to 0.9.13: clamp u32 scissor
 #       sizes (mov w, #0x7fffffff), saturating ends (csel ..., vs), bit31
 #       setCell early-returns, INT32_MIN negation guards for text/grayscale.
 #   packages/native/src/clipboard/host.zig
 #     - bionic has no pthread_tryjoin_np; keep the clipboard worker
 #       unjoinable instead of referencing a missing symbol.
 diff -ruN a/packages/native/build.zig b/packages/native/build.zig
---- a/packages/native/build.zig	2026-11-24 04:05:42.000000000 +0530
-+++ b/packages/native/build.zig	2026-11-30 18:48:37.086999913 +0530
+--- a/packages/native/build.zig	2026-12-03 18:31:02.000000000 +0530
++++ b/packages/native/build.zig	2026-12-05 21:59:27.597998015 +0530
 @@ -363,6 +363,15 @@
  // Set by -Drequire-video. Release builds pass it so a missing FFmpeg prefix fails instead of shipping without video.
  var require_video = false;
@@ -122,7 +122,7 @@ diff -ruN a/packages/native/build.zig b/packages/native/build.zig
      module.addImport("context_abi_c", header.createModule());
  }
  
-@@ -617,6 +667,10 @@
+@@ -620,6 +670,10 @@
      const gpa_safe_stats = b.option(bool, "gpa-safe-stats", "Enable GPA safety checks for trustworthy allocator stats") orelse false;
      require_video = b.option(bool, "require-video", "Fail when a target's FFmpeg prefix is missing instead of building without video") orelse false;
      video_enabled = b.option(bool, "video", "Enable FFmpeg video decoding when available") orelse true;
@@ -133,7 +133,7 @@ diff -ruN a/packages/native/build.zig b/packages/native/build.zig
      if (require_video and !video_enabled) {
          std.debug.print("error: -Drequire-video conflicts with -Dvideo=false\n", .{});
          std.process.exit(1);
-@@ -940,7 +994,10 @@
+@@ -943,7 +997,10 @@
      const build_step = b.step(build_step_name, try std.fmt.allocPrint(b.allocator, "Build for {s}", .{description}));
      for (createLibraries(b, target, optimize, build_options, macos_sdk_path)) |lib| {
          const windows = target.result.os.tag == .windows;
@@ -147,7 +147,7 @@ diff -ruN a/packages/native/build.zig b/packages/native/build.zig
              const run = b.addRunArtifact(bundleTool(b, windows));
 diff -ruN a/packages/native/src/android-untag.c b/packages/native/src/android-untag.c
 --- a/packages/native/src/android-untag.c	1970-01-01 05:30:00.000000000 +0530
-+++ b/packages/native/src/android-untag.c	2026-11-30 18:48:37.086999913 +0530
++++ b/packages/native/src/android-untag.c	2026-12-05 21:59:27.597998015 +0530
 @@ -0,0 +1,23 @@
 +/* android-untag.c - disable Android heap pointer tagging for this process.
 + *
@@ -173,8 +173,8 @@ diff -ruN a/packages/native/src/android-untag.c b/packages/native/src/android-un
 +    (void)mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE);
 +}
 diff -ruN a/packages/native/src/buffer.zig b/packages/native/src/buffer.zig
---- a/packages/native/src/buffer.zig	2026-11-24 04:05:42.000000000 +0530
-+++ b/packages/native/src/buffer.zig	2026-11-30 18:48:37.086999913 +0530
+--- a/packages/native/src/buffer.zig	2026-12-03 18:31:02.000000000 +0530
++++ b/packages/native/src/buffer.zig	2026-12-05 21:59:27.597998015 +0530
 @@ -838,8 +838,13 @@
  
      pub fn isPointInScissor(self: *const OptimizedBuffer, x: i32, y: i32) bool {
@@ -276,8 +276,8 @@ diff -ruN a/packages/native/src/buffer.zig b/packages/native/src/buffer.zig
          const startY: u32 = if (posY < 0) @abs(posY) else 0;
  
 diff -ruN a/packages/native/src/clipboard/host.zig b/packages/native/src/clipboard/host.zig
---- a/packages/native/src/clipboard/host.zig	2026-11-24 04:05:42.000000000 +0530
-+++ b/packages/native/src/clipboard/host.zig	2026-11-30 18:48:37.086999913 +0530
+--- a/packages/native/src/clipboard/host.zig	2026-12-03 18:31:02.000000000 +0530
++++ b/packages/native/src/clipboard/host.zig	2026-12-05 21:59:27.597998015 +0530
 @@ -104,7 +104,7 @@
  
  fn tryJoinThread(thread: std.Thread) bool {

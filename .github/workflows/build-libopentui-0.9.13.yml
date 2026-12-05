@@ -1,7 +1,7 @@
-name: build-libopentui-0.9.9
+name: build-libopentui-0.9.13
 
 # Cross-builds the Android/bionic libopentui.so that opencode2 embeds
-# (OpenTUI 0.9.9 native library). Runs on x86_64 CI with the Android NDK
+# (OpenTUI 0.9.13 native library). Runs on x86_64 CI with the Android NDK
 # sysroot, so no device is needed. The produced .so is verified statically
 # (DT_NEEDED, FFI guard patterns, size vs the embedded asset slot); the
 # dlopen check only runs on aarch64 hosts (i.e. on device).
@@ -9,18 +9,18 @@ name: build-libopentui-0.9.9
 on:
   push:
     branches:
-      - v2-opentui-0.9.9-ci
+      - v2-opentui-0.9.13-ci
     paths:
-      - "patches/opentui/android-bionic-0.9.9.patch"
-      - "tools/transplant/build-libopentui-0.9.9.sh"
+      - "patches/opentui/android-bionic-0.9.13.patch"
+      - "tools/transplant/build-libopentui-0.9.13.sh"
       - "tools/transplant/swap_tui.py"
-      - ".github/workflows/build-libopentui-0.9.9.yml"
+      - ".github/workflows/build-libopentui-0.9.13.yml"
   pull_request:
     paths:
-      - "patches/opentui/android-bionic-0.9.9.patch"
-      - "tools/transplant/build-libopentui-0.9.9.sh"
+      - "patches/opentui/android-bionic-0.9.13.patch"
+      - "tools/transplant/build-libopentui-0.9.13.sh"
       - "tools/transplant/swap_tui.py"
-      - ".github/workflows/build-libopentui-0.9.9.yml"
+      - ".github/workflows/build-libopentui-0.9.13.yml"
   workflow_dispatch:
 
 permissions:
@@ -47,7 +47,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.CACHE_ROOT }}
-          key: opentui-094-zig-0.17.1-ndk-${{ env.NDK_VERSION }}-${{ hashFiles('patches/opentui/android-bionic-0.9.9.patch') }}
+          key: opentui-094-zig-0.17.1-ndk-${{ env.NDK_VERSION }}-${{ hashFiles('patches/opentui/android-bionic-0.9.13.patch') }}
 
       - name: Fetch Android NDK ${{ env.NDK_VERSION }}
         run: |
@@ -64,17 +64,17 @@ jobs:
           NDK_SYSROOT: ${{ env.CACHE_ROOT }}/ndk/android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64/sysroot
           WORKDIR: ${{ env.CACHE_ROOT }}/build
           STRIP_BIN: aarch64-linux-gnu-strip
-        run: tools/transplant/build-libopentui-0.9.9.sh
+        run: tools/transplant/build-libopentui-0.9.13.sh
 
       - name: Report artifact
         run: |
-          ls -l artifacts/transplant/opentui-0.9.9/
-          cat artifacts/transplant/opentui-0.9.9/libopentui.so.sha256
-          readelf -d artifacts/transplant/opentui-0.9.9/libopentui.so | grep NEEDED
+          ls -l artifacts/transplant/opentui-0.9.13/
+          cat artifacts/transplant/opentui-0.9.13/libopentui.so.sha256
+          readelf -d artifacts/transplant/opentui-0.9.13/libopentui.so | grep NEEDED
 
       - name: Upload libopentui.so
         uses: actions/upload-artifact@v4
         with:
-          name: libopentui-0.9.9-android-arm64
-          path: artifacts/transplant/opentui-0.9.9/
+          name: libopentui-0.9.13-android-arm64
+          path: artifacts/transplant/opentui-0.9.13/
           if-no-files-found: error

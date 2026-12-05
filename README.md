@@ -11,7 +11,7 @@ This is a native [OpenCode](https://opencode.ai) v2 build for Bionic, packaged a
 a Debian `.deb`, with the full TUI. It needs **no root**, **no proot**, and no
 glibc workarounds.
 
-Current release: **opencode 2.4.3** — see
+Current release: **opencode 2.4.5** — see
 [releases](https://github.com/DARKBOYJYOTI/termux-opencode/releases/latest).
 Tested on Android 12 and Android 16 (Termux, AArch64).
 
@@ -28,7 +28,7 @@ Then `opencode --version` and `opencode` to start. Details and options
 
 - **Bionic runtime** — links `/system/bin/linker64` and `libc.so`, the same
   libc Android itself uses. No proot, no glibc container, no PATH hacks.
-- **Full TUI** — `libopentui.so` **0.9.9** is rebuilt for `aarch64-linux-android`
+- **Full TUI** — `libopentui.so` **0.9.13** is rebuilt for `aarch64-linux-android`
   in CI (zig 0.17.1) and grafted into the payload, instead of the glibc library
   the upstream standalone bundles.
 - **Android-safe pointers** — heap tagging is disabled at startup so the TUI's
