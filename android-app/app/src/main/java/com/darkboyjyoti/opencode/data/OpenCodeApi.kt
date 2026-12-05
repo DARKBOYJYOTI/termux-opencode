@@ -297,15 +297,16 @@ class OpenCodeApi(
         executeJson(buildRequest("/api/session/$sessionId/revert").delete().build())
     }
 
-    suspend fun getSessionMessages(sessionId: String, limit: Int = 100): List<ChatMessage> {
+    suspend fun getSessionMessages(sessionId: String, limit: Int = 200): List<ChatMessage> {
+        // Fetch newest messages first (order=desc) then reverse to chronological order so long sessions never truncate recent messages!
         val el = executeJson(
             buildRequest(
                 "/api/session/$sessionId/message",
-                mapOf("limit" to limit.toString(), "order" to "asc")
+                mapOf("limit" to limit.toString(), "order" to "desc")
             ).get().build()
         ) ?: return emptyList()
         val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
-        return arr.mapNotNull { parseMessage(it.jsonObject) }
+        return arr.mapNotNull { parseMessage(it.jsonObject) }.reversed()
     }
 
     suspend fun getSessionDiff(sessionId: String): List<FileDiffInfo> {
@@ -700,17 +701,61 @@ class OpenCodeApi(
 
     // ── Message Parser ───────────────────────────────────────────────────────
 
+    private fun extractStructuredError(el: JsonElement?): String? {
+        if (el == null) return null
+        return when (el) {
+            is JsonPrimitive -> el.contentOrNull?.takeIf { it.isNotBlank() }
+            is JsonObject -> {
+                val directMsg = el["message"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val dataObj = el["data"] as? JsonObject
+                val dataMsg = dataObj?.get("message")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: dataObj?.get("error")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val name = el["name"]?.jsonPrimitive?.contentOrNull
+                    ?: el["_tag"]?.jsonPrimitive?.contentOrNull
+                    ?: el["code"]?.jsonPrimitive?.contentOrNull
+                when {
+                    dataMsg != null && name != null -> "$name: $dataMsg"
+                    dataMsg != null -> dataMsg
+                    directMsg != null && name != null && !directMsg.startsWith(name) -> "$name: $directMsg"
+                    directMsg != null -> directMsg
+                    name != null -> name
+                    else -> el.toString().take(300)
+                }
+            }
+            else -> el.toString().take(300)
+        }
+    }
+
     private fun parseMessage(obj: JsonObject): ChatMessage? {
         val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return null
         val type = obj["type"]?.jsonPrimitive?.contentOrNull ?: return null
         val created = obj["time"]?.jsonObject?.get("created")?.jsonPrimitive?.doubleOrNull?.toLong() ?: 0L
 
         return when (type) {
-            "user", "synthetic" -> ChatMessage(
+            "user", "synthetic" -> {
+                val files = obj["files"]?.jsonArray.orEmpty().mapIndexedNotNull { idx, fEl ->
+                    runCatching {
+                        val fo = fEl.jsonObject
+                        val uri = fo["uri"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
+                        val name = fo["name"]?.jsonPrimitive?.contentOrNull ?: uri.substringAfterLast('/')
+                        val kind = if (uri.startsWith("data:image/")) "image" else "file"
+                        PromptAttachment(id = "${id}_f_$idx", uri = uri, name = name, kind = kind)
+                    }.getOrNull()
+                }
+                ChatMessage(
+                    id = id,
+                    type = "user",
+                    createdMs = created,
+                    text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    attachments = files,
+                )
+            }
+            "system" -> ChatMessage(
                 id = id,
-                type = "user",
+                type = "system",
                 createdMs = created,
                 text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                warningText = obj["description"]?.jsonPrimitive?.contentOrNull,
             )
             "assistant" -> {
                 val content = obj["content"]?.jsonArray.orEmpty()
@@ -725,7 +770,7 @@ class OpenCodeApi(
                             val state = p["state"]?.jsonObject
                             val status = state?.get("status")?.jsonPrimitive?.contentOrNull ?: "running"
                             val input = state?.get("input")?.toString()?.take(400).orEmpty()
-                            val error = state?.get("error")?.jsonPrimitive?.contentOrNull
+                            val error = extractStructuredError(state?.get("error"))
                             val outText = extractToolContent(state?.get("content"))
                             ChatPart.ToolCall(
                                 id = tid,
@@ -739,6 +784,13 @@ class OpenCodeApi(
                         else -> null
                     }
                 }
+                val errText = extractStructuredError(obj["error"])
+                val retryObj = obj["retry"] as? JsonObject
+                val retryMsg = retryObj?.let { r ->
+                    val attempt = r["attempt"]?.jsonPrimitive?.contentOrNull ?: "?"
+                    val rErr = extractStructuredError(r["error"]) ?: "Retrying..."
+                    "Retry #$attempt: $rErr"
+                }
                 ChatMessage(
                     id = id,
                     type = "assistant",
@@ -746,6 +798,8 @@ class OpenCodeApi(
                     agent = obj["agent"]?.jsonPrimitive?.contentOrNull,
                     modelId = obj["model"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull,
                     parts = parts,
+                    errorText = errText,
+                    warningText = retryMsg,
                 )
             }
             "shell" -> ChatMessage(
@@ -763,12 +817,17 @@ class OpenCodeApi(
                 skillName = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             )
-            "compaction" -> ChatMessage(
-                id = id,
-                type = "compaction",
-                createdMs = created,
-                text = "Context compacted",
-            )
+            "compaction" -> {
+                val status = obj["status"]?.jsonPrimitive?.contentOrNull
+                val err = extractStructuredError(obj["error"])
+                ChatMessage(
+                    id = id,
+                    type = "compaction",
+                    createdMs = created,
+                    text = if (status == "failed") "Compaction failed" else "Context compacted",
+                    errorText = err,
+                )
+            }
             else -> null
         }
     }

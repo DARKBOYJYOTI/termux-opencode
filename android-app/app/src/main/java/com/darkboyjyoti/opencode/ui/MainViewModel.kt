@@ -597,11 +597,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "session.execution.interrupted",
             "session.idle" -> {
                 val ok = ev.type == "session.execution.succeeded" || ev.type == "session.idle"
+                val failErr = if (ev.type == "session.execution.failed") {
+                    extractEventError(ev.data["error"])
+                } else null
                 if (evSessionId != null) {
                     val wasActive = evSessionId in _state.value.activeSessionIds
                     _state.update {
+                        val nextMsgs = if (failErr != null && evSessionId == currentId) {
+                            it.messages + ChatMessage(
+                                id = "err_${System.currentTimeMillis()}",
+                                type = "error",
+                                createdMs = System.currentTimeMillis(),
+                                errorText = failErr,
+                            )
+                        } else it.messages
                         it.copy(
                             activeSessionIds = it.activeSessionIds - evSessionId,
+                            messages = nextMsgs,
                             streamingText = if (evSessionId == currentId) "" else it.streamingText,
                             streamingReasoning = if (evSessionId == currentId) "" else it.streamingReasoning,
                         )
@@ -612,7 +624,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         feedback.notifyIfBackground(
                             enabled = s.notificationsEnabled,
                             title = if (ok) "OpenCode finished" else "OpenCode error",
-                            body = _state.value.currentSession?.title?.ifBlank { "Session ready" } ?: "Response ready",
+                            body = failErr ?: _state.value.currentSession?.title?.ifBlank { "Session ready" } ?: "Response ready",
                             notificationId = 1001,
                         )
                     }
@@ -622,6 +634,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     scheduleMessageRefresh(currentId, clearStreamAfterLoad = true)
                 }
                 refreshSessionsOnly()
+            }
+            "session.step.failed" -> {
+                if (evSessionId == currentId && currentId != null) {
+                    val err = extractEventError(ev.data["error"]) ?: "Step failed"
+                    _state.update {
+                        it.copy(
+                            messages = it.messages + ChatMessage(
+                                id = "step_err_${System.currentTimeMillis()}",
+                                type = "error",
+                                createdMs = System.currentTimeMillis(),
+                                errorText = err,
+                            )
+                        )
+                    }
+                }
+            }
+            "session.retry.scheduled" -> {
+                if (evSessionId == currentId && currentId != null) {
+                    val attempt = ev.data["attempt"]?.jsonPrimitive?.contentOrNull ?: "?"
+                    val err = extractEventError(ev.data["error"]) ?: "Rate limited or transient error"
+                    _state.update {
+                        it.copy(
+                            messages = it.messages + ChatMessage(
+                                id = "retry_${System.currentTimeMillis()}",
+                                type = "warning",
+                                createdMs = System.currentTimeMillis(),
+                                warningText = "Retrying (attempt #$attempt): $err",
+                            )
+                        )
+                    }
+                }
             }
             "session.tool.called", "session.tool.success", "session.tool.failed",
             "session.step.ended", "session.shell.ended", "session.skill.activated",
@@ -669,6 +712,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "skill.updated", "command.updated" -> refreshSkillsAndCommands()
             "agent.updated", "model.updated", "provider.updated" -> refreshAgentsAndModels()
             "integration.updated", "credential.updated" -> refreshOpenCodeSettings()
+        }
+    }
+
+    private fun extractEventError(el: kotlinx.serialization.json.JsonElement?): String? {
+        if (el == null) return null
+        return when (el) {
+            is kotlinx.serialization.json.JsonPrimitive -> el.contentOrNull?.takeIf { it.isNotBlank() }
+            is kotlinx.serialization.json.JsonObject -> {
+                val dataObj = el["data"] as? kotlinx.serialization.json.JsonObject
+                val dataMsg = dataObj?.get("message")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val directMsg = el["message"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val name = el["name"]?.jsonPrimitive?.contentOrNull ?: el["_tag"]?.jsonPrimitive?.contentOrNull
+                when {
+                    dataMsg != null && name != null -> "$name: $dataMsg"
+                    dataMsg != null -> dataMsg
+                    directMsg != null -> directMsg
+                    name != null -> name
+                    else -> el.toString().take(260)
+                }
+            }
+            else -> el.toString().take(260)
         }
     }
 
@@ -899,14 +963,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val session = ensureActiveSession() ?: return@launch
             feedback.hapticTick(_state.value.settings.hapticFeedback)
             val promptText = text.ifBlank { "Please inspect the attached file(s)." }
-            val displaySuffix = if (attachments.isNotEmpty()) {
-                "\n\n" + attachments.joinToString("  ") { "[${it.name}]" }
-            } else ""
             val optimistic = ChatMessage(
                 id = "local_${System.currentTimeMillis()}",
                 type = "user",
                 createdMs = System.currentTimeMillis(),
-                text = promptText + displaySuffix,
+                text = promptText,
+                attachments = attachments,
             )
             _state.update {
                 it.copy(

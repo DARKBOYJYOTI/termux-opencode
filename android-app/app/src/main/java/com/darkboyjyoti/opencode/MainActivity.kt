@@ -10,6 +10,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -175,33 +182,48 @@ class MainActivity : ComponentActivity() {
                             scope.launch { drawerState.open() }
                             Unit
                         }
-                        when (state.screen) {
-                            AppScreen.CHAT -> ChatScreen(
-                                state = state,
-                                vm = vm,
-                                onOpenDrawer = openDrawer,
-                                onRequestTermuxPermission = requestTermuxPermission,
-                            )
-                            AppScreen.MCPS -> McpScreen(
-                                state = state,
-                                vm = vm,
-                                onOpenDrawer = openDrawer,
-                            )
-                            AppScreen.SKILLS -> SkillsScreen(
-                                state = state,
-                                vm = vm,
-                                onOpenDrawer = openDrawer,
-                            )
-                            AppScreen.SETTINGS -> SettingsScreen(
-                                state = state,
-                                vm = vm,
-                                onOpenDrawer = openDrawer,
-                                onRequestTermuxPermission = requestTermuxPermission,
-                            )
-                            AppScreen.CONNECT -> ConnectScreen(
-                                state = state,
-                                vm = vm,
-                            )
+                        AnimatedContent(
+                            targetState = state.screen,
+                            transitionSpec = {
+                                val goingBackToChat = targetState == AppScreen.CHAT
+                                if (goingBackToChat) {
+                                    (slideInHorizontally(tween(220)) { -it / 10 } + fadeIn(tween(200))) togetherWith
+                                        (slideOutHorizontally(tween(180)) { it / 10 } + fadeOut(tween(150)))
+                                } else {
+                                    (slideInHorizontally(tween(220)) { it / 10 } + fadeIn(tween(200))) togetherWith
+                                        (slideOutHorizontally(tween(180)) { -it / 10 } + fadeOut(tween(150)))
+                                }
+                            },
+                            label = "screen_transition",
+                        ) { targetScreen ->
+                            when (targetScreen) {
+                                AppScreen.CHAT -> ChatScreen(
+                                    state = state,
+                                    vm = vm,
+                                    onOpenDrawer = openDrawer,
+                                    onRequestTermuxPermission = requestTermuxPermission,
+                                )
+                                AppScreen.MCPS -> McpScreen(
+                                    state = state,
+                                    vm = vm,
+                                    onOpenDrawer = openDrawer,
+                                )
+                                AppScreen.SKILLS -> SkillsScreen(
+                                    state = state,
+                                    vm = vm,
+                                    onOpenDrawer = openDrawer,
+                                )
+                                AppScreen.SETTINGS -> SettingsScreen(
+                                    state = state,
+                                    vm = vm,
+                                    onOpenDrawer = openDrawer,
+                                    onRequestTermuxPermission = requestTermuxPermission,
+                                )
+                                AppScreen.CONNECT -> ConnectScreen(
+                                    state = state,
+                                    vm = vm,
+                                )
+                            }
                         }
 
                         SnackbarHost(

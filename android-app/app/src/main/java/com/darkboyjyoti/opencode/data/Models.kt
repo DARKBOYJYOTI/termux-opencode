@@ -163,12 +163,15 @@ sealed class ChatPart {
 @Immutable
 data class ChatMessage(
     val id: String,
-    val type: String, // user | assistant | shell | skill | compaction | system
+    val type: String, // user | assistant | shell | skill | compaction | system | error | warning
     val createdMs: Long = 0L,
     val text: String = "",
     val agent: String? = null,
     val modelId: String? = null,
     val parts: List<ChatPart> = emptyList(),
+    val attachments: List<PromptAttachment> = emptyList(),
+    val errorText: String? = null,
+    val warningText: String? = null,
     val shellCommand: String? = null,
     val shellOutput: String? = null,
     val shellStatus: String? = null,
