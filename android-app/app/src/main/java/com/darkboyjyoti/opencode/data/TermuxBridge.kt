@@ -55,9 +55,9 @@ object TermuxBridge {
     }
 
     /**
-     * Starts `opencode serve` in Termux with the app's configured password so
-     * authentication is completely automatic. Uses `[o]pencode` in pkill so the
-     * launcher bash process never matches and kills itself.
+     * Starts `opencode serve` directly inside Termux's background AppShell task
+     * using `exec` so Termux keeps the server alive cleanly. Kills only any prior
+     * `lib/opencode2/runtime/opencode` process so the launcher shell never kills itself.
      */
     fun startOpenCodeServer(
         context: Context,
@@ -68,29 +68,30 @@ object TermuxBridge {
         val safeDir = workDir.replace("'", "'\\''")
         val safePass = password.replace("'", "'\\''")
         val script = buildString {
-            append("pkill -f '[o]pencode serve' 2>/dev/null || true; ")
-            append("sleep 0.3; ")
+            append("export HOME=/data/data/com.termux/files/home; ")
+            append("export PREFIX=/data/data/com.termux/files/usr; ")
+            append("export PATH=\"\$PREFIX/bin:\$PATH\"; ")
+            append("export TERMUX_OPENCODE_UPDATE_CHECK=0; ")
+            append("pkill -f '[l]ib/opencode2/runtime/opencode serve' 2>/dev/null || true; ")
+            append("sleep 0.2; ")
             append("mkdir -p \"\$HOME/.cache/opencode\"; ")
             append("cd '$safeDir' 2>/dev/null || cd \"\$HOME\"; ")
-            append("export TERMUX_OPENCODE_UPDATE_CHECK=0; ")
             if (password.isNotBlank()) {
                 append("export OPENCODE_PASSWORD='$safePass'; ")
-                append("export OPENCODE_SERVER_PASSWORD='$safePass'; ")
             }
-            append("nohup opencode serve --hostname 127.0.0.1 --port $port </dev/null >\"\$HOME/.cache/opencode/serve.log\" 2>&1 & ")
-            append("disown 2>/dev/null || true; sleep 0.5")
+            append("exec \"\$PREFIX/bin/opencode\" serve --hostname 127.0.0.1 --port $port >\"\$HOME/.cache/opencode/serve.log\" 2>&1")
         }
         return runCommand(
             context = context,
             script = script,
             workDir = workDir,
             background = true,
-            label = "Start OpenCode Server (:$port)"
+            label = "OpenCode Server (:$port)"
         )
     }
 
     fun stopOpenCodeServer(context: Context): Result<Unit> {
-        val script = "pkill -f '[o]pencode serve' 2>/dev/null || true"
+        val script = "export PATH=/data/data/com.termux/files/usr/bin:\$PATH; pkill -f '[l]ib/opencode2/runtime/opencode serve' 2>/dev/null || true"
         return runCommand(
             context = context,
             script = script,
