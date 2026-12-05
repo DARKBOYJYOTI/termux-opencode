@@ -1,0 +1,4 @@
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+-keep class com.darkboyjyoti.opencode.data.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

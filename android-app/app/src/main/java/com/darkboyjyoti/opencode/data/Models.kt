@@ -1,0 +1,183 @@
+package com.darkboyjyoti.opencode.data
+
+import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+
+@Immutable
+@Serializable
+data class ServerInfo(
+    val version: String = "",
+    val pid: Long = 0,
+    val hostname: String? = null,
+    val urls: List<String> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class ModelRef(
+    val id: String,
+    val providerID: String,
+    val variant: String? = null,
+)
+
+@Immutable
+@Serializable
+data class SessionTime(
+    val created: Double = 0.0,
+    val updated: Double = 0.0,
+    val archived: Double? = null,
+)
+
+@Immutable
+@Serializable
+data class SessionInfo(
+    val id: String,
+    val parentID: String? = null,
+    val projectID: String? = null,
+    val agent: String? = null,
+    val model: ModelRef? = null,
+    val title: String? = null,
+    val subpath: String? = null,
+    val outcome: String? = null,
+    val time: SessionTime = SessionTime(),
+)
+
+@Immutable
+@Serializable
+data class AgentInfo(
+    val id: String,
+    val name: String,
+    val description: String? = null,
+    val mode: String = "primary",
+    val hidden: Boolean = false,
+    val model: ModelRef? = null,
+)
+
+@Immutable
+@Serializable
+data class ModelInfo(
+    val id: String,
+    val modelID: String? = null,
+    val providerID: String,
+    val name: String = "",
+    val family: String? = null,
+    val status: String? = null,
+    val enabled: Boolean = true,
+)
+
+@Immutable
+@Serializable
+data class ProviderInfo(
+    val id: String,
+    val name: String,
+    val activation: String = "auto",
+)
+
+@Immutable
+@Serializable
+data class McpStatus(
+    val status: String,
+    val error: String? = null,
+)
+
+@Immutable
+@Serializable
+data class McpServerInfo(
+    val name: String,
+    val title: String? = null,
+    val status: McpStatus = McpStatus("unknown"),
+)
+
+@Immutable
+@Serializable
+data class CommandInfo(
+    val name: String,
+    val description: String? = null,
+    val isBuiltIn: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class SkillInfo(
+    val id: String,
+    val name: String,
+    val description: String? = null,
+    val autoinvoke: Boolean? = null,
+    val path: String = "",
+    val content: String = "",
+)
+
+@Immutable
+@Serializable
+data class PermissionRequest(
+    val id: String,
+    val sessionID: String,
+    val action: String,
+    val resources: List<String> = emptyList(),
+    val message: String? = null,
+    val metadata: JsonObject? = null,
+)
+
+@Immutable
+@Serializable
+data class FileDiffInfo(
+    val file: String = "",
+    val path: String = "",
+    val before: String? = null,
+    val after: String? = null,
+    val patch: String? = null,
+    val additions: Int = 0,
+    val deletions: Int = 0,
+)
+
+@Immutable
+@Serializable
+data class ProjectInfo(
+    val id: String,
+    val name: String? = null,
+    val worktree: String? = null,
+    val canonical: String? = null,
+)
+
+@Immutable
+sealed class ChatPart {
+    @Immutable
+    data class Text(val text: String) : ChatPart()
+
+    @Immutable
+    data class Reasoning(val text: String) : ChatPart()
+
+    @Immutable
+    data class ToolCall(
+        val id: String,
+        val name: String,
+        val status: String, // streaming | running | completed | error
+        val inputSummary: String = "",
+        val outputSummary: String = "",
+        val error: String? = null,
+    ) : ChatPart()
+}
+
+@Immutable
+data class ChatMessage(
+    val id: String,
+    val type: String, // user | assistant | shell | skill | compaction | system
+    val createdMs: Long = 0L,
+    val text: String = "",
+    val agent: String? = null,
+    val modelId: String? = null,
+    val parts: List<ChatPart> = emptyList(),
+    val shellCommand: String? = null,
+    val shellOutput: String? = null,
+    val shellStatus: String? = null,
+    val skillName: String? = null,
+    val isStreaming: Boolean = false,
+)
+
+data class ServerEvent(
+    val type: String,
+    val data: JsonObject,
+    val raw: JsonElement? = null,
+)

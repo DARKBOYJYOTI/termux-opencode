@@ -1,0 +1,512 @@
+package com.darkboyjyoti.opencode.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.Credentials
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.sse.EventSource
+import okhttp3.sse.EventSourceListener
+import okhttp3.sse.EventSources
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+class OpenCodeApi(
+    @Volatile var baseUrl: String = "http://127.0.0.1:4096",
+    @Volatile var password: String = "",
+) {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+    }
+
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private val sseClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    private fun buildRequest(
+        path: String,
+        query: Map<String, String> = emptyMap(),
+    ): Request.Builder {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val full = "$cleanBase$path"
+        val urlBuilder = full.toHttpUrlOrNull()?.newBuilder()
+            ?: throw IOException("Invalid server URL: $full")
+        query.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
+        val builder = Request.Builder()
+            .url(urlBuilder.build())
+            .header("Accept", "application/json")
+        if (password.isNotBlank()) {
+            builder.header("Authorization", Credentials.basic("opencode", password))
+        }
+        return builder
+    }
+
+    private suspend fun executeJson(request: Request): JsonElement? = withContext(Dispatchers.IO) {
+        client.newCall(request).execute().use { resp ->
+            val bodyStr = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val msg = runCatching {
+                    json.parseToJsonElement(bodyStr).jsonObject["message"]?.jsonPrimitive?.contentOrNull
+                }.getOrNull()
+                throw IOException("HTTP ${resp.code}: ${msg ?: bodyStr.take(200)}")
+            }
+            if (resp.code == 204 || bodyStr.isBlank()) return@withContext null
+            json.parseToJsonElement(bodyStr)
+        }
+    }
+
+    private fun locQuery(directory: String?): Map<String, String> {
+        return if (!directory.isNullOrBlank()) mapOf("location[directory]" to directory) else emptyMap()
+    }
+
+    // ── Server ───────────────────────────────────────────────────────────────
+
+    suspend fun getServerInfo(): ServerInfo {
+        val el = executeJson(buildRequest("/api/info").get().build())
+            ?: throw IOException("Empty /api/info response")
+        return json.decodeFromJsonElement(el)
+    }
+
+    suspend fun reloadServer(): Unit {
+        executeJson(
+            buildRequest("/api/location/reload")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    // ── Sessions ─────────────────────────────────────────────────────────────
+
+    suspend fun listSessions(limit: Int = 50, search: String? = null): List<SessionInfo> {
+        val q = mutableMapOf("limit" to limit.toString(), "order" to "desc", "archived" to "false")
+        if (!search.isNullOrBlank()) q["search"] = search
+        val el = executeJson(buildRequest("/api/session", q).get().build()) ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<SessionInfo>(it) }.getOrNull() }
+    }
+
+    suspend fun getActiveSessionIds(): Set<String> {
+        val el = executeJson(buildRequest("/api/session/active").get().build()) ?: return emptySet()
+        val data = el.jsonObject["data"]?.jsonObject ?: return emptySet()
+        return data.keys
+    }
+
+    suspend fun createSession(
+        title: String? = null,
+        directory: String? = null,
+        agent: String? = null,
+        model: ModelRef? = null,
+    ): SessionInfo {
+        val payload = buildJsonObject {
+            if (!title.isNullOrBlank()) put("title", title)
+            if (!agent.isNullOrBlank()) put("agent", agent)
+            if (model != null) {
+                put("model", buildJsonObject {
+                    put("id", model.id)
+                    put("providerID", model.providerID)
+                    model.variant?.let { put("variant", it) }
+                })
+            }
+            if (!directory.isNullOrBlank()) {
+                put("location", buildJsonObject { put("directory", directory) })
+            }
+        }
+        val el = executeJson(
+            buildRequest("/api/session")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        ) ?: throw IOException("Empty create session response")
+        val data = el.jsonObject["data"] ?: el
+        return json.decodeFromJsonElement(data)
+    }
+
+    suspend fun renameSession(sessionId: String, title: String) {
+        val payload = buildJsonObject { put("title", title) }
+        executeJson(
+            buildRequest("/api/session/$sessionId")
+                .patch(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun deleteSession(sessionId: String) {
+        executeJson(buildRequest("/api/session/$sessionId").delete().build())
+    }
+
+    suspend fun forkSession(sessionId: String): SessionInfo {
+        val el = executeJson(
+            buildRequest("/api/session/$sessionId/fork")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+        ) ?: throw IOException("Empty fork response")
+        return json.decodeFromJsonElement(el.jsonObject["data"] ?: el)
+    }
+
+    suspend fun switchAgent(sessionId: String, agentId: String) {
+        val payload = buildJsonObject { put("agent", agentId) }
+        executeJson(
+            buildRequest("/api/session/$sessionId/agent")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun switchModel(sessionId: String, model: ModelRef) {
+        val payload = buildJsonObject {
+            put("model", buildJsonObject {
+                put("id", model.id)
+                put("providerID", model.providerID)
+                model.variant?.let { put("variant", it) }
+            })
+        }
+        executeJson(
+            buildRequest("/api/session/$sessionId/model")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun sendPrompt(sessionId: String, text: String) {
+        val payload = buildJsonObject { put("text", text) }
+        executeJson(
+            buildRequest("/api/session/$sessionId/prompt")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun runCommand(sessionId: String, name: String, text: String) {
+        val payload = buildJsonObject {
+            put("name", name)
+            put("text", text)
+        }
+        executeJson(
+            buildRequest("/api/session/$sessionId/command")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun runShell(sessionId: String, command: String) {
+        val payload = buildJsonObject { put("command", command) }
+        executeJson(
+            buildRequest("/api/session/$sessionId/shell")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun activateSkill(sessionId: String, skillId: String) {
+        val payload = buildJsonObject {
+            put("id", skillId)
+            put("resume", true)
+        }
+        executeJson(
+            buildRequest("/api/experimental/session/$sessionId/skill")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun compactSession(sessionId: String) {
+        executeJson(
+            buildRequest("/api/session/$sessionId/compact")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun interruptSession(sessionId: String) {
+        executeJson(
+            buildRequest("/api/session/$sessionId/interrupt")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun getSessionMessages(sessionId: String, limit: Int = 100): List<ChatMessage> {
+        val el = executeJson(
+            buildRequest(
+                "/api/session/$sessionId/message",
+                mapOf("limit" to limit.toString(), "order" to "asc")
+            ).get().build()
+        ) ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { parseMessage(it.jsonObject) }
+    }
+
+    suspend fun getSessionDiff(sessionId: String): List<FileDiffInfo> {
+        val el = executeJson(buildRequest("/api/session/$sessionId/diff").get().build()) ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<FileDiffInfo>(it) }.getOrNull() }
+    }
+
+    // ── Agents, Models, Providers ────────────────────────────────────────────
+
+    suspend fun listAgents(directory: String? = null): List<AgentInfo> {
+        val el = executeJson(buildRequest("/api/agent", locQuery(directory)).get().build()) ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<AgentInfo>(it) }.getOrNull() }
+    }
+
+    suspend fun listModels(directory: String? = null): List<ModelInfo> {
+        val el = executeJson(buildRequest("/api/model", locQuery(directory)).get().build()) ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<ModelInfo>(it) }.getOrNull() }
+    }
+
+    suspend fun listProviders(directory: String? = null): List<ProviderInfo> {
+        val el = executeJson(buildRequest("/api/provider", locQuery(directory)).get().build()) ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<ProviderInfo>(it) }.getOrNull() }
+    }
+
+    // ── MCPs ─────────────────────────────────────────────────────────────────
+
+    suspend fun listMcpServers(directory: String? = null): List<McpServerInfo> {
+        val el = executeJson(buildRequest("/api/mcp", locQuery(directory)).get().build()) ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<McpServerInfo>(it) }.getOrNull() }
+    }
+
+    suspend fun connectMcp(name: String, directory: String? = null) {
+        executeJson(
+            buildRequest("/api/experimental/mcp/$name/connect", locQuery(directory))
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun disconnectMcp(name: String, directory: String? = null) {
+        executeJson(
+            buildRequest("/api/experimental/mcp/$name/disconnect", locQuery(directory))
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun addLocalMcp(name: String, command: List<String>, directory: String? = null) {
+        val payload = buildJsonObject {
+            put("config", buildJsonObject {
+                put("type", "local")
+                put("command", buildJsonArray { command.forEach { add(JsonPrimitive(it)) } })
+            })
+        }
+        executeJson(
+            buildRequest("/api/experimental/mcp/$name", locQuery(directory))
+                .put(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun addRemoteMcp(name: String, url: String, directory: String? = null) {
+        val payload = buildJsonObject {
+            put("config", buildJsonObject {
+                put("type", "remote")
+                put("url", url)
+            })
+        }
+        executeJson(
+            buildRequest("/api/experimental/mcp/$name", locQuery(directory))
+                .put(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun removeMcp(name: String, directory: String? = null) {
+        executeJson(buildRequest("/api/experimental/mcp/$name", locQuery(directory)).delete().build())
+    }
+
+    // ── Commands, Skills, Permissions, Config ────────────────────────────────
+
+    suspend fun listCommands(directory: String? = null): List<CommandInfo> {
+        val el = executeJson(buildRequest("/api/command", locQuery(directory)).get().build()) ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<CommandInfo>(it) }.getOrNull() }
+    }
+
+    suspend fun listSkills(directory: String? = null): List<SkillInfo> {
+        val el = executeJson(buildRequest("/api/skill", locQuery(directory)).get().build()) ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<SkillInfo>(it) }.getOrNull() }
+    }
+
+    suspend fun listPermissions(directory: String? = null): List<PermissionRequest> {
+        val el = executeJson(buildRequest("/api/permission/request", locQuery(directory)).get().build()) ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<PermissionRequest>(it) }.getOrNull() }
+    }
+
+    suspend fun replyPermission(sessionId: String, requestId: String, decision: String) {
+        val payload = buildJsonObject { put("decision", decision) }
+        executeJson(
+            buildRequest("/api/session/$sessionId/permission/$requestId/reply")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun getConfigRaw(directory: String? = null): String {
+        val el = executeJson(buildRequest("/api/config", locQuery(directory)).get().build()) ?: return "[]"
+        val pretty = Json { prettyPrint = true }
+        return pretty.encodeToString(JsonElement.serializer(), el)
+    }
+
+    suspend fun listProjects(): List<ProjectInfo> {
+        val el = executeJson(buildRequest("/api/project").get().build()) ?: return emptyList()
+        val arr = if (el is JsonArray) el else el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<ProjectInfo>(it) }.getOrNull() }
+    }
+
+    // ── Real-time SSE Event Stream ───────────────────────────────────────────
+
+    fun subscribeEvents(): Flow<ServerEvent> = callbackFlow {
+        val req = buildRequest("/api/event")
+            .header("Accept", "text/event-stream")
+            .header("Cache-Control", "no-cache")
+            .get()
+            .build()
+
+        val listener = object : EventSourceListener() {
+            override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
+                runCatching {
+                    val obj = json.parseToJsonElement(data).jsonObject
+                    val evType = obj["type"]?.jsonPrimitive?.contentOrNull ?: type ?: "unknown"
+                    val evData = obj["data"]?.jsonObject ?: obj
+                    trySend(ServerEvent(type = evType, data = evData, raw = obj))
+                }
+            }
+
+            override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                close(t ?: IOException("SSE failed: HTTP ${response?.code}"))
+            }
+
+            override fun onClosed(eventSource: EventSource) {
+                close()
+            }
+        }
+
+        val source = EventSources.createFactory(sseClient).newEventSource(req, listener)
+        awaitClose { source.cancel() }
+    }
+
+    // ── Message Parser ───────────────────────────────────────────────────────
+
+    private fun parseMessage(obj: JsonObject): ChatMessage? {
+        val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return null
+        val type = obj["type"]?.jsonPrimitive?.contentOrNull ?: return null
+        val created = obj["time"]?.jsonObject?.get("created")?.jsonPrimitive?.doubleOrNull?.toLong() ?: 0L
+
+        return when (type) {
+            "user", "synthetic" -> ChatMessage(
+                id = id,
+                type = "user",
+                createdMs = created,
+                text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "assistant" -> {
+                val content = obj["content"]?.jsonArray.orEmpty()
+                val parts = content.mapNotNull { item ->
+                    val p = item.jsonObject
+                    when (p["type"]?.jsonPrimitive?.contentOrNull) {
+                        "text" -> ChatPart.Text(p["text"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                        "reasoning" -> ChatPart.Reasoning(p["text"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                        "tool" -> {
+                            val tid = p["id"]?.jsonPrimitive?.contentOrNull ?: ""
+                            val tname = p["name"]?.jsonPrimitive?.contentOrNull ?: "tool"
+                            val state = p["state"]?.jsonObject
+                            val status = state?.get("status")?.jsonPrimitive?.contentOrNull ?: "running"
+                            val input = state?.get("input")?.toString()?.take(400).orEmpty()
+                            val error = state?.get("error")?.jsonPrimitive?.contentOrNull
+                            val outText = extractToolContent(state?.get("content"))
+                            ChatPart.ToolCall(
+                                id = tid,
+                                name = tname,
+                                status = status,
+                                inputSummary = input,
+                                outputSummary = outText,
+                                error = error,
+                            )
+                        }
+                        else -> null
+                    }
+                }
+                ChatMessage(
+                    id = id,
+                    type = "assistant",
+                    createdMs = created,
+                    agent = obj["agent"]?.jsonPrimitive?.contentOrNull,
+                    modelId = obj["model"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull,
+                    parts = parts,
+                )
+            }
+            "shell" -> ChatMessage(
+                id = id,
+                type = "shell",
+                createdMs = created,
+                shellCommand = obj["command"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                shellStatus = obj["status"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                shellOutput = obj["output"]?.jsonObject?.get("output")?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "skill" -> ChatMessage(
+                id = id,
+                type = "skill",
+                createdMs = created,
+                skillName = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "compaction" -> ChatMessage(
+                id = id,
+                type = "compaction",
+                createdMs = created,
+                text = "Context compacted",
+            )
+            else -> null
+        }
+    }
+
+    private fun extractToolContent(el: JsonElement?): String {
+        if (el == null) return ""
+        return when (el) {
+            is JsonPrimitive -> el.contentOrNull.orEmpty()
+            is JsonArray -> el.mapNotNull { item ->
+                (item as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull
+                    ?: (item as? JsonPrimitive)?.contentOrNull
+            }.joinToString("\n")
+            is JsonObject -> el["text"]?.jsonPrimitive?.contentOrNull ?: el.toString()
+        }.take(1200)
+    }
+}
