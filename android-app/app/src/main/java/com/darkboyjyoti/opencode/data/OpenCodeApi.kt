@@ -273,6 +273,30 @@ class OpenCodeApi(
         )
     }
 
+    suspend fun stageRevert(sessionId: String, messageId: String, files: Boolean = true) {
+        val payload = buildJsonObject {
+            put("messageID", messageId)
+            put("files", files)
+        }
+        executeJson(
+            buildRequest("/api/session/$sessionId/revert/stage")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun commitRevert(sessionId: String) {
+        executeJson(
+            buildRequest("/api/session/$sessionId/revert/commit")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun clearRevert(sessionId: String) {
+        executeJson(buildRequest("/api/session/$sessionId/revert").delete().build())
+    }
+
     suspend fun getSessionMessages(sessionId: String, limit: Int = 100): List<ChatMessage> {
         val el = executeJson(
             buildRequest(
