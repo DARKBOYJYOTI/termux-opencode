@@ -336,12 +336,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
-                if (evSessionId == currentId) scheduleMessageRefresh(currentId)
+                if (currentId != null && evSessionId == currentId) scheduleMessageRefresh(currentId)
                 refreshSessionsOnly()
             }
             "session.tool.called", "session.tool.success", "session.tool.failed",
             "session.step.ended", "session.shell.ended", "session.skill.activated" -> {
-                if (evSessionId == currentId) {
+                if (currentId != null && evSessionId == currentId) {
                     _state.update { it.copy(streamingText = "", streamingReasoning = "") }
                     scheduleMessageRefresh(currentId)
                 }
