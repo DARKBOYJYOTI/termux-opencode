@@ -37,7 +37,7 @@ if [[ -z "${VERSION:-}" ]]; then
 	_builds=("$TRANSPLANT_ROOT"/*)
 	shopt -u nullglob
 	if [[ ${#_builds[@]} -eq 0 ]]; then
-		echo "Error: no transplant builds under $TRANSPLANT_ROOT (run: make transplant VER=<x>)" >&2
+		echo "Error: no transplant builds under $TRANSPLANT_ROOT (run: python3 tools/transplant/transplant.py all --ver <x> --tgz <tgz>)" >&2
 		exit 1
 	fi
 	if [[ ${#_builds[@]} -gt 1 ]]; then
@@ -52,7 +52,7 @@ fi
 NATIVE_BIN="$TRANSPLANT_ROOT/$VERSION/opencode-native-tui"
 [[ -x "$NATIVE_BIN" ]] || NATIVE_BIN="$TRANSPLANT_ROOT/$VERSION/opencode-native-revived"
 [[ -x "$NATIVE_BIN" ]] || {
-	echo "Error: missing native runtime $NATIVE_BIN (run: make transplant VER=$VERSION)" >&2
+	echo "Error: missing native runtime $NATIVE_BIN (run: python3 tools/transplant/transplant.py all --ver $VERSION --tgz <tgz>)" >&2
 	exit 1
 }
 
@@ -124,7 +124,7 @@ Architecture: $ARCH_DEB
 Maintainer: $MAINTAINER
 Section: utils
 Priority: optional
-Depends:
+Depends: curl, ca-certificates
 Conflicts: $PKG_CONFLICTS
 Replaces: ${PKG_REPLACES:-opencode1-wrapper-standalone}
 Description: $DESCRIPTION
@@ -149,9 +149,10 @@ if hook_enabled stale-serve-kill "2.0.[0-3]"; then
 # daemon may still hold the background-service socket -> the new TUI times
 # out waiting for it. Kill only THIS package binary's serve processes; the
 # other generation's runtime path differs and is never matched.
+P_PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 P="$(printf '%s' "${DPKG_MAINTSCRIPT_PACKAGE:-}")"
 case "$P" in
-  opencode)  SRV="$PREFIX/lib/opencode2/runtime/opencode" ;;
+  opencode)  SRV="$P_PREFIX/lib/opencode2/runtime/opencode" ;;
   *)         SRV="" ;;
 esac
 if [ -n "$SRV" ] && pgrep -f "^$SRV( |$)" >/dev/null 2>&1; then
@@ -166,7 +167,8 @@ cat >>"$DEB_ROOT/DEBIAN/postinst" <<'POSTINST'
 # Conservative rename-backup ONLY if all hold: file exists, unowned
 # (dpkg -S finds no package), and same-arch (aarch64 ELF) as this runtime.
 # NEVER rm user files; the owner (user) decides deletion.
-STALE="$PREFIX/lib/opencode/runtime/opencode"
+P_PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+STALE="$P_PREFIX/lib/opencode/runtime/opencode"
 if [ -f "$STALE" ] && command -v file >/dev/null 2>&1; then
   if ! dpkg -S "$STALE" >/dev/null 2>&1; then
     case "$(file -b "$STALE")" in

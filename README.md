@@ -47,13 +47,14 @@ Then `opencode --version` and `opencode` to start. Details and options
 
 ```bash
 opencode upgrade             # latest release (skips if already there)
-opencode upgrade <version>   # pinned version, up or down
-opencode upgrade --reinstall # force reinstall
+opencode upgrade <version>   # specific newer v2 version (upgrade-only)
+opencode upgrade --reinstall # force reinstall of the same version
 ```
 
-A once-daily notice tells you when a release is newer
-(`TERMUX_OPENCODE_UPDATE_CHECK=0` opts out). Details:
-[wiki.md](./wiki.md#upgrade).
+Once a day on launch, if a newer release is available, you'll be prompted
+`Upgrade now before opening? [y/N]` (`y` upgrades then opens `opencode`;
+`n`/Enter opens immediately; `TERMUX_OPENCODE_UPDATE_CHECK=0` opts out).
+Details: [wiki.md](./wiki.md#upgrade).
 
 ## Uninstall
 
@@ -66,7 +67,7 @@ Details: [wiki.md](./wiki.md#uninstall).
 
 ## Requirements
 
-- Termux on Android 9+ (arm64 / AArch64 device)
+- Termux on Android 12+ / API 31+ (arm64 / AArch64 device)
 - ~1 GB free space
 - No root and no proot required
 

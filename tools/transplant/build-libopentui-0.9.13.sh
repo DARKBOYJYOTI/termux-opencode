@@ -25,7 +25,7 @@
 #   4. swap_tui.py verifies the FFI negative-coordinate guard (mov w,#0x7fffffff
 #      clamp + csel ..., vs). The 0.9.13 source predates those guards, so the
 #      patch ports them; this script fails loudly if they are missing.
-#   5. The replacement .so must fit the embedded asset slot (7,442,112 bytes).
+#   5. The replacement .so must fit the embedded asset slot (8,089,017 bytes).
 #      Debug info alone makes it 24 MB, so --strip-debug (NOT --strip-all:
 #      swap_tui needs .symtab to find the guard-owner functions).
 #
@@ -238,7 +238,7 @@ done
 # --- build ---------------------------------------------------------------------
 say "== building libopentui.so for aarch64-linux-android$ANDROID_API"
 PRELOAD=()
-if [[ -f "$SHIM_SO" ]]; then
+if [[ -f "$SHIM_SO" && ( "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ) ]]; then
   PRELOAD=(env "LD_PRELOAD=$SHIM_SO")
 fi
 (

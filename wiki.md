@@ -54,13 +54,14 @@ verify the checksum yourself, and `dpkg -i` it.
 
 ```bash
 opencode upgrade            # latest release (skips when already there)
-opencode upgrade <version>  # pinned version — upgrades and downgrades alike
+opencode upgrade <version>  # specific newer v2 version (upgrade-only)
 opencode upgrade --reinstall # force a reinstall of the same version
 ```
 
 Behavior: resolves the target (explicit version, else our latest release),
 compares it with the installed version, and stops with "already on … —
-nothing to do" unless there is something newer (or `--reinstall` is given).
+nothing to do" unless there is something newer (or `--reinstall` is given for
+the same version). Downgrades to older versions are blocked by design.
 Downloads are checksum-verified. The launcher disables the official
 background update check (`OPENCODE_DISABLE_AUTOUPDATE=1`) and intercepts
 `upgrade`/`update`/`uninstall` in any argument position, so an official build
@@ -93,10 +94,11 @@ silently when offline:
 
 ```text
 Update available: opencode <new> (installed <old>).
-Run: opencode upgrade  (or: https://github.com/DARKBOYJYOTI/termux-opencode/releases)
+Upgrade now before opening? [y/N]
 ```
 
-Opt out any time: `TERMUX_OPENCODE_UPDATE_CHECK=0`.
+Answer `y` to upgrade immediately and launch `opencode`, or `n`/Enter to open
+right away. Opt out any time: `TERMUX_OPENCODE_UPDATE_CHECK=0`.
 
 ## Data layout
 
@@ -107,9 +109,7 @@ Official plain structure, exactly like upstream:
 - `~/.cache/opencode` — models, temporary files
 - `~/.local/state/opencode` — locks, history
 
-If legacy nested `opencode1/` data from older builds exists, it is moved
-back once, non-destructively (conflicting plain dirs are backed aside under
-`~/.local/share/opencode1-migrations`, never deleted).
+Packaging never moves or deletes user data.
 
 ## Package contents
 

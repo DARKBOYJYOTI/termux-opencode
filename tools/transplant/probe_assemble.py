@@ -245,21 +245,17 @@ def resolve_bun_base(
         except Exception as e:  # noqa: BLE001
             trial[-1]["status"] = f"failed: {e}"
 
-    # --- level 3: github latest (true source) ---
+    # --- level 3: github latest (true source via GitHub API) ---
     try:
-        probe = (
-            Path(__file__).resolve().parent.parent.parent
-            / "scripts" / "ci" / "probe-latest-bun.sh"
+        req = urllib.request.Request(
+            "https://api.github.com/repos/oven-sh/bun/releases/latest",
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "termux-opencode"},
         )
-        out = subprocess.run(
-            ["bash", str(probe)], capture_output=True, text=True, timeout=60
-        )
-        latest = None
-        for line in out.stdout.splitlines():
-            if line.startswith("latest_tag="):
-                latest = line.split("=", 1)[1].strip()
-                if latest.startswith("bun-v"):
-                    latest = latest[5:]
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            rel = json.loads(resp.read().decode("utf-8"))
+        latest = str(rel.get("tag_name") or "").strip()
+        if latest.startswith("bun-v"):
+            latest = latest[5:]
         if latest and _satisfies(latest, graph_format, min_base):
             dest = cache_dir / f"bun-{latest}" / "bun"
             url = url_pattern.format(ver=latest)

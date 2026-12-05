@@ -275,8 +275,6 @@ def main() -> None:
         if DT_RELA not in dt or DT_RELASZ not in dt:
             fail("DT_RELA/DT_RELASZ missing")
         old_rela_off, old_rela_sz = dt[DT_RELA], dt[DT_RELASZ]
-        if old_rela_off != old_rela_sz and False:
-            pass  # offset/vaddr equality checked below via identity mapping of seg0
         if old_rela_off % 8:
             fail(f"DT_RELA not 8-aligned: {old_rela_off:#x}")
         old_table = bytes(out[old_rela_off:old_rela_off + old_rela_sz])

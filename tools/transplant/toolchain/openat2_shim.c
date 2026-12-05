@@ -40,7 +40,7 @@ long syscall(long number, ...) {
     if (number == SYS_openat2) {
         int dirfd = va_arg(ap, int);
         const char *path = va_arg(ap, const char *);
-        const struct my_open_how *how = va_arg(ap, const struct open_how *);
+        const struct my_open_how *how = va_arg(ap, const struct my_open_how *);
         va_end(ap);
         /* Translate to libc openat(): its svc executes inside libc -> seccomp-ok.
          * open_how.resolve cannot be honored by plain openat; install paths are

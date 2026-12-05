@@ -9,7 +9,7 @@ name: build-libopentui-0.9.13
 on:
   push:
     branches:
-      - v2-opentui-0.9.13-ci
+      - main
     paths:
       - "patches/opentui/android-bionic-0.9.13.patch"
       - "tools/transplant/build-libopentui-0.9.13.sh"
@@ -47,7 +47,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.CACHE_ROOT }}
-          key: opentui-094-zig-0.17.1-ndk-${{ env.NDK_VERSION }}-${{ hashFiles('patches/opentui/android-bionic-0.9.13.patch') }}
+          key: opentui-0.9.13-zig-0.17.1-ndk-${{ env.NDK_VERSION }}-${{ hashFiles('patches/opentui/android-bionic-0.9.13.patch') }}
 
       - name: Fetch Android NDK ${{ env.NDK_VERSION }}
         run: |
@@ -61,7 +61,7 @@ jobs:
 
       - name: Build bionic libopentui.so
         env:
-          NDK_SYSROOT: ${{ env.CACHE_ROOT }}/ndk/android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64/sysroot
+          NDK_SYSROOT: ${{ env.CACHE_ROOT }}/ndk/android-ndk-${{ env.NDK_VERSION }}/toolchains/llvm/prebuilt/linux-x86_64/sysroot
           WORKDIR: ${{ env.CACHE_ROOT }}/build
           STRIP_BIN: aarch64-linux-gnu-strip
         run: tools/transplant/build-libopentui-0.9.13.sh

@@ -497,7 +497,6 @@ def patch_graph(graph: bytes, cfg: Path, ver: str | None = None) -> tuple[bytes,
     patches = _select_patches(raw, ver, cfg, info)
     p = parse_graph(graph)
     string_data_end = p["mod_off"]
-    string_data_end = p["mod_off"]
     data = bytearray(graph)
     hits = 0
     for i, patch in enumerate(patches):
@@ -1412,16 +1411,12 @@ def cmd_all(args) -> int:
 
     # 8. swap bionic libopentui + post-swap TUI pty gate (W7c2)
     print("== swap + tui_probe ==")
-    bionic_lib = (
-        repo_root() / "artifacts" / "transplant" / "opentui-bionic" / "libopentui.so"
-    )
-    # Prefer the embed variant (rc6-b2-upx-tui todo2): same sections/vaddrs as
-    # the full build but symtab locals dropped so it fits the exact-length
-    # bunfs slot measured from the previous build. build-libopentui-0.9.13.sh emits
-    # and guard-verifies it alongside the full copy.
-    embed = bionic_lib.with_name(bionic_lib.name.replace(".so", ".embed.so"))
-    if embed.is_file():
-        bionic_lib = embed
+    bionic_candidates = [
+        repo_root() / "artifacts" / "transplant" / "opentui-0.9.13" / "libopentui.so",
+        repo_root() / "artifacts" / "transplant" / "opentui-bionic" / "libopentui.embed.so",
+        repo_root() / "artifacts" / "transplant" / "opentui-bionic" / "libopentui.so",
+    ]
+    bionic_lib = next((p for p in bionic_candidates if p.is_file()), bionic_candidates[0])
     tui_bin = out_dir / "opencode-native-tui"
     swap_src = revived_path if revived_path.is_file() else out_path
     if bionic_lib.is_file() and swap_src.is_file():

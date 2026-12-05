@@ -102,11 +102,14 @@ and stays up, no `libm.so.6` / SIGSYS errors.
   `$PREFIX/lib/opencode2/runtime/opencode`.
 - Our own notice lives in the launcher (`_termux_opencode_update_notice`):
   queries this repo's `releases/latest`, matches tag `opencode-*`, compares
-  with `sort -V` against the installed `dpkg` version. Constraints, in order:
-  opt-out via `TERMUX_OPENCODE_UPDATE_CHECK=0`; TTY-only (`[ -t 1 ]`); at most
-  once per 24 h (file cache under `$XDG_CACHE_HOME/opencode/`); silent on any
-  failure. Never make it blocking, never let it fail the launch (function
-  ends `return 0`; the file runs under `set -euo pipefail`).
+  with `sort -V` against the installed `dpkg` version. On an interactive TTY,
+  it prompts `Upgrade now before opening? [y/N]` (`y` runs the shipped
+  installer then launches the upgraded `opencode`; `n`/Enter launches directly).
+  Constraints, in order: skipped for `upgrade`/`update`/`uninstall` and
+  `--version`/`--help`; opt-out via `TERMUX_OPENCODE_UPDATE_CHECK=0`;
+  TTY-only (`[ -t 1 ]`); at most once per 24 h (file cache under
+  `$XDG_CACHE_HOME/opencode/`); silent on any failure. Never let it fail the
+  launch (function ends `return 0`; the file runs under `set -euo pipefail`).
 - `install.sh` never touches shell config, never adds aliases, never contacts
   the official channel. It runs `pkg update`, ensures `curl` +
   `ca-certificates`, verifies SHA-256 (aborts on mismatch), removes legacy
@@ -194,7 +197,7 @@ On-device acceptance for every release candidate:
 4. `opencode upgrade` (and `--help`) routes to our installer, never to the
    upstream flow.
 5. Same-version upgrades skip without downloading (`--reinstall` forces);
-   pinned versions install exactly (up or down). Test all three paths.
+   older versions are rejected (upgrade-only policy). Test all three paths.
 6. Reinstalls move zero user data: snapshot the data trees before/after
    (`find <dirs> | sort | diff`) and require an empty diff.
 7. `opencode uninstall --dry-run` prints the exact plan (official paths).

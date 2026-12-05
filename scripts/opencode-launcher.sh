@@ -17,7 +17,7 @@ export GH_CONFIG_DIR="${GH_CONFIG_DIR:-$HOME/.config/gh}"
 # upgrade path. Disable the official-channel update checks and notices by
 # default (upstream flag: OPENCODE_DISABLE_AUTOUPDATE, truthy = "1"/"true");
 # upgrade/update/uninstall subcommands are intercepted below and served by
-# this repository's installer).
+# this repository's installer.
 export OPENCODE_DISABLE_AUTOUPDATE="${OPENCODE_DISABLE_AUTOUPDATE:-1}"
 # v1 builds needed these for their DT_RUNPATH/shim and seccomp handler; the v2
 # runtime links only bionic system libraries and embeds its TUI library, so
@@ -37,7 +37,7 @@ _cli_dir="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 _cli_has_agent_cycle=0
 for _f in "$_cli_dir/cli.json" "$_cli_dir/cli.jsonc"; do
 	[ -f "$_f" ] || continue
-	if grep -q '"agent\.cycle"' "$_f" 2>/dev/null; then
+	if sed 's|//.*||' "$_f" 2>/dev/null | grep -q '"agent\.cycle"'; then
 		_cli_has_agent_cycle=1
 		break
 	fi
@@ -47,10 +47,41 @@ if [ -z "${OPENCODE_CLI_CONFIG_CONTENT:-}" ] && [ "$_cli_has_agent_cycle" = "0" 
 fi
 unset _cli_dir _cli_has_agent_cycle _f
 
-# This repository's release notice: once a day at most, cached, TTY-only, and
+# The subcommand is the first non-flag argument (v2 accepts global flags before
+# the subcommand, e.g. `opencode --auto upgrade`), so scan instead of looking
+# at $1 only. Enforcement lives here in the launcher (v2 runs update/uninstall
+# from Bun bytecode).
+_subcommand() {
+	for _arg in "$@"; do
+		case "$_arg" in
+			--) return 0 ;;
+			-*) continue ;;
+			*) printf '%s' "$_arg"; return 0 ;;
+		esac
+	done
+	return 0
+}
+_cmd="$(_subcommand "$@")"
+
+# Skip update checks/prompts for maintenance subcommands or quick info flags.
+_should_check_update() {
+	case "$_cmd" in
+		upgrade|update|uninstall) return 1 ;;
+	esac
+	for _arg in "$@"; do
+		case "$_arg" in
+			-v|-V|--version|-h|--help) return 1 ;;
+		esac
+	done
+	return 0
+}
+
+# This repository's release check: once a day at most, cached, TTY-only, and
 # silent on any failure (offline, no curl, no release yet). Official-channel
 # checks stay off (see OPENCODE_DISABLE_AUTOUPDATE above); this is the only
 # update signal, and it points at this repository's releases.
+# When a newer version is available on an interactive TTY, prompts [y/N] to
+# upgrade immediately and then launches opencode; 'n' (or Enter) launches right away.
 # Opt out: TERMUX_OPENCODE_UPDATE_CHECK=0.
 _termux_opencode_update_notice() {
 	[ "${TERMUX_OPENCODE_UPDATE_CHECK:-1}" = "1" ] || return 0
@@ -68,11 +99,8 @@ _termux_opencode_update_notice() {
 	fi
 	case "$_last" in ''|*[!0-9]*) _last=0 ;; esac
 	if [ "$_now" -ge "$((_last + 86400))" ]; then
-		# Pure-bash extraction: piping curl into `grep -m1` lets grep close
-		# the pipe early and kills curl with SIGPIPE (exit 23) — a timing flake.
-		_response="$(curl -fsSL --max-time 3 https://api.github.com/repos/DARKBOYJYOTI/termux-opencode/releases/latest 2>/dev/null)" || _response=""
-		_tag="${_response#*\"tag_name\": \"}"
-		_tag="${_tag%%\"*}"
+		_response="$(curl -fsSL --max-time 3 https://api.github.com/repos/DARKBOYJYOTI/termux-opencode/releases/latest < /dev/null 2>/dev/null)" || _response=""
+		_tag="$(printf '%s\n' "$_response" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
 		case "$_tag" in
 			opencode-*) _latest="${_tag#opencode-}" ;;
 			*) _latest="" ;;
@@ -87,27 +115,31 @@ _termux_opencode_update_notice() {
 	_newest="$(printf '%s\n%s\n' "$_installed" "$_latest" | sort -V | tail -n1)"
 	if [ "$_newest" = "$_latest" ]; then
 		printf 'Update available: opencode %s (installed %s).\n' "$_latest" "$_installed" >&2
-		printf 'Run: opencode upgrade  (or: https://github.com/DARKBOYJYOTI/termux-opencode/releases)\n' >&2
+		_installer="$P/lib/opencode2/install.sh"
+		if [ -t 0 ] && [ -f "$_installer" ]; then
+			printf 'Upgrade now before opening? [y/N] ' >&2
+			_reply=""
+			read -r _reply < /dev/tty 2>/dev/null || _reply=""
+			case "$_reply" in
+				[Yy]|[Yy][Ee][Ss])
+					if bash "$_installer" < /dev/null; then
+						mkdir -p "$_cache_dir" 2>/dev/null || true
+						printf '%s %s\n' "$_now" "$_latest" > "$_cache_file" 2>/dev/null || true
+						TERMUX_OPENCODE_UPDATE_CHECK=0 exec "$P/bin/opencode" "$@"
+					else
+						printf 'Upgrade failed; launching current opencode %s...\n' "$_installed" >&2
+					fi
+					;;
+			esac
+		else
+			printf 'Run: opencode upgrade  (or: https://github.com/DARKBOYJYOTI/termux-opencode/releases)\n' >&2
+		fi
 	fi
 	return 0
 }
-_termux_opencode_update_notice
-
-# The subcommand is the first non-flag argument (v2 accepts global flags before
-# the subcommand, e.g. `opencode --auto upgrade`), so scan instead of looking
-# at $1 only. The packaged runtime also has these subcommands renamed away, but
-# the launcher stays the first line of defence.
-_subcommand() {
-	for _arg in "$@"; do
-		case "$_arg" in
-			--) return 0 ;;
-			-*) continue ;;
-			*) printf '%s' "$_arg"; return 0 ;;
-		esac
-	done
-	return 0
-}
-_cmd="$(_subcommand "$@")"
+if _should_check_update "$@"; then
+	_termux_opencode_update_notice "$@"
+fi
 
 # `opencode upgrade` serves this repository's releases — never the upstream
 # flow (which would overwrite this hardened runtime with an official build).
@@ -129,14 +161,38 @@ if [ "$_cmd" = "upgrade" ] || [ "$_cmd" = "update" ]; then
 		_rest+=("$_arg")
 	done
 	_args=()
+	_ver_seen=0
+	_expect_ver=0
 	for _arg in ${_rest[@]+"${_rest[@]}"}; do
+		if [ "$_expect_ver" = "1" ]; then
+			if [ "$_ver_seen" = "1" ]; then
+				echo "opencode: multiple versions specified for upgrade" >&2
+				exit 1
+			fi
+			_args+=(-v "$_arg")
+			_ver_seen=1
+			_expect_ver=0
+			continue
+		fi
 		case "$_arg" in
 			-r|--reinstall) _args+=("$_arg") ;;
+			-v|--version) _expect_ver=1 ;;
 			-h|--help) exec bash "$_installer" --help < /dev/null ;;
 			-*) echo "opencode: ignoring runtime flag for upgrade: $_arg" >&2 ;;
-			*) _args+=(-v "$_arg") ;;
+			*)
+				if [ "$_ver_seen" = "1" ]; then
+					echo "opencode: multiple versions specified for upgrade" >&2
+					exit 1
+				fi
+				_args+=(-v "$_arg")
+				_ver_seen=1
+				;;
 		esac
 	done
+	if [ "$_expect_ver" = "1" ]; then
+		echo "opencode: -v/--version requires a version argument" >&2
+		exit 1
+	fi
 	exec bash "$_installer" ${_args[@]+"${_args[@]}"} < /dev/null
 fi
 
@@ -171,12 +227,14 @@ if [ "$_cmd" = "uninstall" ]; then
 		esac
 	done
 	_home="${HOME:?HOME is not set}"
-	_roots="${XDG_CONFIG_HOME:-$_home/.config}/opencode
-${XDG_DATA_HOME:-$_home/.local/share}/opencode
-${XDG_CACHE_HOME:-$_home/.cache}/opencode
-${XDG_STATE_HOME:-$_home/.local/state}/opencode"
+	_roots=(
+		"${XDG_CONFIG_HOME:-$_home/.config}/opencode"
+		"${XDG_DATA_HOME:-$_home/.local/share}/opencode"
+		"${XDG_CACHE_HOME:-$_home/.cache}/opencode"
+		"${XDG_STATE_HOME:-$_home/.local/state}/opencode"
+	)
 	# Paranoia guard: every purge target must be an `opencode` dir under $HOME.
-	for _root in $_roots; do
+	for _root in "${_roots[@]}"; do
 		case "$_root" in
 			"$_home"/*opencode*) ;;
 			*) echo "opencode: refusing to touch unexpected path: $_root" >&2; exit 1 ;;
@@ -185,7 +243,7 @@ ${XDG_STATE_HOME:-$_home/.local/state}/opencode"
 	echo "The following will be removed:"
 	echo "  ✓ Package: opencode (dpkg -r)"
 	if [ "$_purge" = "1" ]; then
-		for _root in $_roots; do
+		for _root in "${_roots[@]}"; do
 			[ -e "$_root" ] && echo "  ✓ Data: $_root" || echo "  ○ Data: $_root (absent)"
 		done
 	else
@@ -217,7 +275,7 @@ ${XDG_STATE_HOME:-$_home/.local/state}/opencode"
 	fi
 	dpkg -r opencode < /dev/null
 	if [ "$_purge" = "1" ]; then
-		for _root in $_roots; do
+		for _root in "${_roots[@]}"; do
 			[ -e "$_root" ] || continue
 			rm -rf "$_root"
 			echo "Removed $_root"

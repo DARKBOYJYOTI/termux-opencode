@@ -13,6 +13,11 @@ on:
         required: true
         default: "2.4.5"
         type: string
+      pkg_sha1:
+        description: "Optional SHA-1 for @opencode/cli-linux-arm64 tarball (auto-pinned for 2.4.5)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -23,11 +28,12 @@ jobs:
     timeout-minutes: 90
     env:
       VERSION: ${{ inputs.version }}
+      PKG_SHA1_INPUT: ${{ inputs.pkg_sha1 }}
       ANDROID_API: "31"
       NDK_VERSION: "r30"
       BUN_VERSION: "1.4.4"
       BUN_ARCHIVE_SHA256: "d72e42c60e895ccbc16144bb1e0e0ad7ee384841c35b5501a7ec28b4d6d759c9"
-      OPENTUI_PKG_SHA1: "3fa31b4fbde4d54593083ca96d5c5d694b60c832"
+      PINNED_245_PKG_SHA1: "3fa31b4fbde4d54593083ca96d5c5d694b60c832"
       CACHE_ROOT: ${{ github.workspace }}/.cache/opencode-v2
       WORK: ${{ github.workspace }}/work
 
@@ -67,7 +73,7 @@ jobs:
 
       - name: Build bionic libopentui.so (0.9.13)
         env:
-          NDK_SYSROOT: ${{ env.CACHE_ROOT }}/ndk/android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64/sysroot
+          NDK_SYSROOT: ${{ env.CACHE_ROOT }}/ndk/android-ndk-${{ env.NDK_VERSION }}/toolchains/llvm/prebuilt/linux-x86_64/sysroot
           WORKDIR: ${{ env.CACHE_ROOT }}/opentui-build
           STRIP_BIN: aarch64-linux-gnu-strip
         run: tools/transplant/build-libopentui-0.9.13.sh
@@ -92,11 +98,20 @@ jobs:
           npm pack "@opencode/cli-linux-arm64@$VERSION" --pack-destination "$WORK/pkg" >/dev/null
           TGZ="$(printf '%s\n' "$WORK"/pkg/opencode-cli-linux-arm64-*.tgz | head -n 1)"
           test -f "$TGZ"
-          echo "tgz sha1: $(sha1sum "$TGZ" | cut -d' ' -f1)"
-          [[ "$(sha1sum "$TGZ" | cut -d' ' -f1)" == "$OPENTUI_PKG_SHA1" ]] || {
-            echo "unexpected @opencode/cli-linux-arm64 tarball digest (pinned for $VERSION)" >&2
-            exit 1
-          }
+          ACTUAL_SHA1="$(sha1sum "$TGZ" | cut -d' ' -f1)"
+          echo "tgz sha1: $ACTUAL_SHA1"
+          EXPECTED_SHA1="$PKG_SHA1_INPUT"
+          if [[ -z "$EXPECTED_SHA1" && "$VERSION" == "2.4.5" ]]; then
+            EXPECTED_SHA1="$PINNED_245_PKG_SHA1"
+          fi
+          if [[ -n "$EXPECTED_SHA1" ]]; then
+            [[ "$ACTUAL_SHA1" == "$EXPECTED_SHA1" ]] || {
+              echo "unexpected @opencode/cli-linux-arm64 tarball digest (expected $EXPECTED_SHA1 for $VERSION)" >&2
+              exit 1
+            }
+          else
+            echo "Note: no pinned SHA-1 supplied for $VERSION; record $ACTUAL_SHA1 before release"
+          fi
           tar tzf "$TGZ" | grep -qx 'package/bin/opencode'
           echo "TGZ=$TGZ" >> "$GITHUB_ENV"
 
