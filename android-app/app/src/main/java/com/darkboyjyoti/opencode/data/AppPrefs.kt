@@ -22,7 +22,11 @@ data class UserSettings(
     val workingDirectory: String = "/data/data/com.termux/files/home",
     val autoStartTermux: Boolean = true,
     val dynamicColor: Boolean = false,
+    val lightTheme: Boolean = false,
     val showReasoning: Boolean = true,
+    val soundFeedback: Boolean = true,
+    val hapticFeedback: Boolean = true,
+    val notificationsEnabled: Boolean = true,
 )
 
 class AppPrefs(private val context: Context) {
@@ -33,7 +37,11 @@ class AppPrefs(private val context: Context) {
         val WORKING_DIR = stringPreferencesKey("working_dir")
         val AUTO_START = booleanPreferencesKey("auto_start_termux")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val LIGHT_THEME = booleanPreferencesKey("light_theme")
         val SHOW_REASONING = booleanPreferencesKey("show_reasoning")
+        val SOUND_FEEDBACK = booleanPreferencesKey("sound_feedback")
+        val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback")
+        val NOTIFICATIONS = booleanPreferencesKey("notifications_enabled")
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { p ->
@@ -45,7 +53,11 @@ class AppPrefs(private val context: Context) {
             workingDirectory = p[Keys.WORKING_DIR] ?: "/data/data/com.termux/files/home",
             autoStartTermux = p[Keys.AUTO_START] ?: true,
             dynamicColor = p[Keys.DYNAMIC_COLOR] ?: false,
+            lightTheme = p[Keys.LIGHT_THEME] ?: false,
             showReasoning = p[Keys.SHOW_REASONING] ?: true,
+            soundFeedback = p[Keys.SOUND_FEEDBACK] ?: true,
+            hapticFeedback = p[Keys.HAPTIC_FEEDBACK] ?: true,
+            notificationsEnabled = p[Keys.NOTIFICATIONS] ?: true,
         )
     }
 
@@ -66,17 +78,13 @@ class AppPrefs(private val context: Context) {
         }
     }
 
-    suspend fun setAutoStart(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.AUTO_START] = enabled }
-    }
-
-    suspend fun setDynamicColor(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
-    }
-
-    suspend fun setShowReasoning(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.SHOW_REASONING] = enabled }
-    }
+    suspend fun setAutoStart(enabled: Boolean) = context.dataStore.edit { it[Keys.AUTO_START] = enabled }
+    suspend fun setDynamicColor(enabled: Boolean) = context.dataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+    suspend fun setLightTheme(enabled: Boolean) = context.dataStore.edit { it[Keys.LIGHT_THEME] = enabled }
+    suspend fun setShowReasoning(enabled: Boolean) = context.dataStore.edit { it[Keys.SHOW_REASONING] = enabled }
+    suspend fun setSoundFeedback(enabled: Boolean) = context.dataStore.edit { it[Keys.SOUND_FEEDBACK] = enabled }
+    suspend fun setHapticFeedback(enabled: Boolean) = context.dataStore.edit { it[Keys.HAPTIC_FEEDBACK] = enabled }
+    suspend fun setNotificationsEnabled(enabled: Boolean) = context.dataStore.edit { it[Keys.NOTIFICATIONS] = enabled }
 
     suspend fun regeneratePassword(): String {
         val token = generateToken()

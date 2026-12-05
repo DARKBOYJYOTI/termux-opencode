@@ -24,6 +24,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Fetch Inter & JetBrains Mono fonts
+        run: |
+          mkdir -p android-app/app/src/main/res/font
+          curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf" \
+            -o android-app/app/src/main/res/font/inter_variable.ttf
+          curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf" \
+            -o android-app/app/src/main/res/font/jetbrains_mono_variable.ttf
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:

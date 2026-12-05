@@ -410,3 +410,109 @@ fun DiffViewerSheet(state: AppUiState, vm: MainViewModel) {
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ConnectSheet(state: AppUiState, vm: MainViewModel) {
+    var serverUrl by remember(state.settings.serverUrl) { mutableStateOf(state.settings.serverUrl) }
+    var serverPass by remember(state.settings.serverPassword) { mutableStateOf(state.settings.serverPassword) }
+    var selectedIntegration by remember { mutableStateOf<String?>(null) }
+    var apiKeyInput by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = { vm.toggleConnectSheet(false) },
+        containerColor = ObsidianSurface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Connect (/connect)", style = MaterialTheme.typography.titleMedium)
+
+            OutlinedTextField(
+                value = serverUrl,
+                onValueChange = { serverUrl = it },
+                label = { Text("Server URL") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = serverPass,
+                onValueChange = { serverPass = it },
+                label = { Text("Server Password") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                onClick = {
+                    val p = serverUrl.substringAfterLast(':').substringBefore('/').toIntOrNull()
+                        ?: state.settings.serverPort
+                    vm.saveSettings(serverUrl, p, serverPass, state.settings.workingDirectory)
+                    vm.toggleConnectSheet(false)
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Connect Server")
+            }
+
+            if (state.integrations.isNotEmpty()) {
+                HorizontalDivider(color = ObsidianBorder)
+                Text("AI Providers & API Keys", style = MaterialTheme.typography.titleMedium)
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 260.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(state.integrations, key = { it.id }) { integ ->
+                        Surface(
+                            color = ObsidianCard,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedIntegration = integ.id
+                                    apiKeyInput = ""
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(integ.name, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                                    Text(integ.id, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                                }
+                                Text(
+                                    text = if (integ.connected) "Connected" else "Add Key",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (integ.connected) EmeraldOk else ElectricCyan,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (selectedIntegration != null) {
+                OutlinedTextField(
+                    value = apiKeyInput,
+                    onValueChange = { apiKeyInput = it },
+                    label = { Text("API Key for $selectedIntegration") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = {
+                        vm.connectProviderKey(selectedIntegration!!, apiKeyInput)
+                        selectedIntegration = null
+                        apiKeyInput = ""
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Save Provider Key") }
+            }
+
+            Spacer(Modifier.height(14.dp))
+        }
+    }
+}

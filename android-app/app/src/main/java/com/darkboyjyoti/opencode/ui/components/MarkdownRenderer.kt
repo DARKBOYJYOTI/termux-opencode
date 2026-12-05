@@ -32,7 +32,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.darkboyjyoti.opencode.ui.theme.ElectricCyan
+import com.darkboyjyoti.opencode.ui.theme.ClaudeAccent
+import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
 import com.darkboyjyoti.opencode.ui.theme.ObsidianBg
 import com.darkboyjyoti.opencode.ui.theme.ObsidianBorder
 import com.darkboyjyoti.opencode.ui.theme.ObsidianElevated
@@ -98,9 +99,9 @@ private fun formatInlineMarkdown(text: String): AnnotatedString {
                     if (end > i + 1) {
                         withStyle(
                             SpanStyle(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = MonoFontFamily,
                                 background = ObsidianElevated,
-                                color = ElectricCyan,
+                                color = ClaudeAccent,
                                 fontSize = 13.sp,
                             )
                         ) {
@@ -176,9 +177,9 @@ fun MarkdownText(
                             Text(
                                 text = block.code,
                                 style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = MonoFontFamily,
                                     fontSize = 12.5.sp,
-                                    lineHeight = 18.sp,
+                                    lineHeight = 19.sp,
                                 ),
                                 color = TextPrimary,
                                 modifier = Modifier

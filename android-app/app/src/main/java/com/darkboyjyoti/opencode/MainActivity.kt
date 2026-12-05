@@ -1,7 +1,10 @@
 package com.darkboyjyoti.opencode
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -14,13 +17,19 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.darkboyjyoti.opencode.data.TermuxBridge
@@ -28,6 +37,7 @@ import com.darkboyjyoti.opencode.ui.AppScreen
 import com.darkboyjyoti.opencode.ui.MainViewModel
 import com.darkboyjyoti.opencode.ui.screens.AgentPickerSheet
 import com.darkboyjyoti.opencode.ui.screens.ChatScreen
+import com.darkboyjyoti.opencode.ui.screens.ConnectSheet
 import com.darkboyjyoti.opencode.ui.screens.DiffViewerSheet
 import com.darkboyjyoti.opencode.ui.screens.McpScreen
 import com.darkboyjyoti.opencode.ui.screens.ModelPickerSheet
@@ -49,12 +59,53 @@ class MainActivity : ComponentActivity() {
             val drawerState = rememberDrawerState(DrawerValue.Closed)
             val scope = rememberCoroutineScope()
             val snackbarHostState = remember { SnackbarHostState() }
+            val lifecycleOwner = LocalLifecycleOwner.current
+            var lastBackMs by remember { mutableLongStateOf(0L) }
 
             val permissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
             ) {
                 vm.refreshTermuxStatus()
                 if (it) vm.startTermuxServer()
+            }
+
+            val notifLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { }
+
+            LaunchedEffect(Unit) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+
+            DisposableEffect(lifecycleOwner) {
+                val obs = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_RESUME -> vm.setForeground(true)
+                        Lifecycle.Event.ON_PAUSE -> vm.setForeground(false)
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(obs)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+            }
+
+            // Proper back navigation: Drawer -> Chat -> double-tap to exit
+            BackHandler(enabled = true) {
+                when {
+                    drawerState.isOpen -> scope.launch { drawerState.close() }
+                    state.screen != AppScreen.CHAT -> vm.navigate(AppScreen.CHAT)
+                    else -> {
+                        val now = System.currentTimeMillis()
+                        if (now - lastBackMs < 2000L) {
+                            finish()
+                        } else {
+                            lastBackMs = now
+                            scope.launch { snackbarHostState.showSnackbar("Press back again to exit") }
+                        }
+                    }
+                }
             }
 
             val requestTermuxPermission = {
@@ -75,7 +126,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            OpenCodeTheme(dynamicColor = state.settings.dynamicColor) {
+            OpenCodeTheme(
+                dynamicColor = state.settings.dynamicColor,
+                lightTheme = state.settings.lightTheme,
+            ) {
                 ModalNavigationDrawer(
                     drawerState = drawerState,
                     drawerContent = {
@@ -117,7 +171,7 @@ class MainActivity : ComponentActivity() {
                             hostState = snackbarHostState,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(bottom = 76.dp, start = 12.dp, end = 12.dp),
+                                .padding(bottom = 96.dp, start = 12.dp, end = 12.dp),
                         )
                     }
                 }
@@ -130,6 +184,9 @@ class MainActivity : ComponentActivity() {
                 }
                 if (state.showDiffSheet) {
                     DiffViewerSheet(state = state, vm = vm)
+                }
+                if (state.showConnectSheet) {
+                    ConnectSheet(state = state, vm = vm)
                 }
                 state.pendingPermissions.firstOrNull()?.let { pending ->
                     PermissionSheet(req = pending, vm = vm)

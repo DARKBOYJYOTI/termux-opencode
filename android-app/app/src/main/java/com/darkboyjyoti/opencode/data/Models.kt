@@ -181,3 +181,36 @@ data class ServerEvent(
     val data: JsonObject,
     val raw: JsonElement? = null,
 )
+
+@Immutable
+data class PromptAttachment(
+    val id: String,
+    val uri: String, // data:image/...;base64,... or file:///...
+    val name: String,
+    val kind: String, // image | url | file
+)
+
+@Immutable
+@Serializable
+data class IntegrationInfo(
+    val id: String,
+    val name: String,
+    val connected: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class SavedPermissionInfo(
+    val id: String,
+    val projectID: String = "",
+    val action: String = "",
+    val resource: String = "",
+)
+
+@Immutable
+@Serializable
+data class FsEntry(
+    val name: String = "",
+    val path: String = "",
+    val type: String = "file",
+)

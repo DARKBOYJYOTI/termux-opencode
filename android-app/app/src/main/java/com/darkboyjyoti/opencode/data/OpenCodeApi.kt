@@ -199,8 +199,24 @@ class OpenCodeApi(
         )
     }
 
-    suspend fun sendPrompt(sessionId: String, text: String) {
-        val payload = buildJsonObject { put("text", text) }
+    suspend fun sendPrompt(
+        sessionId: String,
+        text: String,
+        files: List<PromptAttachment> = emptyList(),
+    ) {
+        val payload = buildJsonObject {
+            put("text", text)
+            if (files.isNotEmpty()) {
+                put("files", buildJsonArray {
+                    files.forEach { f ->
+                        add(buildJsonObject {
+                            put("uri", f.uri)
+                            if (f.name.isNotBlank()) put("name", f.name)
+                        })
+                    }
+                })
+            }
+        }
         executeJson(
             buildRequest("/api/session/$sessionId/prompt")
                 .post(payload.toString().toRequestBody(jsonMediaType))
@@ -389,6 +405,74 @@ class OpenCodeApi(
         val el = executeJson(buildRequest("/api/project").get().build()) ?: return emptyList()
         val arr = if (el is JsonArray) el else el.jsonObject["data"]?.jsonArray ?: return emptyList()
         return arr.mapNotNull { runCatching { json.decodeFromJsonElement<ProjectInfo>(it) }.getOrNull() }
+    }
+
+    suspend fun listIntegrations(directory: String? = null): List<IntegrationInfo> {
+        val el = executeJson(buildRequest("/api/integration", locQuery(directory)).get().build()) ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { item ->
+            runCatching {
+                val obj = item.jsonObject
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
+                val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: id
+                val conns = obj["connections"]?.jsonArray
+                IntegrationInfo(id = id, name = name, connected = conns != null && conns.isNotEmpty())
+            }.getOrNull()
+        }
+    }
+
+    suspend fun connectIntegrationKey(integrationId: String, apiKey: String, directory: String? = null) {
+        val payload = buildJsonObject { put("key", apiKey.trim()) }
+        executeJson(
+            buildRequest("/api/integration/$integrationId/connect/key", locQuery(directory))
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun listSavedPermissions(): List<SavedPermissionInfo> {
+        val el = executeJson(buildRequest("/api/permission/saved").get().build()) ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<SavedPermissionInfo>(it) }.getOrNull() }
+    }
+
+    suspend fun deleteSavedPermission(id: String) {
+        executeJson(buildRequest("/api/permission/saved/$id").delete().build())
+    }
+
+    suspend fun patchConfigShell(shellPath: String?) {
+        val payload = buildJsonObject {
+            if (shellPath.isNullOrBlank()) put("shell", kotlinx.serialization.json.JsonNull)
+            else put("shell", shellPath.trim())
+        }
+        executeJson(
+            buildRequest("/api/experimental/config")
+                .patch(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun findFiles(query: String, directory: String? = null, limit: Int = 25): List<FsEntry> {
+        val q = locQuery(directory).toMutableMap()
+        q["query"] = query
+        q["limit"] = limit.toString()
+        val el = executeJson(buildRequest("/api/fs/find", q).get().build()) ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<FsEntry>(it) }.getOrNull() }
+    }
+
+    suspend fun fetchImageAsDataUri(imageUrl: String): Pair<String, String> = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(imageUrl.trim()).get().build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("Image download failed: HTTP ${resp.code}")
+            val bytes = resp.body?.bytes() ?: throw IOException("Empty image body")
+            if (bytes.size > 15 * 1024 * 1024) throw IOException("Image exceeds 15 MB limit")
+            val mime = resp.header("Content-Type")?.substringBefore(";")?.trim()
+                ?.takeIf { it.startsWith("image/") } ?: "image/png"
+            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            val fileName = imageUrl.substringAfterLast('/').substringBefore('?').ifBlank { "image.png" }
+            "data:$mime;base64,$b64" to fileName
+        }
     }
 
     // ── Real-time SSE Event Stream ───────────────────────────────────────────

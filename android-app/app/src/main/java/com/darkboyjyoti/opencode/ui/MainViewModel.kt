@@ -1,6 +1,8 @@
 package com.darkboyjyoti.opencode.ui
 
 import android.app.Application
+import android.net.Uri
+import android.util.Base64
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -9,19 +11,25 @@ import com.darkboyjyoti.opencode.data.AppPrefs
 import com.darkboyjyoti.opencode.data.ChatMessage
 import com.darkboyjyoti.opencode.data.ChatPart
 import com.darkboyjyoti.opencode.data.CommandInfo
+import com.darkboyjyoti.opencode.data.FeedbackManager
 import com.darkboyjyoti.opencode.data.FileDiffInfo
+import com.darkboyjyoti.opencode.data.FsEntry
+import com.darkboyjyoti.opencode.data.IntegrationInfo
 import com.darkboyjyoti.opencode.data.McpServerInfo
 import com.darkboyjyoti.opencode.data.ModelInfo
 import com.darkboyjyoti.opencode.data.ModelRef
 import com.darkboyjyoti.opencode.data.OpenCodeApi
 import com.darkboyjyoti.opencode.data.PermissionRequest
+import com.darkboyjyoti.opencode.data.PromptAttachment
 import com.darkboyjyoti.opencode.data.ProviderInfo
+import com.darkboyjyoti.opencode.data.SavedPermissionInfo
 import com.darkboyjyoti.opencode.data.ServerEvent
 import com.darkboyjyoti.opencode.data.ServerInfo
 import com.darkboyjyoti.opencode.data.SessionInfo
 import com.darkboyjyoti.opencode.data.SkillInfo
 import com.darkboyjyoti.opencode.data.TermuxBridge
 import com.darkboyjyoti.opencode.data.UserSettings
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,9 +39,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
+import java.util.UUID
 
 enum class AppScreen { CHAT, MCPS, SKILLS, SETTINGS }
 enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED }
@@ -52,18 +62,23 @@ data class AppUiState(
     val messages: List<ChatMessage> = emptyList(),
     val streamingText: String = "",
     val streamingReasoning: String = "",
+    val pendingAttachments: List<PromptAttachment> = emptyList(),
     val isSending: Boolean = false,
     val agents: List<AgentInfo> = emptyList(),
     val models: List<ModelInfo> = emptyList(),
     val providers: List<ProviderInfo> = emptyList(),
+    val integrations: List<IntegrationInfo> = emptyList(),
+    val savedPermissions: List<SavedPermissionInfo> = emptyList(),
     val mcpServers: List<McpServerInfo> = emptyList(),
     val serverCommands: List<CommandInfo> = emptyList(),
     val skills: List<SkillInfo> = emptyList(),
+    val fileSearchResults: List<FsEntry> = emptyList(),
     val pendingPermissions: List<PermissionRequest> = emptyList(),
     val sessionDiffs: List<FileDiffInfo> = emptyList(),
     val showDiffSheet: Boolean = false,
     val showModelPicker: Boolean = false,
     val showAgentPicker: Boolean = false,
+    val showConnectSheet: Boolean = false,
     val rawConfigJson: String = "",
     val toastMessage: String? = null,
     val errorMessage: String? = null,
@@ -75,17 +90,18 @@ data class AppUiState(
         get() {
             val builtIns = listOf(
                 CommandInfo("new", "Start a brand new session", true),
+                CommandInfo("connect", "Connect providers / API keys or server", true),
+                CommandInfo("models", "Open the model picker", true),
+                CommandInfo("agents", "Switch active agent (build/plan/...)", true),
                 CommandInfo("compact", "Summarize & compact session context", true),
                 CommandInfo("abort", "Stop the running agent immediately", true),
                 CommandInfo("fork", "Fork current session into a child branch", true),
                 CommandInfo("diff", "View file diffs changed in this session", true),
                 CommandInfo("shell", "Run a shell command: /shell <cmd>", true),
                 CommandInfo("skill", "Activate a skill: /skill <name>", true),
-                CommandInfo("models", "Open the model picker", true),
-                CommandInfo("agents", "Switch active agent (build/plan/...)", true),
                 CommandInfo("mcp", "Open MCP servers manager", true),
                 CommandInfo("skills", "Open Skills & Commands browser", true),
-                CommandInfo("settings", "Open Settings & Termux controls", true),
+                CommandInfo("settings", "Open Settings & OpenCode config", true),
                 CommandInfo("reload", "Reload OpenCode server configuration", true),
                 CommandInfo("help", "Show all available / commands", true),
             )
@@ -97,6 +113,7 @@ data class AppUiState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = AppPrefs(application)
     private val api = OpenCodeApi()
+    val feedback = FeedbackManager(application)
 
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -113,7 +130,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(settings = s) }
             refreshTermuxStatus()
 
-            // Observe future pref changes
             launch {
                 prefs.settingsFlow.collect { updated ->
                     api.baseUrl = updated.serverUrl
@@ -124,6 +140,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             connectAndLoad(autoStartIfDown = s.autoStartTermux)
         }
+    }
+
+    fun setForeground(inForeground: Boolean) {
+        feedback.isAppInForeground = inForeground
     }
 
     fun refreshTermuxStatus() {
@@ -141,7 +161,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (screen) {
             AppScreen.MCPS -> refreshMcps()
             AppScreen.SKILLS -> refreshSkillsAndCommands()
-            AppScreen.SETTINGS -> refreshConfig()
+            AppScreen.SETTINGS -> refreshOpenCodeSettings()
             AppScreen.CHAT -> Unit
         }
     }
@@ -151,6 +171,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleModelPicker(show: Boolean) = _state.update { it.copy(showModelPicker = show) }
     fun toggleAgentPicker(show: Boolean) = _state.update { it.copy(showAgentPicker = show) }
     fun toggleDiffSheet(show: Boolean) = _state.update { it.copy(showDiffSheet = show) }
+    fun toggleConnectSheet(show: Boolean) {
+        _state.update { it.copy(showConnectSheet = show) }
+        if (show) refreshOpenCodeSettings()
+    }
+
+    // ── Attachments (Gallery Image, Image URL, Local File) ───────────────────
+
+    fun attachContentUri(uri: Uri, displayName: String = "image.png") {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val cr = getApplication<Application>().contentResolver
+                    val mime = cr.getType(uri) ?: "image/png"
+                    val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("Could not read selected file")
+                    if (bytes.size > 15 * 1024 * 1024) {
+                        throw IllegalStateException("File exceeds 15 MB limit")
+                    }
+                    val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    PromptAttachment(
+                        id = UUID.randomUUID().toString(),
+                        uri = "data:$mime;base64,$b64",
+                        name = displayName,
+                        kind = "image",
+                    )
+                }
+            }.onSuccess { att ->
+                feedback.hapticTick(_state.value.settings.hapticFeedback)
+                _state.update { it.copy(pendingAttachments = it.pendingAttachments + att, toastMessage = "Attached ${att.name}") }
+            }.onFailure { e ->
+                _state.update { it.copy(errorMessage = "Attach failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun attachImageUrl(url: String) {
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            _state.update { it.copy(toastMessage = "Fetching image...") }
+            runCatching { api.fetchImageAsDataUri(url) }
+                .onSuccess { (dataUri, name) ->
+                    val att = PromptAttachment(UUID.randomUUID().toString(), dataUri, name, "url")
+                    feedback.hapticTick(_state.value.settings.hapticFeedback)
+                    _state.update { it.copy(pendingAttachments = it.pendingAttachments + att, toastMessage = "Attached $name") }
+                }
+                .onFailure { e ->
+                    _state.update { it.copy(errorMessage = e.message) }
+                }
+        }
+    }
+
+    fun attachFilePath(path: String) {
+        val clean = path.trim()
+        if (clean.isBlank()) return
+        val fullUri = when {
+            clean.startsWith("file://") -> clean
+            clean.startsWith("/") -> "file://$clean"
+            else -> "file://${_state.value.settings.workingDirectory.trimEnd('/')}/$clean"
+        }
+        val name = clean.substringAfterLast('/')
+        val att = PromptAttachment(UUID.randomUUID().toString(), fullUri, name.ifBlank { clean }, "file")
+        feedback.hapticTick(_state.value.settings.hapticFeedback)
+        _state.update { it.copy(pendingAttachments = it.pendingAttachments + att, toastMessage = "Attached $name") }
+    }
+
+    fun removeAttachment(id: String) {
+        _state.update { it.copy(pendingAttachments = it.pendingAttachments.filterNot { a -> a.id == id }) }
+    }
+
+    fun searchProjectFiles(query: String) {
+        if (query.isBlank()) {
+            _state.update { it.copy(fileSearchResults = emptyList()) }
+            return
+        }
+        viewModelScope.launch {
+            val res = runCatching { api.findFiles(query, _state.value.settings.workingDirectory) }.getOrDefault(emptyList())
+            _state.update { it.copy(fileSearchResults = res) }
+        }
+    }
 
     // ── Connection & Termux Server Control ───────────────────────────────────
 
@@ -172,7 +271,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         s.serverPassword,
                         s.workingDirectory
                     )
-                    // Poll up to 12 seconds for server startup
                     repeat(15) {
                         delay(800)
                         val started = runCatching { api.getServerInfo() }.getOrNull()
@@ -184,12 +282,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            _state.update {
-                it.copy(
-                    connection = ConnectionState.DISCONNECTED,
-                    serverInfo = null,
-                )
-            }
+            _state.update { it.copy(connection = ConnectionState.DISCONNECTED, serverInfo = null) }
         }
     }
 
@@ -207,6 +300,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val s = _state.value.settings
         TermuxBridge.startOpenCodeServer(ctx, s.serverPort, s.serverPassword, s.workingDirectory)
             .onSuccess {
+                feedback.hapticConfirm(s.hapticFeedback)
                 _state.update { it.copy(toastMessage = "Starting OpenCode server on :${s.serverPort}...") }
                 connectAndLoad(autoStartIfDown = true)
             }
@@ -217,8 +311,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopTermuxServer() {
         val ctx = getApplication<Application>()
-        TermuxBridge.stopOpenCodeServer(ctx, _state.value.settings.serverPort)
+        TermuxBridge.stopOpenCodeServer(ctx)
         sseJob?.cancel()
+        feedback.hapticTick(_state.value.settings.hapticFeedback)
         _state.update {
             it.copy(
                 connection = ConnectionState.DISCONNECTED,
@@ -248,6 +343,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val agents = runCatching { api.listAgents(dir) }.getOrDefault(emptyList())
         val models = runCatching { api.listModels(dir) }.getOrDefault(emptyList())
         val providers = runCatching { api.listProviders(dir) }.getOrDefault(emptyList())
+        val integrations = runCatching { api.listIntegrations(dir) }.getOrDefault(emptyList())
+        val savedPerms = runCatching { api.listSavedPermissions() }.getOrDefault(emptyList())
         val mcps = runCatching { api.listMcpServers(dir) }.getOrDefault(emptyList())
         val cmds = runCatching { api.listCommands(dir) }.getOrDefault(emptyList())
         val skills = runCatching { api.listSkills(dir) }.getOrDefault(emptyList())
@@ -265,6 +362,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 agents = agents.filter { a -> !a.hidden },
                 models = models.filter { m -> m.enabled },
                 providers = providers,
+                integrations = integrations,
+                savedPermissions = savedPerms,
                 mcpServers = mcps,
                 serverCommands = cmds,
                 skills = skills,
@@ -286,7 +385,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 try {
                     api.subscribeEvents().collect { ev -> handleEvent(ev) }
                 } catch (_: Exception) {
-                    // Reconnect cleanly after brief backoff
+                    // Reconnect after brief backoff
                 }
                 delay(2000)
                 val alive = runCatching { api.getServerInfo() }.getOrNull()
@@ -301,6 +400,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun handleEvent(ev: ServerEvent) {
         val currentId = _state.value.currentSession?.id
         val evSessionId = ev.data["sessionID"]?.jsonPrimitive?.contentOrNull
+        val s = _state.value.settings
 
         when (ev.type) {
             "session.text.delta" -> {
@@ -327,6 +427,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "session.execution.succeeded",
             "session.execution.failed",
             "session.execution.interrupted" -> {
+                val ok = ev.type == "session.execution.succeeded"
                 if (evSessionId != null) {
                     _state.update {
                         it.copy(
@@ -336,11 +437,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
+                if (ev.type != "session.execution.interrupted") {
+                    feedback.playTone(s.soundFeedback, success = ok)
+                    feedback.hapticConfirm(s.hapticFeedback)
+                    feedback.notifyIfBackground(
+                        enabled = s.notificationsEnabled,
+                        title = if (ok) "OpenCode finished" else "OpenCode error",
+                        body = _state.value.currentSession?.title?.ifBlank { "Session ready" } ?: "Response ready",
+                        notificationId = 1001,
+                    )
+                }
                 if (currentId != null && evSessionId == currentId) scheduleMessageRefresh(currentId)
                 refreshSessionsOnly()
             }
             "session.tool.called", "session.tool.success", "session.tool.failed",
             "session.step.ended", "session.shell.ended", "session.skill.activated" -> {
+                if (ev.type == "session.tool.success") {
+                    feedback.hapticTick(s.hapticFeedback)
+                }
                 if (currentId != null && evSessionId == currentId) {
                     _state.update { it.copy(streamingText = "", streamingReasoning = "") }
                     scheduleMessageRefresh(currentId)
@@ -357,6 +471,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val resources = ev.data["resources"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
                 val msg = ev.data["message"]?.jsonPrimitive?.contentOrNull
                 val req = PermissionRequest(id = id, sessionID = sid, action = action, resources = resources, message = msg)
+                feedback.playTone(s.soundFeedback, success = false)
+                feedback.hapticConfirm(s.hapticFeedback)
+                feedback.notifyIfBackground(
+                    enabled = s.notificationsEnabled,
+                    title = "Permission needed: $action",
+                    body = resources.firstOrNull() ?: msg ?: "Tap to approve or reject",
+                    notificationId = 1002,
+                )
                 _state.update { st ->
                     if (st.pendingPermissions.any { it.id == id }) st
                     else st.copy(pendingPermissions = st.pendingPermissions + req)
@@ -410,11 +532,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun createNewSession(title: String? = null) {
         viewModelScope.launch {
             runCatching {
-                api.createSession(
-                    title = title,
-                    directory = _state.value.settings.workingDirectory,
-                )
+                api.createSession(title = title, directory = _state.value.settings.workingDirectory)
             }.onSuccess { created ->
+                feedback.hapticTick(_state.value.settings.hapticFeedback)
                 _state.update {
                     it.copy(
                         sessions = listOf(created) + it.sessions,
@@ -428,15 +548,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { e ->
                 _state.update { it.copy(errorMessage = "Create session failed: ${e.message}") }
             }
-        }
-    }
-
-    fun renameSession(sessionId: String, newTitle: String) {
-        if (newTitle.isBlank()) return
-        viewModelScope.launch {
-            runCatching { api.renameSession(sessionId, newTitle.trim()) }
-                .onSuccess { refreshSessionsOnly() }
-                .onFailure { e -> _state.update { it.copy(errorMessage = e.message) } }
         }
     }
 
@@ -476,8 +587,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun interruptCurrentSession() {
         val sid = _state.value.currentSession?.id ?: return
         viewModelScope.launch {
+            feedback.hapticTick(_state.value.settings.hapticFeedback)
             runCatching { api.interruptSession(sid) }
-                .onSuccess { _state.update { it.copy(toastMessage = "Interrupted") } }
+                .onSuccess { _state.update { it.copy(toastMessage = "Stopped") } }
                 .onFailure { e -> _state.update { it.copy(errorMessage = e.message) } }
         }
     }
@@ -501,7 +613,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun submitInput(rawInput: String) {
         val text = rawInput.trim()
-        if (text.isEmpty()) return
+        val attachments = _state.value.pendingAttachments
+        if (text.isEmpty() && attachments.isEmpty()) return
 
         if (text.startsWith("/")) {
             handleSlashCommand(text)
@@ -510,16 +623,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             val session = ensureActiveSession() ?: return@launch
-            _state.update { it.copy(isSending = true) }
-            // Optimistic user bubble
+            feedback.hapticTick(_state.value.settings.hapticFeedback)
+            val promptText = text.ifBlank { "Please inspect the attached file(s)." }
+            val displaySuffix = if (attachments.isNotEmpty()) {
+                "\n\n" + attachments.joinToString("  ") { "[${it.name}]" }
+            } else ""
             val optimistic = ChatMessage(
                 id = "local_${System.currentTimeMillis()}",
                 type = "user",
                 createdMs = System.currentTimeMillis(),
-                text = text,
+                text = promptText + displaySuffix,
             )
-            _state.update { it.copy(messages = it.messages + optimistic) }
-            runCatching { api.sendPrompt(session.id, text) }
+            _state.update {
+                it.copy(
+                    isSending = true,
+                    pendingAttachments = emptyList(),
+                    messages = it.messages + optimistic,
+                )
+            }
+            runCatching { api.sendPrompt(session.id, promptText, attachments) }
                 .onSuccess {
                     _state.update { it.copy(isSending = false, activeSessionIds = it.activeSessionIds + session.id) }
                 }
@@ -536,6 +658,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         when (cmd) {
             "new" -> createNewSession(arg.ifBlank { null })
+            "connect", "auth", "login" -> toggleConnectSheet(true)
             "models", "model" -> toggleModelPicker(true)
             "agents", "agent" -> toggleAgentPicker(true)
             "mcp", "mcps" -> navigate(AppScreen.MCPS)
@@ -573,11 +696,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val match = _state.value.skills.find {
                     it.name.equals(arg, ignoreCase = true) || it.id.equals(arg, ignoreCase = true)
                 }
-                if (match != null) {
-                    activateSkill(match)
-                } else {
-                    _state.update { it.copy(errorMessage = "Skill not found: $arg") }
-                }
+                if (match != null) activateSkill(match)
+                else _state.update { it.copy(errorMessage = "Skill not found: $arg") }
             }
             "help" -> {
                 val helpText = _state.value.allSlashCommands.joinToString("\n") {
@@ -591,7 +711,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { it.copy(messages = it.messages + sysMsg) }
             }
             else -> {
-                // Dispatch directly to OpenCode v2 POST /api/session/{id}/command
                 viewModelScope.launch {
                     val session = ensureActiveSession() ?: return@launch
                     runCatching { api.runCommand(session.id, cmd, arg) }
@@ -622,7 +741,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }.getOrNull()
     }
 
-    // ── Agents, Models, Skills, MCPs, Permissions, Settings ──────────────────
+    // ── Agents, Models, Skills, MCPs, Providers, Permissions, Settings ───────
 
     fun selectAgent(agent: AgentInfo) {
         toggleAgentPicker(false)
@@ -630,6 +749,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val session = ensureActiveSession() ?: return@launch
             runCatching { api.switchAgent(session.id, agent.id) }
                 .onSuccess {
+                    feedback.hapticTick(_state.value.settings.hapticFeedback)
                     _state.update { it.copy(toastMessage = "Agent -> ${agent.name}") }
                     refreshSessionsOnly()
                 }
@@ -644,6 +764,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val ref = ModelRef(id = model.modelID ?: model.id, providerID = model.providerID)
             runCatching { api.switchModel(session.id, ref) }
                 .onSuccess {
+                    feedback.hapticTick(_state.value.settings.hapticFeedback)
                     _state.update { it.copy(toastMessage = "Model -> ${model.name.ifBlank { model.id }}") }
                     refreshSessionsOnly()
                 }
@@ -670,11 +791,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun replyPermission(req: PermissionRequest, decision: String) {
         viewModelScope.launch {
+            feedback.hapticTick(_state.value.settings.hapticFeedback)
             runCatching { api.replyPermission(req.sessionID, req.id, decision) }
                 .onSuccess {
                     _state.update { st ->
                         st.copy(pendingPermissions = st.pendingPermissions.filterNot { it.id == req.id })
                     }
+                }
+                .onFailure { e -> _state.update { it.copy(errorMessage = e.message) } }
+        }
+    }
+
+    fun connectProviderKey(integrationId: String, apiKey: String) {
+        if (apiKey.isBlank()) return
+        viewModelScope.launch {
+            runCatching {
+                api.connectIntegrationKey(integrationId, apiKey, _state.value.settings.workingDirectory)
+            }.onSuccess {
+                feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                _state.update { it.copy(toastMessage = "Connected $integrationId") }
+                refreshAllMetadata()
+            }.onFailure { e ->
+                _state.update { it.copy(errorMessage = "Connect failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun deleteSavedPermission(id: String) {
+        viewModelScope.launch {
+            runCatching { api.deleteSavedPermission(id) }
+                .onSuccess {
+                    _state.update { st ->
+                        st.copy(savedPermissions = st.savedPermissions.filterNot { it.id == id })
+                    }
+                }
+                .onFailure { e -> _state.update { it.copy(errorMessage = e.message) } }
+        }
+    }
+
+    fun updateServerShell(shellPath: String) {
+        viewModelScope.launch {
+            runCatching { api.patchConfigShell(shellPath) }
+                .onSuccess {
+                    _state.update { it.copy(toastMessage = "Updated OpenCode shell config") }
+                    refreshOpenCodeSettings()
                 }
                 .onFailure { e -> _state.update { it.copy(errorMessage = e.message) } }
         }
@@ -696,6 +856,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (isConnected) api.disconnectMcp(server.name, dir)
                 else api.connectMcp(server.name, dir)
             }.onSuccess {
+                feedback.hapticTick(_state.value.settings.hapticFeedback)
                 _state.update { it.copy(toastMessage = if (isConnected) "Disconnected ${server.name}" else "Connecting ${server.name}...") }
                 delay(400)
                 refreshMcps()
@@ -709,12 +870,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val dir = _state.value.settings.workingDirectory
             runCatching {
-                if (isRemote) {
-                    api.addRemoteMcp(name.trim(), target.trim(), dir)
-                } else {
-                    val cmd = target.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-                    api.addLocalMcp(name.trim(), cmd, dir)
-                }
+                if (isRemote) api.addRemoteMcp(name.trim(), target.trim(), dir)
+                else api.addLocalMcp(name.trim(), target.trim().split(Regex("\\s+")).filter { it.isNotBlank() }, dir)
             }.onSuccess {
                 _state.update { it.copy(toastMessage = "Added MCP: $name") }
                 refreshMcps()
@@ -745,11 +902,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshConfig() {
+    fun refreshOpenCodeSettings() {
         viewModelScope.launch {
-            val raw = runCatching { api.getConfigRaw(_state.value.settings.workingDirectory) }
-                .getOrDefault("Unable to load config (server offline)")
-            _state.update { it.copy(rawConfigJson = raw) }
+            val dir = _state.value.settings.workingDirectory
+            val raw = runCatching { api.getConfigRaw(dir) }.getOrDefault("Server offline")
+            val integrations = runCatching { api.listIntegrations(dir) }.getOrDefault(emptyList())
+            val savedPerms = runCatching { api.listSavedPermissions() }.getOrDefault(emptyList())
+            _state.update {
+                it.copy(
+                    rawConfigJson = raw,
+                    integrations = integrations,
+                    savedPermissions = savedPerms,
+                )
+            }
         }
     }
 
@@ -776,9 +941,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAutoStart(enabled: Boolean) = viewModelScope.launch { prefs.setAutoStart(enabled) }
     fun setDynamicColor(enabled: Boolean) = viewModelScope.launch { prefs.setDynamicColor(enabled) }
+    fun setLightTheme(enabled: Boolean) = viewModelScope.launch { prefs.setLightTheme(enabled) }
     fun setShowReasoning(enabled: Boolean) = viewModelScope.launch { prefs.setShowReasoning(enabled) }
+    fun setSoundFeedback(enabled: Boolean) = viewModelScope.launch { prefs.setSoundFeedback(enabled) }
+    fun setHapticFeedback(enabled: Boolean) = viewModelScope.launch { prefs.setHapticFeedback(enabled) }
+    fun setNotificationsEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setNotificationsEnabled(enabled) }
     fun regeneratePassword() = viewModelScope.launch {
         prefs.regeneratePassword()
-        _state.update { it.copy(toastMessage = "New password generated — restart server to apply") }
+        _state.update { it.copy(toastMessage = "New password generated — tap Start Server to apply") }
     }
 }

@@ -54,6 +54,11 @@ object TermuxBridge {
         return true
     }
 
+    /**
+     * Starts `opencode serve` in Termux with the app's configured password so
+     * authentication is completely automatic. Uses `[o]pencode` in pkill so the
+     * launcher bash process never matches and kills itself.
+     */
     fun startOpenCodeServer(
         context: Context,
         port: Int,
@@ -63,13 +68,16 @@ object TermuxBridge {
         val safeDir = workDir.replace("'", "'\\''")
         val safePass = password.replace("'", "'\\''")
         val script = buildString {
-            append("pkill -f 'opencode serve --hostname 127.0.0.1 --port $port' 2>/dev/null || true; ")
+            append("pkill -f '[o]pencode serve' 2>/dev/null || true; ")
+            append("sleep 0.3; ")
+            append("mkdir -p \"\$HOME/.cache/opencode\"; ")
             append("cd '$safeDir' 2>/dev/null || cd \"\$HOME\"; ")
             append("export TERMUX_OPENCODE_UPDATE_CHECK=0; ")
             if (password.isNotBlank()) {
                 append("export OPENCODE_SERVER_PASSWORD='$safePass'; ")
             }
-            append("nohup opencode serve --hostname 127.0.0.1 --port $port >/dev/null 2>&1 &")
+            append("nohup opencode serve --hostname 127.0.0.1 --port $port </dev/null >\"\$HOME/.cache/opencode/serve.log\" 2>&1 & ")
+            append("disown 2>/dev/null || true; sleep 0.5")
         }
         return runCommand(
             context = context,
@@ -80,8 +88,8 @@ object TermuxBridge {
         )
     }
 
-    fun stopOpenCodeServer(context: Context, port: Int): Result<Unit> {
-        val script = "pkill -f 'opencode serve --hostname 127.0.0.1 --port $port' 2>/dev/null || pkill -f 'opencode serve' 2>/dev/null || true"
+    fun stopOpenCodeServer(context: Context): Result<Unit> {
+        val script = "pkill -f '[o]pencode serve' 2>/dev/null || true"
         return runCommand(
             context = context,
             script = script,
