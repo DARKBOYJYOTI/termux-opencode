@@ -704,7 +704,12 @@ def swap_step(binary: Path, tui_lib: Path, out: Path, strip: bool = True) -> dic
         raise TransplantError(f"bionic libopentui.so missing: {tui_lib}")
     lib = tui_lib
     if strip:
-        strip_bin = shutil.which("llvm-strip") or shutil.which("strip")
+        strip_bin = (
+            shutil.which("llvm-strip")
+            or shutil.which("aarch64-linux-android-strip")
+            or shutil.which("aarch64-linux-gnu-strip")
+            or (shutil.which("strip") if os.uname().machine in ("aarch64", "arm64") else None)
+        )
         if strip_bin:
             tmp = out.with_name(out.name + ".strip.so")
             subprocess.run(
