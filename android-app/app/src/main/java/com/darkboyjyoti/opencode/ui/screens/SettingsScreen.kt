@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,11 +44,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.darkboyjyoti.opencode.data.TermuxBridge
+import com.darkboyjyoti.opencode.data.ThemeMode
 import com.darkboyjyoti.opencode.ui.AppScreen
 import com.darkboyjyoti.opencode.ui.AppUiState
 import com.darkboyjyoti.opencode.ui.MainViewModel
@@ -78,8 +83,7 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .statusBarsPadding(),
     ) {
         Row(
             modifier = Modifier
@@ -112,7 +116,11 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 SectionCard("Appearance & Feedback") {
-                    ToggleRow("Light Mode (Claude Cream)", state.settings.lightTheme) { vm.setLightTheme(it) }
+                    Text("Theme", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    ThemeModeSelector(
+                        selected = state.settings.themeMode,
+                        onSelect = { vm.setThemeMode(it) },
+                    )
                     ToggleRow("Show Thinking / Reasoning", state.settings.showReasoning) { vm.setShowReasoning(it) }
                     ToggleRow("Sound feedback", state.settings.soundFeedback) { vm.setSoundFeedback(it) }
                     ToggleRow("Haptic feedback", state.settings.hapticFeedback) { vm.setHapticFeedback(it) }
@@ -172,8 +180,8 @@ fun SettingsScreen(
                         val connected = state.integrations.count { it.connected }
                         Text("$connected / ${state.integrations.size} providers connected · ${state.models.size} models", style = MaterialTheme.typography.bodySmall, color = EmeraldOk)
                     }
-                    FilledTonalButton(onClick = { vm.toggleConnectSheet(true) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Manage Providers & API Keys (/connect)")
+                    FilledTonalButton(onClick = { vm.navigate(AppScreen.CONNECT) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Connect Providers (/connect)")
                     }
                     OutlinedTextField(value = shellPath, onValueChange = { shellPath = it }, label = { Text("OpenCode Shell Path") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -217,6 +225,48 @@ fun SettingsScreen(
         }
 
         ClaudeBottomNavBar(current = state.screen, onNavigate = { vm.navigate(it) })
+    }
+}
+
+@Composable
+private fun ThemeModeSelector(
+    selected: ThemeMode,
+    onSelect: (ThemeMode) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val options = listOf(
+        ThemeMode.SYSTEM to "System",
+        ThemeMode.DARK to "Dark",
+        ThemeMode.LIGHT to "Light",
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.background)
+            .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        options.forEach { (mode, label) ->
+            val isSelected = mode == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isSelected) colors.secondary else Color.Transparent)
+                    .clickable { onSelect(mode) }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isSelected) colors.onSecondary else colors.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 

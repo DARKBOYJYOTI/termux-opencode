@@ -27,6 +27,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -38,7 +40,7 @@ import com.darkboyjyoti.opencode.ui.AppScreen
 import com.darkboyjyoti.opencode.ui.MainViewModel
 import com.darkboyjyoti.opencode.ui.screens.AgentPickerSheet
 import com.darkboyjyoti.opencode.ui.screens.ChatScreen
-import com.darkboyjyoti.opencode.ui.screens.ConnectSheet
+import com.darkboyjyoti.opencode.ui.screens.ConnectScreen
 import com.darkboyjyoti.opencode.ui.screens.DiffViewerSheet
 import com.darkboyjyoti.opencode.ui.screens.McpScreen
 import com.darkboyjyoti.opencode.ui.screens.ModelPickerSheet
@@ -47,6 +49,7 @@ import com.darkboyjyoti.opencode.ui.screens.SessionDrawerContent
 import com.darkboyjyoti.opencode.ui.screens.SettingsScreen
 import com.darkboyjyoti.opencode.ui.screens.SkillsScreen
 import com.darkboyjyoti.opencode.ui.theme.OpenCodeTheme
+import com.darkboyjyoti.opencode.ui.theme.resolveIsDarkTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -61,20 +64,32 @@ class MainActivity : ComponentActivity() {
             val scope = rememberCoroutineScope()
             val snackbarHostState = remember { SnackbarHostState() }
             val lifecycleOwner = LocalLifecycleOwner.current
+            val keyboardController = LocalSoftwareKeyboardController.current
+            val focusManager = LocalFocusManager.current
             var lastBackMs by remember { mutableLongStateOf(0L) }
 
-            // Sync status bar / nav bar icon brightness with Light vs Dark theme
-            LaunchedEffect(state.settings.lightTheme) {
-                if (state.settings.lightTheme) {
-                    enableEdgeToEdge(
-                        statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
-                        navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
-                    )
-                } else {
+            val isDark = resolveIsDarkTheme(state.settings.themeMode)
+
+            // Sync status bar / nav bar icon brightness with System / Dark / Light theme
+            LaunchedEffect(isDark) {
+                if (isDark) {
                     enableEdgeToEdge(
                         statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
                         navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
                     )
+                } else {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+                    )
+                }
+            }
+
+            // Immediately close keyboard whenever the sidebar opens
+            LaunchedEffect(drawerState.targetValue) {
+                if (drawerState.targetValue == DrawerValue.Open) {
+                    keyboardController?.hide()
+                    focusManager.clearFocus()
                 }
             }
 
@@ -141,7 +156,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            OpenCodeTheme(lightTheme = state.settings.lightTheme) {
+            OpenCodeTheme(themeMode = state.settings.themeMode) {
                 ModalNavigationDrawer(
                     drawerState = drawerState,
                     drawerContent = {
@@ -153,7 +168,12 @@ class MainActivity : ComponentActivity() {
                     },
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        val openDrawer = { scope.launch { drawerState.open() }; Unit }
+                        val openDrawer = {
+                            keyboardController?.hide()
+                            focusManager.clearFocus()
+                            scope.launch { drawerState.open() }
+                            Unit
+                        }
                         when (state.screen) {
                             AppScreen.CHAT -> ChatScreen(
                                 state = state,
@@ -177,6 +197,10 @@ class MainActivity : ComponentActivity() {
                                 onOpenDrawer = openDrawer,
                                 onRequestTermuxPermission = requestTermuxPermission,
                             )
+                            AppScreen.CONNECT -> ConnectScreen(
+                                state = state,
+                                vm = vm,
+                            )
                         }
 
                         SnackbarHost(
@@ -196,9 +220,6 @@ class MainActivity : ComponentActivity() {
                 }
                 if (state.showDiffSheet) {
                     DiffViewerSheet(state = state, vm = vm)
-                }
-                if (state.showConnectSheet) {
-                    ConnectSheet(state = state, vm = vm)
                 }
                 state.pendingPermissions.firstOrNull()?.let { pending ->
                     PermissionSheet(req = pending, vm = vm)

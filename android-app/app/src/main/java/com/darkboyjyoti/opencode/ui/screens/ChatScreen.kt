@@ -4,6 +4,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -50,6 +63,8 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -66,7 +81,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -75,15 +89,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -104,6 +123,7 @@ import com.darkboyjyoti.opencode.ui.theme.CoralError
 import com.darkboyjyoti.opencode.ui.theme.EmeraldOk
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
 import com.darkboyjyoti.opencode.ui.theme.VioletSkill
+import kotlinx.coroutines.launch
 
 @Composable
 fun ChatScreen(
@@ -117,6 +137,7 @@ fun ChatScreen(
     var showUrlDialog by remember { mutableStateOf(false) }
     var showFileDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     val clipboard = LocalClipboardManager.current
 
@@ -128,21 +149,29 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(state.messages.size, state.streamingText.length) {
-        val total = state.messages.size + if (state.streamingText.isNotEmpty() || state.streamingReasoning.isNotEmpty()) 1 else 0
-        if (total > 0) {
-            listState.animateScrollToItem(total - 1)
+    val hasLiveItem = state.streamingText.isNotEmpty() || state.streamingReasoning.isNotEmpty() || state.isCurrentSessionBusy
+    val totalItems = state.messages.size + if (hasLiveItem) 1 else 0
+
+    val isAtBottom by remember(totalItems) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            totalItems == 0 || lastVisible >= (totalItems - 2).coerceAtLeast(0)
         }
     }
 
-    // Outer Claude Chrome background (#0E0E0E dark / #F2F0EA light)
+    LaunchedEffect(state.messages.size, state.streamingText.length, state.streamingReasoning.length, state.isCurrentSessionBusy) {
+        if (totalItems > 0 && isAtBottom) {
+            listState.animateScrollToItem(totalItems - 1)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
             .statusBarsPadding()
-            .imePadding()
-            .navigationBarsPadding(),
+            .imePadding(),
     ) {
         // Claude-style Top Bar with circular elevated buttons
         Row(
@@ -153,7 +182,7 @@ fun ChatScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             CircularChromeButton(onClick = onOpenDrawer) {
-                Icon(Icons.Rounded.Menu, contentDescription = "Sessions", tint = colors.onSurface, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.Menu, contentDescription = "Sessions", tint = colors.onSurface, modifier = Modifier.size(21.dp))
             }
 
             Row(
@@ -184,18 +213,27 @@ fun ChatScreen(
                 )
             }
 
-            if (state.connection == ConnectionState.CONNECTED && state.currentSession != null) {
+            if (state.connection == ConnectionState.CONNECTED && state.currentSession != null && state.messages.isNotEmpty()) {
                 CircularChromeButton(onClick = { vm.openSessionDiff() }) {
-                    Icon(Icons.Rounded.Difference, contentDescription = "Diff", tint = colors.onSurface, modifier = Modifier.size(19.dp))
+                    Icon(Icons.Rounded.Difference, contentDescription = "Diff", tint = colors.onSurface, modifier = Modifier.size(20.dp))
                 }
             } else {
-                CircularChromeButton(onClick = { vm.createNewSession() }) {
-                    Icon(Icons.Rounded.EditNote, contentDescription = "New Chat", tint = colors.onSurface, modifier = Modifier.size(20.dp))
+                val canNew = !state.isBlankChat
+                CircularChromeButton(
+                    onClick = { if (canNew) vm.startFreshBlankChat() },
+                    enabled = canNew,
+                ) {
+                    Icon(
+                        Icons.Rounded.EditNote,
+                        contentDescription = "New Chat",
+                        tint = if (canNew) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.size(21.dp),
+                    )
                 }
             }
         }
 
-        // Main Claude Rounded-Top Surface Sheet (#171717 dark / #FAF9F6 light)
+        // Main Claude Rounded-Top Surface Sheet (flows seamlessly into bottom nav bar!)
         Surface(
             color = colors.surface,
             shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
@@ -220,42 +258,83 @@ fun ChatScreen(
                                 onRequestTermuxPermission = onRequestTermuxPermission,
                             )
                         }
-                        state.messages.isEmpty() && state.streamingText.isEmpty() && state.streamingReasoning.isEmpty() -> {
+                        state.messages.isEmpty() && !hasLiveItem -> {
                             EmptyChatHero(
                                 serverVersion = state.serverInfo?.version.orEmpty(),
-                                onQuickPrompt = { vm.submitInput(it) },
+                                onOpenConnect = { vm.navigate(AppScreen.CONNECT) },
                             )
                         }
                         else -> {
                             LazyColumn(
                                 state = listState,
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-                                verticalArrangement = Arrangement.spacedBy(18.dp),
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 28.dp),
+                                verticalArrangement = Arrangement.spacedBy(20.dp),
                                 modifier = Modifier.fillMaxSize(),
                             ) {
                                 items(state.messages, key = { it.id }) { msg ->
                                     MessageItem(msg = msg, showReasoning = state.settings.showReasoning)
                                 }
-                                if (state.streamingText.isNotEmpty() || state.streamingReasoning.isNotEmpty()) {
+                                if (hasLiveItem) {
                                     item(key = "live_stream") {
-                                        val liveParts = buildList {
-                                            if (state.streamingReasoning.isNotEmpty()) {
-                                                add(ChatPart.Reasoning(state.streamingReasoning))
+                                        if (state.streamingText.isNotEmpty() || state.streamingReasoning.isNotEmpty()) {
+                                            val liveParts = buildList {
+                                                if (state.streamingReasoning.isNotEmpty()) {
+                                                    add(ChatPart.Reasoning(state.streamingReasoning))
+                                                }
+                                                if (state.streamingText.isNotEmpty()) {
+                                                    add(ChatPart.Text(state.streamingText))
+                                                }
                                             }
-                                            if (state.streamingText.isNotEmpty()) {
-                                                add(ChatPart.Text(state.streamingText))
-                                            }
-                                        }
-                                        MessageItem(
-                                            msg = ChatMessage(
-                                                id = "live_stream",
-                                                type = "assistant",
-                                                agent = state.currentSession?.agent,
+                                            MessageItem(
+                                                msg = ChatMessage(
+                                                    id = "live_stream",
+                                                    type = "assistant",
+                                                    agent = state.currentSession?.agent,
+                                                    modelId = state.currentSession?.model?.id,
+                                                    parts = liveParts,
+                                                    isStreaming = true,
+                                                ),
+                                                showReasoning = state.settings.showReasoning,
+                                            )
+                                        } else {
+                                            TypingIndicatorRow(
+                                                agent = state.currentSession?.agent ?: "opencode",
                                                 modelId = state.currentSession?.model?.id,
-                                                parts = liveParts,
-                                                isStreaming = true,
-                                            ),
-                                            showReasoning = state.settings.showReasoning,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Claude-style Floating Scroll-to-Bottom Button (↓)
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = !isAtBottom && totalItems > 1,
+                                enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                                exit = fadeOut() + scaleOut(targetScale = 0.85f),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 12.dp),
+                            ) {
+                                Surface(
+                                    color = colors.surfaceVariant,
+                                    shape = CircleShape,
+                                    shadowElevation = 4.dp,
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .border(1.dp, colors.outline, CircleShape)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            scope.launch {
+                                                if (totalItems > 0) listState.animateScrollToItem(totalItems - 1)
+                                            }
+                                        },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ArrowDownward,
+                                            contentDescription = "Scroll to latest",
+                                            tint = colors.onSurface,
+                                            modifier = Modifier.size(21.dp),
                                         )
                                     }
                                 }
@@ -279,14 +358,14 @@ fun ChatScreen(
                     Surface(
                         color = colors.surfaceVariant,
                         shape = RoundedCornerShape(18.dp),
-                        shadowElevation = 2.dp,
+                        shadowElevation = 3.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 4.dp)
                             .border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
                     ) {
                         LazyColumn(
-                            modifier = Modifier.heightIn(max = 220.dp),
+                            modifier = Modifier.heightIn(max = 240.dp),
                             contentPadding = PaddingValues(vertical = 6.dp),
                         ) {
                             items(filteredCommands, key = { it.name }) { cmd ->
@@ -301,7 +380,7 @@ fun ChatScreen(
                                                 vm.submitInput("/${cmd.name}")
                                             }
                                         }
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
@@ -359,7 +438,7 @@ fun ChatScreen(
                                         },
                                         contentDescription = null,
                                         tint = colors.primary,
-                                        modifier = Modifier.size(14.dp),
+                                        modifier = Modifier.size(15.dp),
                                     )
                                     Text(att.name, style = MaterialTheme.typography.labelSmall, color = colors.onSurface, maxLines = 1)
                                     Icon(
@@ -367,7 +446,7 @@ fun ChatScreen(
                                         contentDescription = "Remove",
                                         tint = colors.onSurfaceVariant,
                                         modifier = Modifier
-                                            .size(14.dp)
+                                            .size(15.dp)
                                             .clickable { vm.removeAttachment(att.id) },
                                     )
                                 }
@@ -376,130 +455,34 @@ fun ChatScreen(
                     }
                 }
 
-                // Compact Agent + Model pills neatly above composer
-                if (state.connection == ConnectionState.CONNECTED) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val agentLabel = state.currentSession?.agent ?: "build"
-                        val modelLabel = state.currentSession?.model?.id ?: "default"
-                        Surface(
-                            color = colors.secondaryContainer,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { vm.toggleAgentPicker(true) },
-                        ) {
-                            Text(
-                                text = "@$agentLabel",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.primary,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                            )
-                        }
-                        Surface(
-                            color = colors.secondaryContainer,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { vm.toggleModelPicker(true) },
-                        ) {
-                            Text(
-                                text = modelLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                }
-
-                // Claude-style Pure Capsule Floating Composer
+                // Claude-Style Unified 2-Row Rounded Composer Card
                 Surface(
                     color = colors.surfaceVariant,
-                    shape = RoundedCornerShape(28.dp),
+                    shape = RoundedCornerShape(26.dp),
                     shadowElevation = 2.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                        .border(1.dp, colors.outline, RoundedCornerShape(28.dp)),
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .border(1.dp, colors.outline, RoundedCornerShape(26.dp)),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Box {
-                            Surface(
-                                color = colors.secondaryContainer,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .clickable { showAttachMenu = true },
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.Add, contentDescription = "Attach", tint = colors.onSurface, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                            DropdownMenu(
-                                expanded = showAttachMenu,
-                                onDismissRequest = { showAttachMenu = false },
-                                containerColor = colors.surfaceVariant,
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Image from Gallery") },
-                                    leadingIcon = { Icon(Icons.Rounded.Image, null, tint = colors.primary) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Image URL / Paste Link") },
-                                    leadingIcon = { Icon(Icons.Rounded.Link, null, tint = colors.primary) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        val clip = clipboard.getText()?.text?.trim().orEmpty()
-                                        if (clip.startsWith("http://") || clip.startsWith("https://")) {
-                                            vm.attachImageUrl(clip)
-                                        } else {
-                                            showUrlDialog = true
-                                        }
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Attach File Path") },
-                                    leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, tint = colors.primary) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showFileDialog = true
-                                    },
-                                )
-                            }
-                        }
-
+                        // Top Row: Clean text input
                         BasicTextField(
                             value = inputText,
                             onValueChange = { inputText = it },
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                             cursorBrush = SolidColor(colors.primary),
-                            maxLines = 5,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(vertical = 6.dp),
+                            maxLines = 6,
+                            modifier = Modifier.fillMaxWidth(),
                             decorationBox = { inner ->
                                 if (inputText.isEmpty()) {
                                     Text(
-                                        text = "Type a message or /command...",
+                                        text = "Ask anything or type /...",
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = colors.onSurfaceVariant,
                                     )
@@ -508,54 +491,150 @@ fun ChatScreen(
                             },
                         )
 
-                        val canSend = (inputText.isNotBlank() || state.pendingAttachments.isNotEmpty()) &&
-                            state.connection == ConnectionState.CONNECTED
-                        if (state.isCurrentSessionBusy) {
-                            Surface(
-                                color = CoralError,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .clickable { vm.interruptCurrentSession() },
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.Stop, contentDescription = "Stop", tint = Color.White, modifier = Modifier.size(18.dp))
+                        // Bottom Row inside composer: [+]  [@agent] [model]   [Send / Stop+Spinner]
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box {
+                                Surface(
+                                    color = colors.secondaryContainer,
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .clickable { showAttachMenu = true },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.Add, contentDescription = "Attach", tint = colors.onSurface, modifier = Modifier.size(21.dp))
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = showAttachMenu,
+                                    onDismissRequest = { showAttachMenu = false },
+                                    shape = RoundedCornerShape(16.dp),
+                                    containerColor = colors.surfaceVariant,
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Image from Gallery") },
+                                        leadingIcon = { Icon(Icons.Rounded.Image, null, tint = colors.primary) },
+                                        onClick = {
+                                            showAttachMenu = false
+                                            imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Image URL / Paste Link") },
+                                        leadingIcon = { Icon(Icons.Rounded.Link, null, tint = colors.primary) },
+                                        onClick = {
+                                            showAttachMenu = false
+                                            val clip = clipboard.getText()?.text?.trim().orEmpty()
+                                            if (clip.startsWith("http://") || clip.startsWith("https://")) {
+                                                vm.attachImageUrl(clip)
+                                            } else {
+                                                showUrlDialog = true
+                                            }
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Attach File Path") },
+                                        leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, tint = colors.primary) },
+                                        onClick = {
+                                            showAttachMenu = false
+                                            showFileDialog = true
+                                        },
+                                    )
                                 }
                             }
-                        } else {
-                            Surface(
-                                color = if (canSend) colors.secondary else colors.secondaryContainer,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .clickable(enabled = canSend) {
-                                        val toSend = inputText
-                                        inputText = ""
-                                        vm.submitInput(toSend)
-                                    },
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Rounded.ArrowUpward,
-                                        contentDescription = "Send",
-                                        tint = if (canSend) colors.onSecondary else colors.onSurfaceVariant,
-                                        modifier = Modifier.size(19.dp),
-                                    )
+
+                            if (state.connection == ConnectionState.CONNECTED) {
+                                val agentLabel = state.currentSession?.agent ?: "build"
+                                val modelLabel = state.currentSession?.model?.id ?: "default"
+
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Surface(
+                                        color = colors.secondaryContainer,
+                                        shape = RoundedCornerShape(20.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .clickable { vm.toggleAgentPicker(true) },
+                                    ) {
+                                        Text(
+                                            text = "@$agentLabel",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.primary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        )
+                                    }
+
+                                    Surface(
+                                        color = colors.secondaryContainer,
+                                        shape = RoundedCornerShape(20.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .clickable { vm.toggleModelPicker(true) },
+                                    ) {
+                                        Text(
+                                            text = modelLabel,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Spacer(Modifier.weight(1f))
+                            }
+
+                            val canSend = (inputText.isNotBlank() || state.pendingAttachments.isNotEmpty()) &&
+                                state.connection == ConnectionState.CONNECTED
+
+                            if (state.isCurrentSessionBusy) {
+                                AnimatedStopButton(onClick = { vm.interruptCurrentSession() })
+                            } else {
+                                Surface(
+                                    color = if (canSend) colors.secondary else colors.secondaryContainer,
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .clickable(enabled = canSend) {
+                                            val toSend = inputText
+                                            inputText = ""
+                                            vm.submitInput(toSend)
+                                        },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Rounded.ArrowUpward,
+                                            contentDescription = "Send",
+                                            tint = if (canSend) colors.onSecondary else colors.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
+
+                // Seamless Claude-style Bottom Navigation Pill Bar (same surface color, NO black strip!)
+                ClaudeBottomNavBar(
+                    current = state.screen,
+                    onNavigate = { vm.navigate(it) },
+                )
             }
         }
-
-        // Claude-style Bottom Navigation Pill Bar
-        ClaudeBottomNavBar(
-            current = state.screen,
-            onNavigate = { vm.navigate(it) },
-        )
     }
 
     if (showUrlDialog) {
@@ -633,17 +712,150 @@ fun ChatScreen(
 }
 
 @Composable
-fun CircularChromeButton(onClick: () -> Unit, content: @Composable () -> Unit) {
+private fun AnimatedStopButton(onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val transition = rememberInfiniteTransition(label = "stop_ring")
+    val angle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1050, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "stop_angle",
+    )
+
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Smooth rotating circular spinner arc around the Stop button outline
+        Canvas(modifier = Modifier.fillMaxSize().padding(2.dp)) {
+            val strokePx = 2.5.dp.toPx()
+            drawCircle(
+                color = colors.outline,
+                style = Stroke(width = strokePx),
+            )
+            drawArc(
+                color = ClaudeAccent,
+                startAngle = angle,
+                sweepAngle = 105f,
+                useCenter = false,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+        }
+        Surface(
+            color = colors.secondaryContainer,
+            shape = CircleShape,
+            modifier = Modifier.size(32.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Stop,
+                    contentDescription = "Stop",
+                    tint = colors.onSurface,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TypingIndicatorRow(
+    agent: String,
+    modelId: String?,
+) {
+    val colors = MaterialTheme.colorScheme
+    val transition = rememberInfiniteTransition(label = "typing_dots")
+    val d1 by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(550), RepeatMode.Reverse),
+        label = "d1",
+    )
+    val d2 by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(550, delayMillis = 170), RepeatMode.Reverse),
+        label = "d2",
+    )
+    val d3 by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(550, delayMillis = 340), RepeatMode.Reverse),
+        label = "d3",
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(colors.primary)
+            )
+            Text(
+                text = agent,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.primary,
+                fontWeight = FontWeight.SemiBold,
+            )
+            modelId?.let {
+                Text("· $it", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(top = 2.dp),
+        ) {
+            listOf(d1, d2, d3).forEach { alphaVal ->
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .alpha(alphaVal)
+                        .clip(CircleShape)
+                        .background(colors.primary)
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = "Thinking...",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+fun CircularChromeButton(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     Surface(
         color = colors.surfaceVariant,
         shape = CircleShape,
         shadowElevation = 1.dp,
         modifier = Modifier
-            .size(40.dp)
+            .size(42.dp)
             .border(1.dp, colors.outline, CircleShape)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
     ) {
         Box(contentAlignment = Alignment.Center) { content() }
     }
@@ -655,10 +867,12 @@ fun ClaudeBottomNavBar(
     onNavigate: (AppScreen) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    // Seamless same-surface background like Claude (no harsh black bar!)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.background)
+            .background(colors.surface)
+            .navigationBarsPadding()
             .padding(horizontal = 24.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -673,17 +887,17 @@ fun ClaudeBottomNavBar(
             val active = screen == current
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(22.dp))
                     .background(if (active) colors.secondaryContainer else Color.Transparent)
                     .clickable { onNavigate(screen) }
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                    .padding(horizontal = 22.dp, vertical = 9.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = desc,
                     tint = if (active) colors.onSurface else colors.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(23.dp),
                 )
             }
         }
@@ -755,18 +969,46 @@ private fun MessageItem(msg: ChatMessage, showReasoning: Boolean) {
     val colors = MaterialTheme.colorScheme
     when (msg.type) {
         "user" -> {
+            val isLong = remember(msg.text) {
+                msg.text.length > 220 || msg.text.count { it == '\n' } >= 4
+            }
+            var expanded by remember(msg.id) { mutableStateOf(false) }
+
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(
                     color = colors.secondaryContainer,
                     shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
-                    modifier = Modifier.fillMaxWidth(0.84f),
+                    modifier = Modifier
+                        .fillMaxWidth(0.86f)
+                        .animateContentSize()
+                        .then(if (isLong) Modifier.clickable { expanded = !expanded } else Modifier),
                 ) {
-                    Text(
-                        text = msg.text,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = colors.onSurface,
-                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
-                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = msg.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.onSurface,
+                            maxLines = if (isLong && !expanded) 4 else Int.MAX_VALUE,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (isLong) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = if (expanded) "Collapse" else "Expand",
+                                    tint = colors.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -778,9 +1020,9 @@ private fun MessageItem(msg: ChatMessage, showReasoning: Boolean) {
                     .fillMaxWidth()
                     .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Terminal, null, tint = EmeraldOk, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Rounded.Terminal, null, tint = EmeraldOk, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("$ ${msg.shellCommand.orEmpty()}", style = MaterialTheme.typography.labelMedium, color = EmeraldOk)
                     }
@@ -801,10 +1043,10 @@ private fun MessageItem(msg: ChatMessage, showReasoning: Boolean) {
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.AutoAwesome, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.AutoAwesome, null, tint = colors.primary, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Skill: ${msg.skillName ?: "active"}", style = MaterialTheme.typography.labelMedium, color = colors.onPrimaryContainer)
                 }
@@ -823,7 +1065,7 @@ private fun MessageItem(msg: ChatMessage, showReasoning: Boolean) {
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(8.dp)
                             .clip(CircleShape)
                             .background(colors.primary)
                     )
@@ -838,7 +1080,7 @@ private fun MessageItem(msg: ChatMessage, showReasoning: Boolean) {
                     }
                     if (msg.isStreaming) {
                         Spacer(Modifier.width(4.dp))
-                        CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.6.dp, color = colors.primary)
+                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp, color = colors.primary)
                     }
                 }
 
@@ -865,17 +1107,17 @@ private fun ReasoningBlock(text: String) {
             .background(colors.surfaceVariant)
             .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
             .clickable { expanded = !expanded }
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Psychology, null, tint = colors.primary, modifier = Modifier.size(15.dp))
+            Icon(Icons.Rounded.Psychology, null, tint = colors.primary, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text("Thinking", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             Spacer(Modifier.weight(1f))
-            Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
         }
         AnimatedVisibility(visible = expanded) {
-            Text(text = text, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+            Text(text = text, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
         }
     }
 }
@@ -896,7 +1138,7 @@ private fun ToolCallCard(tool: ChatPart.ToolCall) {
             .background(colors.surfaceVariant)
             .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
             .clickable { expanded = !expanded }
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -907,12 +1149,12 @@ private fun ToolCallCard(tool: ChatPart.ToolCall) {
                 },
                 contentDescription = null,
                 tint = statusColor,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(16.dp),
             )
             Spacer(Modifier.width(8.dp))
             Text(tool.name, style = MaterialTheme.typography.labelMedium, color = colors.onSurface, modifier = Modifier.weight(1f))
             Text(tool.status, style = MaterialTheme.typography.labelSmall, color = statusColor)
-            Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
         }
         AnimatedVisibility(visible = expanded) {
             Column(modifier = Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -933,7 +1175,7 @@ private fun ToolCallCard(tool: ChatPart.ToolCall) {
 @Composable
 private fun EmptyChatHero(
     serverVersion: String,
-    onQuickPrompt: (String) -> Unit,
+    onOpenConnect: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Column(
@@ -943,22 +1185,22 @@ private fun EmptyChatHero(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(Icons.Rounded.AutoAwesome, null, tint = ClaudeAccent, modifier = Modifier.size(40.dp))
+        Icon(Icons.Rounded.AutoAwesome, null, tint = ClaudeAccent, modifier = Modifier.size(44.dp))
         Spacer(Modifier.height(14.dp))
         Text("What shall we build?", style = MaterialTheme.typography.headlineMedium, color = colors.onSurface)
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
         Surface(
             color = colors.secondaryContainer,
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(20.dp),
             modifier = Modifier
-                .clip(RoundedCornerShape(18.dp))
-                .clickable { onQuickPrompt("/connect") },
+                .clip(RoundedCornerShape(20.dp))
+                .clickable(onClick = onOpenConnect),
         ) {
             Text(
-                text = "OpenCode v$serverVersion · Providers",
+                text = "OpenCode v$serverVersion · Connect Providers",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
     }
@@ -1038,8 +1280,8 @@ private fun DisconnectedOnboardingCard(
                         Spacer(Modifier.width(4.dp))
                         Text("Retry")
                     }
-                    OutlinedButton(onClick = { vm.toggleConnectSheet(true) }, modifier = Modifier.weight(1f)) {
-                        Text("Password")
+                    OutlinedButton(onClick = { vm.navigate(AppScreen.SETTINGS) }, modifier = Modifier.weight(1f)) {
+                        Text("Settings")
                     }
                 }
 

@@ -1,8 +1,10 @@
 package com.darkboyjyoti.opencode.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,17 +23,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
@@ -39,6 +46,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,11 +56,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.darkboyjyoti.opencode.data.PermissionRequest
+import com.darkboyjyoti.opencode.data.SessionInfo
 import com.darkboyjyoti.opencode.ui.AppScreen
 import com.darkboyjyoti.opencode.ui.AppUiState
 import com.darkboyjyoti.opencode.ui.MainViewModel
@@ -61,6 +70,7 @@ import com.darkboyjyoti.opencode.ui.theme.CoralError
 import com.darkboyjyoti.opencode.ui.theme.EmeraldOk
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SessionDrawerContent(
     state: AppUiState,
@@ -68,20 +78,29 @@ fun SessionDrawerContent(
     onCloseDrawer: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val drawerWidth = (screenWidthDp * 0.86f).coerceIn(320f, 390f).dp
+
     var query by remember { mutableStateOf("") }
+    var menuSessionId by remember { mutableStateOf<String?>(null) }
+    var renameTarget by remember { mutableStateOf<SessionInfo?>(null) }
+
+    val pinnedIds = state.settings.pinnedSessionIds
     val filtered = remember(query, state.sessions) {
         if (query.isBlank()) state.sessions
         else state.sessions.filter { (it.title ?: it.id).contains(query, ignoreCase = true) }
     }
+    val pinnedSessions = remember(filtered, pinnedIds) { filtered.filter { it.id in pinnedIds } }
+    val recentSessions = remember(filtered, pinnedIds) { filtered.filter { it.id !in pinnedIds } }
 
     ModalDrawerSheet(
         drawerContainerColor = colors.surface,
-        modifier = Modifier.width(310.dp),
+        modifier = Modifier.width(drawerWidth),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(horizontal = 18.dp, vertical = 18.dp),
+                .padding(horizontal = 20.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -100,57 +119,83 @@ fun SessionDrawerContent(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            Text(
-                text = "Recents",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                items(filtered, key = { it.id }) { session ->
-                    val selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT
-                    val active = session.id in state.activeSessionIds
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) colors.secondaryContainer else Color.Transparent)
-                            .clickable {
+                if (pinnedSessions.isNotEmpty()) {
+                    item(key = "hdr_pinned") {
+                        Text(
+                            text = "Pinned",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp, start = 4.dp),
+                        )
+                    }
+                    items(pinnedSessions, key = { "pin_${it.id}" }) { session ->
+                        SessionDrawerRow(
+                            session = session,
+                            selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
+                            active = session.id in state.activeSessionIds,
+                            pinned = true,
+                            menuExpanded = menuSessionId == session.id,
+                            onSelect = {
                                 vm.selectSession(session)
                                 onCloseDrawer()
-                            }
-                            .padding(horizontal = 10.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (active) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(EmeraldOk)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Text(
-                            text = session.title?.ifBlank { session.id.take(14) } ?: session.id.take(14),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+                            },
+                            onLongClick = { menuSessionId = session.id },
+                            onDismissMenu = { menuSessionId = null },
+                            onTogglePin = {
+                                menuSessionId = null
+                                vm.togglePinSession(session.id)
+                            },
+                            onRename = {
+                                menuSessionId = null
+                                renameTarget = session
+                            },
+                            onDelete = {
+                                menuSessionId = null
+                                vm.deleteSession(session.id)
+                            },
                         )
-                        IconButton(
-                            onClick = { vm.deleteSession(session.id) },
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Icon(Icons.Rounded.Delete, "Delete", tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                        }
                     }
+                }
+
+                item(key = "hdr_recents") {
+                    Text(
+                        text = "Recents",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(top = if (pinnedSessions.isNotEmpty()) 12.dp else 4.dp, bottom = 6.dp, start = 4.dp),
+                    )
+                }
+
+                items(recentSessions, key = { it.id }) { session ->
+                    SessionDrawerRow(
+                        session = session,
+                        selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
+                        active = session.id in state.activeSessionIds,
+                        pinned = false,
+                        menuExpanded = menuSessionId == session.id,
+                        onSelect = {
+                            vm.selectSession(session)
+                            onCloseDrawer()
+                        },
+                        onLongClick = { menuSessionId = session.id },
+                        onDismissMenu = { menuSessionId = null },
+                        onTogglePin = {
+                            menuSessionId = null
+                            vm.togglePinSession(session.id)
+                        },
+                        onRename = {
+                            menuSessionId = null
+                            renameTarget = session
+                        },
+                        onDelete = {
+                            menuSessionId = null
+                            vm.deleteSession(session.id)
+                        },
+                    )
                 }
             }
 
@@ -159,18 +204,34 @@ fun SessionDrawerContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { vm.navigate(AppScreen.MCPS); onCloseDrawer() }
-                    .padding(vertical = 6.dp),
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { vm.navigate(AppScreen.CONNECT); onCloseDrawer() }
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(Icons.Rounded.Extension, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
-                Text("Connectors & MCP (${state.mcpServers.size})", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
+                Icon(Icons.Rounded.Key, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(21.dp))
+                Text("Providers (/connect)", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { vm.navigate(AppScreen.MCPS); onCloseDrawer() }
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(Icons.Rounded.Extension, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(21.dp))
+                Text("Connectors (${state.mcpServers.size})", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
             }
 
             // Claude-style bottom row: circular Settings on left, circular New Chat on right
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -179,29 +240,156 @@ fun SessionDrawerContent(
                     shape = CircleShape,
                     shadowElevation = 1.dp,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(46.dp)
                         .border(1.dp, colors.outline, CircleShape)
                         .clip(CircleShape)
                         .clickable { vm.navigate(AppScreen.SETTINGS); onCloseDrawer() },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Settings, "Settings", tint = colors.onSurface, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.Settings, "Settings", tint = colors.onSurface, modifier = Modifier.size(21.dp))
                     }
                 }
 
+                val canNewChat = !state.isBlankChat || state.screen != AppScreen.CHAT
                 Surface(
-                    color = colors.secondary,
+                    color = if (canNewChat) colors.secondary else colors.secondaryContainer,
                     shape = CircleShape,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(46.dp)
                         .clip(CircleShape)
-                        .clickable { vm.createNewSession(); onCloseDrawer() },
+                        .clickable(enabled = canNewChat) {
+                            vm.startFreshBlankChat()
+                            onCloseDrawer()
+                        },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.EditNote, "New chat", tint = colors.onSecondary, modifier = Modifier.size(22.dp))
+                        Icon(
+                            Icons.Rounded.EditNote,
+                            "New chat",
+                            tint = if (canNewChat) colors.onSecondary else colors.onSurfaceVariant,
+                            modifier = Modifier.size(23.dp),
+                        )
                     }
                 }
             }
+        }
+    }
+
+    // Rename Dialog
+    renameTarget?.let { target ->
+        var newTitle by remember(target.id) { mutableStateOf(target.title.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            containerColor = colors.surfaceVariant,
+            title = { Text("Rename Chat") },
+            text = {
+                OutlinedTextField(
+                    value = newTitle,
+                    onValueChange = { newTitle = it },
+                    label = { Text("Chat title") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.renameSession(target.id, newTitle)
+                        renameTarget = null
+                    },
+                    enabled = newTitle.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SessionDrawerRow(
+    session: SessionInfo,
+    selected: Boolean,
+    active: Boolean,
+    pinned: Boolean,
+    menuExpanded: Boolean,
+    onSelect: () -> Unit,
+    onLongClick: () -> Unit,
+    onDismissMenu: () -> Unit,
+    onTogglePin: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (selected) colors.secondaryContainer else Color.Transparent)
+                .combinedClickable(
+                    onClick = onSelect,
+                    onLongClick = onLongClick,
+                )
+                .padding(horizontal = 12.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (active) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(EmeraldOk)
+                )
+                Spacer(Modifier.width(10.dp))
+            } else if (pinned) {
+                Icon(
+                    imageVector = Icons.Rounded.PushPin,
+                    contentDescription = "Pinned",
+                    tint = colors.primary,
+                    modifier = Modifier.size(15.dp),
+                )
+                Spacer(Modifier.width(9.dp))
+            }
+            Text(
+                text = session.title?.ifBlank { session.id.take(16) } ?: session.id.take(16),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        // Claude-style Long-Press Floating Context Menu (Pin / Rename / Delete)
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = onDismissMenu,
+            shape = RoundedCornerShape(18.dp),
+            containerColor = colors.surfaceVariant,
+            modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
+        ) {
+            DropdownMenuItem(
+                text = { Text(if (pinned) "Unpin" else "Pin", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                leadingIcon = { Icon(Icons.Rounded.PushPin, null, tint = colors.onSurface, modifier = Modifier.size(20.dp)) },
+                onClick = onTogglePin,
+            )
+            DropdownMenuItem(
+                text = { Text("Rename", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.onSurface, modifier = Modifier.size(20.dp)) },
+                onClick = onRename,
+            )
+            HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 2.dp))
+            DropdownMenuItem(
+                text = { Text("Delete", style = MaterialTheme.typography.bodyMedium, color = CoralError) },
+                leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = CoralError, modifier = Modifier.size(20.dp)) },
+                onClick = onDelete,
+            )
         }
     }
 }
@@ -258,7 +446,7 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
                                 .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
                                 .clickable { vm.selectModel(m) },
                         ) {
-                            Column(modifier = Modifier.padding(13.dp)) {
+                            Column(modifier = Modifier.padding(14.dp)) {
                                 Text(m.name.ifBlank { m.id }, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
                                 Text("${m.providerID} · ${m.modelID ?: m.id}", style = MaterialTheme.typography.labelSmall, color = colors.primary)
                             }
@@ -296,7 +484,7 @@ fun AgentPickerSheet(state: AppUiState, vm: MainViewModel) {
                         .border(1.dp, if (isSelected) colors.primary else colors.outline, RoundedCornerShape(14.dp))
                         .clickable { vm.selectAgent(agent) },
                 ) {
-                    Column(modifier = Modifier.padding(13.dp)) {
+                    Column(modifier = Modifier.padding(14.dp)) {
                         Text(
                             "@${agent.name}",
                             style = MaterialTheme.typography.bodyMedium,
@@ -416,117 +604,6 @@ fun DiffViewerSheet(state: AppUiState, vm: MainViewModel) {
                 }
             }
             Spacer(Modifier.height(12.dp))
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ConnectSheet(state: AppUiState, vm: MainViewModel) {
-    val colors = MaterialTheme.colorScheme
-    var serverUrl by remember(state.settings.serverUrl) { mutableStateOf(state.settings.serverUrl) }
-    var serverPass by remember(state.settings.serverPassword) { mutableStateOf(state.settings.serverPassword) }
-    var selectedIntegration by remember { mutableStateOf<String?>(null) }
-    var apiKeyInput by remember { mutableStateOf("") }
-
-    ModalBottomSheet(
-        onDismissRequest = { vm.toggleConnectSheet(false) },
-        containerColor = colors.surface,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text("Connect (/connect)", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-
-            OutlinedTextField(
-                value = serverUrl,
-                onValueChange = { serverUrl = it },
-                label = { Text("Server URL") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = serverPass,
-                onValueChange = { serverPass = it },
-                label = { Text("OPENCODE_PASSWORD") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(
-                onClick = {
-                    val p = serverUrl.substringAfterLast(':').substringBefore('/').toIntOrNull()
-                        ?: state.settings.serverPort
-                    vm.saveSettings(serverUrl, p, serverPass, state.settings.workingDirectory)
-                    vm.toggleConnectSheet(false)
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Save & Connect")
-            }
-
-            if (state.integrations.isNotEmpty()) {
-                HorizontalDivider(color = colors.outline)
-                Text("AI Providers & API Keys", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 260.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    items(state.integrations, key = { it.id }) { integ ->
-                        Surface(
-                            color = colors.surfaceVariant,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
-                                .clickable {
-                                    selectedIntegration = integ.id
-                                    apiKeyInput = ""
-                                },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(integ.name, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
-                                    Text(integ.id, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                                }
-                                Text(
-                                    text = if (integ.connected) "Connected" else "Add Key",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (integ.connected) EmeraldOk else colors.primary,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (selectedIntegration != null) {
-                OutlinedTextField(
-                    value = apiKeyInput,
-                    onValueChange = { apiKeyInput = it },
-                    label = { Text("API Key for $selectedIntegration") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Button(
-                    onClick = {
-                        vm.connectProviderKey(selectedIntegration!!, apiKeyInput)
-                        selectedIntegration = null
-                        apiKeyInput = ""
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Save Provider Key") }
-            }
-
-            Spacer(Modifier.height(14.dp))
         }
     }
 }

@@ -192,10 +192,32 @@ data class PromptAttachment(
 
 @Immutable
 @Serializable
+data class IntegrationMethodInfo(
+    val id: String = "",
+    val type: String = "key", // oauth | key | command | external | env
+    val label: String = "",
+)
+
+@Immutable
+@Serializable
 data class IntegrationInfo(
     val id: String,
     val name: String,
     val connected: Boolean = false,
+    val methods: List<IntegrationMethodInfo> = emptyList(),
+)
+
+@Immutable
+data class OAuthAttemptState(
+    val integrationId: String,
+    val integrationName: String,
+    val attemptId: String,
+    val url: String,
+    val instructions: String,
+    val mode: String, // auto | code
+    val paste: Boolean = false,
+    val status: String = "pending", // pending | complete | failed
+    val error: String? = null,
 )
 
 @Immutable

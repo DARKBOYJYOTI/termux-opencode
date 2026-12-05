@@ -1,5 +1,6 @@
 package com.darkboyjyoti.opencode.ui.theme
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.SwitchDefaults
@@ -16,25 +17,26 @@ import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.darkboyjyoti.opencode.R
+import com.darkboyjyoti.opencode.data.ThemeMode
 
-// Brand & Semantic Accents (exact Claude terracotta + crisp semantic colors)
+// Brand & Semantic Accents (Claude terracotta + crisp semantic colors)
 val ClaudeAccent = Color(0xFFD97757)
 val EmeraldOk = Color(0xFF22C55E)
 val AmberWarn = Color(0xFFF59E0B)
 val CoralError = Color(0xFFEF4444)
 val VioletSkill = Color(0xFF8B5CF6)
 
-// Claude Dark (exact neutral charcoal matching reference screenshots)
-private val DarkChrome = Color(0xFF0E0E0E)       // Top/bottom chrome
-private val DarkCanvas = Color(0xFF171717)       // Main chat sheet
-private val DarkCard = Color(0xFF222222)         // Elevated pills / composer / cards
-private val DarkBorder = Color(0xFF333333)
-private val DarkTextPrimary = Color(0xFFF3F3F3)
-private val DarkTextSecondary = Color(0xFFA3A3A3)
+// Claude Dark (unified warm-neutral charcoal matching reference screenshots)
+private val DarkChrome = Color(0xFF141414)       // Outer top chrome
+private val DarkCanvas = Color(0xFF191918)       // Main chat sheet & seamless bottom bar
+private val DarkCard = Color(0xFF242422)         // Elevated pills / composer / cards
+private val DarkBorder = Color(0xFF363633)
+private val DarkTextPrimary = Color(0xFFF4F3EE)
+private val DarkTextSecondary = Color(0xFFA6A59E)
 
-// Claude Light (exact warm alabaster/white matching reference screenshots)
-private val LightChrome = Color(0xFFF2F0EA)      // Top/bottom chrome
-private val LightCanvas = Color(0xFFFAF9F6)      // Main chat sheet
+// Claude Light (warm alabaster/white matching reference screenshots)
+private val LightChrome = Color(0xFFF2F0EA)      // Outer top chrome
+private val LightCanvas = Color(0xFFFAF9F6)      // Main chat sheet & seamless bottom bar
 private val LightCard = Color(0xFFFFFFFF)        // Pure white pills / composer / cards
 private val LightBorder = Color(0xFFE3E0D7)
 private val LightTextPrimary = Color(0xFF171717)
@@ -85,7 +87,7 @@ private val ClaudeDarkScheme = darkColorScheme(
     onPrimaryContainer = Color(0xFFFDE6DC),
     secondary = Color(0xFFFFFFFF),               // Crisp white primary action circle in dark mode
     onSecondary = Color(0xFF141414),
-    secondaryContainer = Color(0xFF292929),
+    secondaryContainer = Color(0xFF2D2D2A),      // Subtle elevated pill highlight
     onSecondaryContainer = DarkTextPrimary,
     tertiary = EmeraldOk,
     background = DarkChrome,
@@ -106,7 +108,7 @@ private val ClaudeLightScheme = lightColorScheme(
     onPrimaryContainer = Color(0xFF431A0C),
     secondary = Color(0xFF141414),               // Crisp jet-black primary action circle in light mode
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFEBE8E0),
+    secondaryContainer = Color(0xFFEBE8E0),      // Subtle elevated pill highlight
     onSecondaryContainer = LightTextPrimary,
     tertiary = Color(0xFF16A34A),
     background = LightChrome,
@@ -124,53 +126,53 @@ private val ClaudeTypography = Typography(
     headlineMedium = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 24.sp,
-        lineHeight = 32.sp,
+        fontSize = 27.sp,
+        lineHeight = 35.sp,
         letterSpacing = (-0.4).sp,
     ),
     titleLarge = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
+        fontSize = 22.sp,
+        lineHeight = 29.sp,
         letterSpacing = (-0.3).sp,
     ),
     titleMedium = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 15.5.sp,
-        lineHeight = 22.sp,
+        fontSize = 17.5.sp,
+        lineHeight = 24.sp,
         letterSpacing = (-0.15).sp,
     ),
     bodyLarge = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 15.5.sp,
-        lineHeight = 24.sp,
+        fontSize = 17.sp,
+        lineHeight = 26.sp,
     ),
     bodyMedium = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 23.sp,
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
     ),
     bodySmall = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 13.sp,
-        lineHeight = 19.sp,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
     ),
     labelMedium = TextStyle(
         fontFamily = MonoFontFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
+        fontSize = 13.5.sp,
+        lineHeight = 18.sp,
     ),
     labelSmall = TextStyle(
         fontFamily = MonoFontFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 14.sp,
+        fontSize = 12.5.sp,
+        lineHeight = 16.sp,
     ),
 )
 
@@ -188,12 +190,22 @@ fun claudeSwitchColors(): SwitchColors {
 }
 
 @Composable
+fun resolveIsDarkTheme(themeMode: ThemeMode): Boolean {
+    return when (themeMode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+    }
+}
+
+@Composable
 fun OpenCodeTheme(
-    lightTheme: Boolean = false,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
     content: @Composable () -> Unit,
 ) {
+    val isDark = resolveIsDarkTheme(themeMode)
     MaterialTheme(
-        colorScheme = if (lightTheme) ClaudeLightScheme else ClaudeDarkScheme,
+        colorScheme = if (isDark) ClaudeDarkScheme else ClaudeLightScheme,
         typography = ClaudeTypography,
         content = content,
     )

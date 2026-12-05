@@ -440,7 +440,27 @@ class OpenCodeApi(
                 val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
                 val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: id
                 val conns = obj["connections"]?.jsonArray
-                IntegrationInfo(id = id, name = name, connected = conns != null && conns.isNotEmpty())
+                val methods = obj["methods"]?.jsonArray.orEmpty().mapNotNull { mEl ->
+                    runCatching {
+                        val m = mEl.jsonObject
+                        val type = m["type"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
+                        val mid = m["id"]?.jsonPrimitive?.contentOrNull ?: type
+                        val label = m["label"]?.jsonPrimitive?.contentOrNull ?: when (type) {
+                            "oauth" -> "Sign in with Browser (OAuth)"
+                            "key" -> "API Key"
+                            "command" -> "CLI Login"
+                            "external" -> "External Auth"
+                            else -> type
+                        }
+                        IntegrationMethodInfo(id = mid, type = type, label = label)
+                    }.getOrNull()
+                }
+                IntegrationInfo(
+                    id = id,
+                    name = name,
+                    connected = conns != null && conns.isNotEmpty(),
+                    methods = methods,
+                )
             }.getOrNull()
         }
     }
@@ -449,6 +469,105 @@ class OpenCodeApi(
         val payload = buildJsonObject { put("key", apiKey.trim()) }
         executeJson(
             buildRequest("/api/integration/$integrationId/connect/key", locQuery(directory))
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun startIntegrationOAuth(
+        integrationId: String,
+        integrationName: String,
+        methodId: String,
+        directory: String? = null,
+    ): OAuthAttemptState {
+        val payload = buildJsonObject { put("methodID", methodId) }
+        val el = executeJson(
+            buildRequest("/api/integration/$integrationId/connect/oauth", locQuery(directory))
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        ) ?: throw IOException("Empty OAuth start response")
+        val data = el.jsonObject["data"]?.jsonObject ?: el.jsonObject
+        return OAuthAttemptState(
+            integrationId = integrationId,
+            integrationName = integrationName,
+            attemptId = data["attemptID"]?.jsonPrimitive?.contentOrNull ?: throw IOException("Missing attemptID"),
+            url = data["url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            instructions = data["instructions"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            mode = data["mode"]?.jsonPrimitive?.contentOrNull ?: "auto",
+            paste = data["paste"]?.jsonPrimitive?.contentOrNull == "true",
+            status = "pending",
+        )
+    }
+
+    suspend fun getIntegrationOAuthStatus(
+        integrationId: String,
+        attemptId: String,
+        directory: String? = null,
+    ): Pair<String, String?> {
+        val el = executeJson(
+            buildRequest("/api/integration/$integrationId/connect/oauth/$attemptId", locQuery(directory))
+                .get()
+                .build()
+        ) ?: return "pending" to null
+        val data = el.jsonObject["data"]?.jsonObject ?: el.jsonObject
+        val status = data["status"]?.jsonPrimitive?.contentOrNull ?: "pending"
+        val err = data["error"]?.jsonPrimitive?.contentOrNull
+            ?: data["message"]?.jsonPrimitive?.contentOrNull
+        return status to err
+    }
+
+    suspend fun completeIntegrationOAuth(
+        integrationId: String,
+        attemptId: String,
+        code: String?,
+        directory: String? = null,
+    ) {
+        val payload = buildJsonObject {
+            if (!code.isNullOrBlank()) put("code", code.trim())
+            else put("code", kotlinx.serialization.json.JsonNull)
+        }
+        executeJson(
+            buildRequest("/api/integration/$integrationId/connect/oauth/$attemptId/complete", locQuery(directory))
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun cancelIntegrationOAuth(
+        integrationId: String,
+        attemptId: String,
+        directory: String? = null,
+    ) {
+        runCatching {
+            executeJson(
+                buildRequest("/api/integration/$integrationId/connect/oauth/$attemptId", locQuery(directory))
+                    .delete()
+                    .build()
+            )
+        }
+    }
+
+    suspend fun connectIntegrationExternal(
+        integrationId: String,
+        methodId: String,
+        directory: String? = null,
+    ) {
+        val payload = buildJsonObject { put("methodID", methodId) }
+        executeJson(
+            buildRequest("/api/integration/$integrationId/connect/external", locQuery(directory))
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun startIntegrationCommand(
+        integrationId: String,
+        methodId: String,
+        directory: String? = null,
+    ) {
+        val payload = buildJsonObject { put("methodID", methodId) }
+        executeJson(
+            buildRequest("/api/integration/$integrationId/connect/command", locQuery(directory))
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()
         )
@@ -511,7 +630,11 @@ class OpenCodeApi(
         val listener = object : EventSourceListener() {
             override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
                 runCatching {
-                    val obj = json.parseToJsonElement(data).jsonObject
+                    var parsed = json.parseToJsonElement(data)
+                    if (parsed is JsonPrimitive && parsed.isString) {
+                        parsed = json.parseToJsonElement(parsed.content)
+                    }
+                    val obj = parsed.jsonObject
                     val evType = obj["type"]?.jsonPrimitive?.contentOrNull ?: type ?: "unknown"
                     val evData = obj["data"]?.jsonObject ?: obj
                     trySend(ServerEvent(type = evType, data = evData, raw = obj))
