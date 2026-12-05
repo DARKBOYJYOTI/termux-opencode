@@ -5,7 +5,7 @@
 #
 # OpenCode v2 embeds a *glibc* libopentui.so in its bun standalone payload, so
 # the TUI cannot dlopen it on Android. This script rebuilds the same library
-# (OpenTUI 0.9.13, git ff939592) for aarch64-linux-android with zig 0.17.1 and
+# (OpenTUI 0.9.13, git 81983f30) for aarch64-linux-android with zig 0.17.1 and
 # installs a drop-in replacement for tools/transplant/swap_tui.py.
 #
 # Hard-won requirements (do not "simplify" these away):
