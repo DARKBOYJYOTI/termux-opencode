@@ -79,6 +79,7 @@ data class AppUiState(
     val showModelPicker: Boolean = false,
     val showAgentPicker: Boolean = false,
     val showConnectSheet: Boolean = false,
+    val needsPasswordSetup: Boolean = false,
     val rawConfigJson: String = "",
     val toastMessage: String? = null,
     val errorMessage: String? = null,
@@ -123,22 +124,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
-            val pass = prefs.ensurePassword()
-            val s = prefs.settingsFlow.first().copy(serverPassword = pass)
+            val s = prefs.settingsFlow.first()
             api.baseUrl = s.serverUrl
             api.password = s.serverPassword
-            _state.update { it.copy(settings = s) }
+            _state.update {
+                it.copy(
+                    settings = s,
+                    needsPasswordSetup = s.serverPassword.isBlank(),
+                )
+            }
             refreshTermuxStatus()
 
             launch {
                 prefs.settingsFlow.collect { updated ->
                     api.baseUrl = updated.serverUrl
                     api.password = updated.serverPassword
-                    _state.update { it.copy(settings = updated) }
+                    _state.update {
+                        it.copy(
+                            settings = updated,
+                            needsPasswordSetup = updated.serverPassword.isBlank(),
+                        )
+                    }
                 }
             }
 
-            connectAndLoad(autoStartIfDown = s.autoStartTermux)
+            if (s.serverPassword.isNotBlank()) {
+                connectAndLoad(autoStartIfDown = s.autoStartTermux)
+            }
+        }
+    }
+
+    fun setInitialPassword(password: String) {
+        val clean = password.trim()
+        if (clean.isEmpty()) {
+            _state.update { it.copy(errorMessage = "Please enter a password") }
+            return
+        }
+        viewModelScope.launch {
+            prefs.savePassword(clean)
+            api.password = clean
+            _state.update {
+                it.copy(
+                    settings = it.settings.copy(serverPassword = clean),
+                    needsPasswordSetup = false,
+                )
+            }
+            connectAndLoad(autoStartIfDown = _state.value.settings.autoStartTermux)
         }
     }
 
@@ -168,12 +199,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissToast() = _state.update { it.copy(toastMessage = null) }
     fun dismissError() = _state.update { it.copy(errorMessage = null) }
-    fun toggleModelPicker(show: Boolean) = _state.update { it.copy(showModelPicker = show) }
-    fun toggleAgentPicker(show: Boolean) = _state.update { it.copy(showAgentPicker = show) }
+    fun toggleModelPicker(show: Boolean) {
+        _state.update { it.copy(showModelPicker = show) }
+        if (show) refreshAgentsAndModels()
+    }
+    fun toggleAgentPicker(show: Boolean) {
+        _state.update { it.copy(showAgentPicker = show) }
+        if (show) refreshAgentsAndModels()
+    }
     fun toggleDiffSheet(show: Boolean) = _state.update { it.copy(showDiffSheet = show) }
     fun toggleConnectSheet(show: Boolean) {
         _state.update { it.copy(showConnectSheet = show) }
         if (show) refreshOpenCodeSettings()
+    }
+
+    private fun refreshAgentsAndModels() {
+        viewModelScope.launch {
+            val dir = _state.value.settings.workingDirectory
+            val fetchedAgents = runCatching { api.listAgents(dir) }.getOrDefault(emptyList())
+                .filter { !it.hidden }
+            val fallbackAgents = listOf(
+                AgentInfo(id = "build", name = "build", description = "Default coding agent — edits files & runs tools"),
+                AgentInfo(id = "plan", name = "plan", description = "Read-only planning & architecture mode"),
+            )
+            val agents = if (fetchedAgents.isNotEmpty()) fetchedAgents else fallbackAgents
+            val models = runCatching { api.listModels(dir) }.getOrDefault(emptyList()).filter { it.enabled }
+            _state.update { it.copy(agents = agents, models = models) }
+        }
     }
 
     // ── Attachments (Gallery Image, Image URL, Local File) ───────────────────
@@ -494,6 +546,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             "mcp.status.changed" -> refreshMcps()
             "skill.updated", "command.updated" -> refreshSkillsAndCommands()
+            "agent.updated", "model.updated", "provider.updated" -> refreshAgentsAndModels()
         }
     }
 
@@ -940,14 +993,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setAutoStart(enabled: Boolean) = viewModelScope.launch { prefs.setAutoStart(enabled) }
-    fun setDynamicColor(enabled: Boolean) = viewModelScope.launch { prefs.setDynamicColor(enabled) }
     fun setLightTheme(enabled: Boolean) = viewModelScope.launch { prefs.setLightTheme(enabled) }
     fun setShowReasoning(enabled: Boolean) = viewModelScope.launch { prefs.setShowReasoning(enabled) }
     fun setSoundFeedback(enabled: Boolean) = viewModelScope.launch { prefs.setSoundFeedback(enabled) }
     fun setHapticFeedback(enabled: Boolean) = viewModelScope.launch { prefs.setHapticFeedback(enabled) }
     fun setNotificationsEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setNotificationsEnabled(enabled) }
-    fun regeneratePassword() = viewModelScope.launch {
-        prefs.regeneratePassword()
-        _state.update { it.copy(toastMessage = "New password generated — tap Start Server to apply") }
-    }
 }

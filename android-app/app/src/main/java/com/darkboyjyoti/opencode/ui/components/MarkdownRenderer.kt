@@ -23,22 +23,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.darkboyjyoti.opencode.ui.theme.ClaudeAccent
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
-import com.darkboyjyoti.opencode.ui.theme.ObsidianBg
-import com.darkboyjyoti.opencode.ui.theme.ObsidianBorder
-import com.darkboyjyoti.opencode.ui.theme.ObsidianElevated
-import com.darkboyjyoti.opencode.ui.theme.TextMuted
-import com.darkboyjyoti.opencode.ui.theme.TextPrimary
 
 private sealed class MdBlock {
     data class Paragraph(val text: String) : MdBlock()
@@ -78,7 +72,12 @@ private fun parseMarkdownBlocks(input: String): List<MdBlock> {
     return blocks
 }
 
-private fun formatInlineMarkdown(text: String): AnnotatedString {
+private fun formatInlineMarkdown(
+    text: String,
+    primaryColor: Color,
+    codeBg: Color,
+    codeColor: Color,
+): AnnotatedString {
     return buildAnnotatedString {
         var i = 0
         while (i < text.length) {
@@ -86,7 +85,7 @@ private fun formatInlineMarkdown(text: String): AnnotatedString {
                 text.startsWith("**", i) -> {
                     val end = text.indexOf("**", i + 2)
                     if (end > i + 2) {
-                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = TextPrimary)) {
+                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = primaryColor)) {
                             append(text.substring(i + 2, end))
                         }
                         i = end + 2
@@ -100,8 +99,8 @@ private fun formatInlineMarkdown(text: String): AnnotatedString {
                         withStyle(
                             SpanStyle(
                                 fontFamily = MonoFontFamily,
-                                background = ObsidianElevated,
-                                color = ClaudeAccent,
+                                background = codeBg,
+                                color = codeColor,
                                 fontSize = 13.sp,
                             )
                         ) {
@@ -125,42 +124,50 @@ fun MarkdownText(
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     val clipboard = LocalClipboardManager.current
+    val colors = MaterialTheme.colorScheme
 
     SelectionContainer {
         Column(
             modifier = modifier,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             blocks.forEach { block ->
                 when (block) {
                     is MdBlock.Paragraph -> {
-                        val styled = remember(block.text) { formatInlineMarkdown(block.text) }
+                        val styled = remember(block.text, colors.onSurface, colors.secondaryContainer, colors.primary) {
+                            formatInlineMarkdown(
+                                text = block.text,
+                                primaryColor = colors.onSurface,
+                                codeBg = colors.secondaryContainer,
+                                codeColor = colors.primary,
+                            )
+                        }
                         Text(
                             text = styled,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.onSurface,
                         )
                     }
                     is MdBlock.CodeBlock -> {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(ObsidianBg)
-                                .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp)),
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.background)
+                                .border(1.dp, colors.outline, RoundedCornerShape(12.dp)),
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(ObsidianElevated)
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    .background(colors.secondaryContainer)
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = block.lang.ifBlank { "code" },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = TextMuted,
+                                    color = colors.onSurfaceVariant,
                                 )
                                 IconButton(
                                     onClick = { clipboard.setText(AnnotatedString(block.code)) },
@@ -169,7 +176,7 @@ fun MarkdownText(
                                     Icon(
                                         imageVector = Icons.Rounded.ContentCopy,
                                         contentDescription = "Copy code",
-                                        tint = TextMuted,
+                                        tint = colors.onSurfaceVariant,
                                         modifier = Modifier.size(14.dp),
                                     )
                                 }
@@ -181,11 +188,11 @@ fun MarkdownText(
                                     fontSize = 12.5.sp,
                                     lineHeight = 19.sp,
                                 ),
-                                color = TextPrimary,
+                                color = colors.onSurface,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .horizontalScroll(rememberScrollState())
-                                    .padding(10.dp),
+                                    .padding(12.dp),
                             )
                         }
                     }

@@ -4,6 +4,7 @@ import android.Manifest
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -62,6 +63,21 @@ class MainActivity : ComponentActivity() {
             val lifecycleOwner = LocalLifecycleOwner.current
             var lastBackMs by remember { mutableLongStateOf(0L) }
 
+            // Sync status bar / nav bar icon brightness with Light vs Dark theme
+            LaunchedEffect(state.settings.lightTheme) {
+                if (state.settings.lightTheme) {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+                    )
+                } else {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                    )
+                }
+            }
+
             val permissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
             ) {
@@ -91,7 +107,6 @@ class MainActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
             }
 
-            // Proper back navigation: Drawer -> Chat -> double-tap to exit
             BackHandler(enabled = true) {
                 when {
                     drawerState.isOpen -> scope.launch { drawerState.close() }
@@ -126,10 +141,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            OpenCodeTheme(
-                dynamicColor = state.settings.dynamicColor,
-                lightTheme = state.settings.lightTheme,
-            ) {
+            OpenCodeTheme(lightTheme = state.settings.lightTheme) {
                 ModalNavigationDrawer(
                     drawerState = drawerState,
                     drawerContent = {
@@ -171,7 +183,7 @@ class MainActivity : ComponentActivity() {
                             hostState = snackbarHostState,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(bottom = 96.dp, start = 12.dp, end = 12.dp),
+                                .padding(bottom = 110.dp, start = 14.dp, end = 14.dp),
                         )
                     }
                 }

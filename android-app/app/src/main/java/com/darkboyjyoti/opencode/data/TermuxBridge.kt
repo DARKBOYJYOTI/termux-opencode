@@ -74,6 +74,7 @@ object TermuxBridge {
             append("cd '$safeDir' 2>/dev/null || cd \"\$HOME\"; ")
             append("export TERMUX_OPENCODE_UPDATE_CHECK=0; ")
             if (password.isNotBlank()) {
+                append("export OPENCODE_PASSWORD='$safePass'; ")
                 append("export OPENCODE_SERVER_PASSWORD='$safePass'; ")
             }
             append("nohup opencode serve --hostname 127.0.0.1 --port $port </dev/null >\"\$HOME/.cache/opencode/serve.log\" 2>&1 & ")

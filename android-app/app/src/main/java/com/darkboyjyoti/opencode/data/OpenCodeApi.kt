@@ -293,15 +293,39 @@ class OpenCodeApi(
     // ── Agents, Models, Providers ────────────────────────────────────────────
 
     suspend fun listAgents(directory: String? = null): List<AgentInfo> {
-        val el = executeJson(buildRequest("/api/agent", locQuery(directory)).get().build()) ?: return emptyList()
+        val el = executeJson(buildRequest("/api/agent", locQuery(directory)).get().build())
+            ?: executeJson(buildRequest("/api/agent").get().build())
+            ?: return emptyList()
         val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
-        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<AgentInfo>(it) }.getOrNull() }
+        return arr.mapNotNull { item ->
+            runCatching {
+                val o = item.jsonObject
+                val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
+                val name = o["name"]?.jsonPrimitive?.contentOrNull ?: id
+                val desc = o["description"]?.jsonPrimitive?.contentOrNull
+                val mode = o["mode"]?.jsonPrimitive?.contentOrNull ?: "primary"
+                val hidden = o["hidden"]?.jsonPrimitive?.contentOrNull == "true"
+                AgentInfo(id = id, name = name, description = desc, mode = mode, hidden = hidden)
+            }.getOrNull()
+        }
     }
 
     suspend fun listModels(directory: String? = null): List<ModelInfo> {
-        val el = executeJson(buildRequest("/api/model", locQuery(directory)).get().build()) ?: return emptyList()
+        val el = executeJson(buildRequest("/api/model", locQuery(directory)).get().build())
+            ?: executeJson(buildRequest("/api/model").get().build())
+            ?: return emptyList()
         val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
-        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<ModelInfo>(it) }.getOrNull() }
+        return arr.mapNotNull { item ->
+            runCatching {
+                val o = item.jsonObject
+                val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
+                val modelId = o["modelID"]?.jsonPrimitive?.contentOrNull ?: id
+                val providerId = o["providerID"]?.jsonPrimitive?.contentOrNull ?: "default"
+                val name = o["name"]?.jsonPrimitive?.contentOrNull ?: id
+                val enabled = o["enabled"]?.jsonPrimitive?.contentOrNull != "false"
+                ModelInfo(id = id, modelID = modelId, providerID = providerId, name = name, enabled = enabled)
+            }.getOrNull()
+        }
     }
 
     suspend fun listProviders(directory: String? = null): List<ProviderInfo> {

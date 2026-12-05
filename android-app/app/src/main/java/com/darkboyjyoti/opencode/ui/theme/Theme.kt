@@ -1,15 +1,13 @@
 package com.darkboyjyoti.opencode.ui.theme
 
-import android.os.Build
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -19,33 +17,28 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.darkboyjyoti.opencode.R
 
-// Claude-inspired warm charcoal & terracotta palette
-val ClaudeBg = Color(0xFF1A1916)
-val ClaudeSurface = Color(0xFF22211D)
-val ClaudeCard = Color(0xFF2A2925)
-val ClaudeElevated = Color(0xFF33312C)
-val ClaudeBorder = Color(0xFF3C3A34)
+// Brand & Semantic Accents (exact Claude terracotta + crisp semantic colors)
+val ClaudeAccent = Color(0xFFD97757)
+val EmeraldOk = Color(0xFF22C55E)
+val AmberWarn = Color(0xFFF59E0B)
+val CoralError = Color(0xFFEF4444)
+val VioletSkill = Color(0xFF8B5CF6)
 
-val ClaudeAccent = Color(0xFFD97757)       // Warm terracotta coral
-val ClaudeAccentSoft = Color(0xFF3D2A23)
-val ClaudeCyan = Color(0xFF7DD3FC)
-val EmeraldOk = Color(0xFF4ADE80)
-val AmberWarn = Color(0xFFFBBF24)
-val CoralError = Color(0xFFF87171)
-val VioletSkill = Color(0xFFC4B5FD)
+// Claude Dark (exact neutral charcoal matching reference screenshots)
+private val DarkChrome = Color(0xFF0E0E0E)       // Top/bottom chrome
+private val DarkCanvas = Color(0xFF171717)       // Main chat sheet
+private val DarkCard = Color(0xFF222222)         // Elevated pills / composer / cards
+private val DarkBorder = Color(0xFF333333)
+private val DarkTextPrimary = Color(0xFFF3F3F3)
+private val DarkTextSecondary = Color(0xFFA3A3A3)
 
-val TextPrimary = Color(0xFFEDE9E0)
-val TextSecondary = Color(0xFFA8A399)
-val TextMuted = Color(0xFF78746B)
-
-// Backwards-compatible aliases used across screens
-val ObsidianBg = ClaudeBg
-val ObsidianSurface = ClaudeSurface
-val ObsidianCard = ClaudeCard
-val ObsidianElevated = ClaudeElevated
-val ObsidianBorder = ClaudeBorder
-val ElectricBlue = ClaudeAccent
-val ElectricCyan = ClaudeAccent
+// Claude Light (exact warm alabaster/white matching reference screenshots)
+private val LightChrome = Color(0xFFF2F0EA)      // Top/bottom chrome
+private val LightCanvas = Color(0xFFFAF9F6)      // Main chat sheet
+private val LightCard = Color(0xFFFFFFFF)        // Pure white pills / composer / cards
+private val LightBorder = Color(0xFFE3E0D7)
+private val LightTextPrimary = Color(0xFF171717)
+private val LightTextSecondary = Color(0xFF63605A)
 
 @OptIn(ExperimentalTextApi::class)
 val InterFontFamily = FontFamily(
@@ -85,41 +78,46 @@ val MonoFontFamily = FontFamily(
     ),
 )
 
-private val ClaudeDarkColors = darkColorScheme(
+private val ClaudeDarkScheme = darkColorScheme(
     primary = ClaudeAccent,
-    onPrimary = Color(0xFF1F120C),
-    primaryContainer = ClaudeAccentSoft,
-    onPrimaryContainer = Color(0xFFFCE4DA),
-    secondary = Color(0xFFC4B5FD),
-    onSecondary = Color(0xFF1B142E),
-    secondaryContainer = Color(0xFF2D2740),
-    onSecondaryContainer = Color(0xFFEDE9FE),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF34221B),
+    onPrimaryContainer = Color(0xFFFDE6DC),
+    secondary = Color(0xFFFFFFFF),               // Crisp white primary action circle in dark mode
+    onSecondary = Color(0xFF141414),
+    secondaryContainer = Color(0xFF292929),
+    onSecondaryContainer = DarkTextPrimary,
     tertiary = EmeraldOk,
-    background = ClaudeBg,
-    onBackground = TextPrimary,
-    surface = ClaudeSurface,
-    onSurface = TextPrimary,
-    surfaceVariant = ClaudeCard,
-    onSurfaceVariant = TextSecondary,
-    outline = ClaudeBorder,
+    background = DarkChrome,
+    onBackground = DarkTextPrimary,
+    surface = DarkCanvas,
+    onSurface = DarkTextPrimary,
+    surfaceVariant = DarkCard,
+    onSurfaceVariant = DarkTextSecondary,
+    outline = DarkBorder,
     error = CoralError,
     onError = Color.White,
 )
 
-private val ClaudeLightColors = lightColorScheme(
-    primary = Color(0xFFC15F3C),
+private val ClaudeLightScheme = lightColorScheme(
+    primary = Color(0xFFC96442),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFF7E4DC),
-    onPrimaryContainer = Color(0xFF3E180A),
-    secondary = Color(0xFF6D5BD0),
-    background = Color(0xFFF5F4EF),
-    onBackground = Color(0xFF1F1E1A),
-    surface = Color(0xFFECEAE2),
-    onSurface = Color(0xFF1F1E1A),
-    surfaceVariant = Color(0xFFE5E2D8),
-    onSurfaceVariant = Color(0xFF5D5A52),
-    outline = Color(0xFFD5D1C5),
+    primaryContainer = Color(0xFFF9E6DF),
+    onPrimaryContainer = Color(0xFF431A0C),
+    secondary = Color(0xFF141414),               // Crisp jet-black primary action circle in light mode
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFEBE8E0),
+    onSecondaryContainer = LightTextPrimary,
+    tertiary = Color(0xFF16A34A),
+    background = LightChrome,
+    onBackground = LightTextPrimary,
+    surface = LightCanvas,
+    onSurface = LightTextPrimary,
+    surfaceVariant = LightCard,
+    onSurfaceVariant = LightTextSecondary,
+    outline = LightBorder,
     error = Color(0xFFDC2626),
+    onError = Color.White,
 )
 
 private val ClaudeTypography = Typography(
@@ -133,8 +131,8 @@ private val ClaudeTypography = Typography(
     titleLarge = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 19.sp,
-        lineHeight = 25.sp,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
         letterSpacing = (-0.3).sp,
     ),
     titleMedium = TextStyle(
@@ -177,21 +175,25 @@ private val ClaudeTypography = Typography(
 )
 
 @Composable
+fun claudeSwitchColors(): SwitchColors {
+    val colors = MaterialTheme.colorScheme
+    return SwitchDefaults.colors(
+        checkedThumbColor = Color.White,
+        checkedTrackColor = colors.primary,
+        checkedBorderColor = colors.primary,
+        uncheckedThumbColor = colors.onSurfaceVariant,
+        uncheckedTrackColor = colors.secondaryContainer,
+        uncheckedBorderColor = colors.outline,
+    )
+}
+
+@Composable
 fun OpenCodeTheme(
-    dynamicColor: Boolean = false,
     lightTheme: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val ctx = LocalContext.current
-    val colors = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-            if (lightTheme) dynamicLightColorScheme(ctx) else dynamicDarkColorScheme(ctx)
-        lightTheme -> ClaudeLightColors
-        else -> ClaudeDarkColors
-    }
-
     MaterialTheme(
-        colorScheme = colors,
+        colorScheme = if (lightTheme) ClaudeLightScheme else ClaudeDarkScheme,
         typography = ClaudeTypography,
         content = content,
     )
