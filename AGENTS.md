@@ -150,9 +150,10 @@ and stays up, no `libm.so.6` / SIGSYS errors.
   on re-run — which hides the bug. Always test the installer in real pipe
   mode (`cat install.sh | bash -s -- -v <ver>`), never only as `bash
   install.sh`.
-- Installer UI: `step` / `ok` / `warn` / `die` helpers, banner + success box,
-  colors only on a TTY and honoring `NO_COLOR`. No animations, no external
-  dependencies, no output that breaks `curl … | bash` piping.
+- Installer UI: responsive Termux box helpers (`banner`, `success_box`),
+  `step` / `ok` / `warn` / `die`, inline TTY spinner (`run_step`) + `curl --progress-bar`,
+  colors only on a TTY and honoring `NO_COLOR`. Zero external dependencies,
+  100% pipe-safe for `curl … | bash`.
 - Guards fail closed: a tripped check must stop the build/package, never be
   downgraded to a warning without a recorded reason.
 - Keep the launcher dependency-free beyond Termux base + `curl`
@@ -162,9 +163,9 @@ and stays up, no `libm.so.6` / SIGSYS errors.
 - Test discipline: this dev session often carries pre-isolated ambient
   `XDG_*_HOME` vars. ALWAYS run app invocations under a clean environment
   (`env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u
-  XDG_STATE_HOME …`) or the runtime writes to nested paths and the next
-  `replain` will adopt that junk over live plain data. Verify data paths
-  with live fds, and snapshot data trees before/after every install.
+  XDG_STATE_HOME …`) or the runtime writes to nested paths instead of the
+  official plain paths. Verify data paths with live fds, and snapshot data
+  trees before/after every install.
 
 ## 8. Anti-patterns (do not do these)
 
@@ -216,7 +217,6 @@ On-device acceptance for every release candidate:
 | `No command opencode1 found` for users | Stale `alias opencode="opencode1"` in `~/.bashrc` | Remove the alias line (installer adds none) |
 | Doubled data dirs (`opencode1/opencode1/...`) | Migration ran with pre-isolated ambient XDG vars | Delete only the doubled trees (live data is at plain paths); normalization (section 6) prevents recurrence |
 | Uninstaller kills the agent/user session | Auto-`pkill` on the runtime path matches the invoker too | Never auto-kill: warn with PIDs only (section 5) |
-| Reinstall re-nests data to `opencode1/` | Old postinst `isolate` path ran on upgrade | Postinst calls `replain` only; verify with before/after tree diff |
 | No update notice though release is newer | Cache < 24 h, non-TTY, offline, or opted out | Wait / use a terminal / check network / `TERMUX_OPENCODE_UPDATE_CHECK` |
 | `dpkg --audit` complains | Stale third-party package state | `install.sh` cleans the known one; otherwise inspect before forcing |
 | Installer stops after the packages step, resumes fine on re-run | A child tool read stdin and ate the piped script stream | Give every child `< /dev/null` (section 7); re-test in pipe mode |
