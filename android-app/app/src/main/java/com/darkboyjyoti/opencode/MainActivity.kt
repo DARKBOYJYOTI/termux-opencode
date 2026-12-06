@@ -54,6 +54,7 @@ import com.darkboyjyoti.opencode.ui.screens.McpScreen
 import com.darkboyjyoti.opencode.ui.screens.ModelPickerSheet
 import com.darkboyjyoti.opencode.ui.screens.PermissionSheet
 import com.darkboyjyoti.opencode.ui.screens.SessionDrawerContent
+import com.darkboyjyoti.opencode.ui.screens.SessionsScreen
 import com.darkboyjyoti.opencode.ui.screens.SettingsScreen
 import com.darkboyjyoti.opencode.ui.screens.SkillsScreen
 import com.darkboyjyoti.opencode.ui.theme.OpenCodeTheme
@@ -220,6 +221,10 @@ class MainActivity : ComponentActivity() {
                                     onRequestTermuxPermission = requestTermuxPermission,
                                 )
                                 AppScreen.CONNECT -> ConnectScreen(
+                                    state = state,
+                                    vm = vm,
+                                )
+                                AppScreen.SESSIONS -> SessionsScreen(
                                     state = state,
                                     vm = vm,
                                 )

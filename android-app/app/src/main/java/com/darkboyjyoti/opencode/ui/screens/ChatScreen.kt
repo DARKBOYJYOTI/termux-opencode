@@ -451,7 +451,7 @@ fun ChatScreen(
                     else state.allSlashCommands.filter {
                         it.name.lowercase().contains(slashQuery) ||
                             (it.description?.lowercase()?.contains(slashQuery) == true)
-                    }.take(8)
+                    }
                 }
 
                 AnimatedVisibility(visible = showSlashMenu && filteredCommands.isNotEmpty()) {
@@ -839,12 +839,6 @@ private fun FirstOpenPasswordModal(vm: MainViewModel) {
             Button(
                 onClick = { vm.setInitialPassword(pass) },
                 enabled = pass.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.secondary,
-                    contentColor = colors.onSecondary,
-                    disabledContainerColor = colors.secondaryContainer,
-                    disabledContentColor = colors.onSurfaceVariant,
-                ),
             ) {
                 Text("Save & Connect")
             }
@@ -1418,11 +1412,16 @@ private fun ReasoningBlock(text: String) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(colors.surfaceVariant)
-            .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
-            .clickable { expanded = !expanded }
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .border(1.dp, colors.outline, RoundedCornerShape(12.dp)),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Icon(Icons.Rounded.Psychology, null, tint = colors.primary, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text("Thinking", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
@@ -1439,7 +1438,12 @@ private fun ReasoningBlock(text: String) {
             enter = fadeIn(tween(150)) + expandVertically(tween(200)),
             exit = fadeOut(tween(120)) + shrinkVertically(tween(160)),
         ) {
-            Text(text = text, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+            )
         }
     }
 }
@@ -1459,11 +1463,16 @@ private fun ToolCallCard(tool: ChatPart.ToolCall) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(colors.surfaceVariant)
-            .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
-            .clickable { expanded = !expanded }
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .border(1.dp, colors.outline, RoundedCornerShape(12.dp)),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Icon(
                 imageVector = when (tool.status) {
                     "completed" -> Icons.Rounded.CheckCircle
@@ -1489,7 +1498,10 @@ private fun ToolCallCard(tool: ChatPart.ToolCall) {
             enter = fadeIn(tween(150)) + expandVertically(tween(200)),
             exit = fadeOut(tween(120)) + shrinkVertically(tween(160)),
         ) {
-            Column(modifier = Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 if (tool.inputSummary.isNotBlank()) {
                     Text("Input: ${tool.inputSummary}", style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily), color = colors.onSurfaceVariant)
                 }
@@ -1578,13 +1590,11 @@ private fun DisconnectedOnboardingCard(
                     Button(
                         onClick = onRequestTermuxPermission,
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                     ) { Text("Grant Termux RUN_COMMAND Permission") }
                 } else {
                     Button(
                         onClick = { vm.startTermuxServer() },
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                     ) {
                         Icon(Icons.Rounded.PlayArrow, null)
                         Spacer(Modifier.width(6.dp))

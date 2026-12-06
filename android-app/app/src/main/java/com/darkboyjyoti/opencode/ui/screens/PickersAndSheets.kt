@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
@@ -171,7 +172,7 @@ fun SessionDrawerContent(
                     )
                 }
 
-                items(recentSessions, key = { it.id }) { session ->
+                items(recentSessions.take(15), key = { it.id }) { session ->
                     SessionDrawerRow(
                         session = session,
                         selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
@@ -197,6 +198,34 @@ fun SessionDrawerContent(
                             vm.deleteSession(session.id)
                         },
                     )
+                }
+
+                item(key = "view_all_sessions") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                vm.navigate(AppScreen.SESSIONS)
+                                onCloseDrawer()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "View all (${state.sessions.size})",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "All sessions",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
 
@@ -274,7 +303,6 @@ fun SessionDrawerContent(
                         renameTarget = null
                     },
                     enabled = newTitle.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                 ) { Text("Save") }
             },
             dismissButton = {
@@ -286,7 +314,7 @@ fun SessionDrawerContent(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SessionDrawerRow(
+fun SessionDrawerRow(
     session: SessionInfo,
     selected: Boolean,
     active: Boolean,
@@ -425,6 +453,7 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(14.dp))
                                 .clickable { vm.selectModel(m) },
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {

@@ -50,7 +50,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 
-enum class AppScreen { CHAT, MCPS, SKILLS, SETTINGS, CONNECT }
+enum class AppScreen { CHAT, MCPS, SKILLS, SETTINGS, CONNECT, SESSIONS }
 enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED }
 
 @Immutable
@@ -244,6 +244,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             AppScreen.SKILLS -> refreshSkillsAndCommands()
             AppScreen.SETTINGS -> refreshOpenCodeSettings()
             AppScreen.CONNECT -> refreshOpenCodeSettings()
+            AppScreen.SESSIONS -> refreshSessionsOnly()
             AppScreen.CHAT -> Unit
         }
     }

@@ -110,7 +110,7 @@ class OpenCodeApi(
 
     // ── Sessions ─────────────────────────────────────────────────────────────
 
-    suspend fun listSessions(limit: Int = 50, search: String? = null): List<SessionInfo> {
+    suspend fun listSessions(limit: Int = 200, search: String? = null): List<SessionInfo> {
         val q = mutableMapOf("limit" to limit.toString(), "order" to "desc", "archived" to "false")
         if (!search.isNullOrBlank()) q["search"] = search
         val el = executeJson(buildRequest("/api/session", q).get().build()) ?: return emptyList()

@@ -313,7 +313,6 @@ fun ConnectScreen(
                         apiKeyTarget = null
                     },
                     enabled = keyText.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                 ) { Text("Connect") }
             },
             dismissButton = {
@@ -485,7 +484,6 @@ private fun OAuthModalDialog(
                                 }
                             },
                             modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                         ) {
                             Icon(Icons.Rounded.OpenInBrowser, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
