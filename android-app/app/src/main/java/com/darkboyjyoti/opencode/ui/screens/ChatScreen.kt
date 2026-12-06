@@ -127,7 +127,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -1329,12 +1328,13 @@ fun ClaudeBottomNavBar(
 
 @Composable
 private fun rememberDecodedThumbnail(dataUri: String): ImageBitmap? {
-    val bmp by produceState<ImageBitmap?>(initialValue = null, key1 = dataUri) {
+    var bmp by remember(dataUri) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(dataUri) {
         if (!dataUri.startsWith("data:image/")) {
-            value = null
-            return@produceState
+            bmp = null
+            return@LaunchedEffect
         }
-        value = withContext(Dispatchers.IO) {
+        bmp = withContext(Dispatchers.IO) {
             runCatching {
                 val b64 = dataUri.substringAfter("base64,", "")
                 if (b64.isEmpty()) return@runCatching null

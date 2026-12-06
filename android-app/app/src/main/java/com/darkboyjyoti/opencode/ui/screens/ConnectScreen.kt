@@ -26,7 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Key
@@ -133,7 +133,7 @@ fun ConnectScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             CircularChromeButton(onClick = { vm.navigate(AppScreen.CHAT) }) {
-                Icon(Icons.Rounded.ArrowBack, "Back", tint = colors.onSurface, modifier = Modifier.size(20.dp))
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = colors.onSurface, modifier = Modifier.size(20.dp))
             }
             Text("Connect Providers", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
             CircularChromeButton(onClick = { vm.refreshOpenCodeSettings() }) {
