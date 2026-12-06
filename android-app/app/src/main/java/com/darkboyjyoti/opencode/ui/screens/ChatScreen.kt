@@ -761,6 +761,26 @@ fun ChatScreen(
                     }
                 }
 
+                // Interactive Question / Form Card for pending OpenCode v2 questions (floats cleanly above composer)
+                val activePendingForm = remember(state.pendingForms, state.currentSession?.id) {
+                    val curId = state.currentSession?.id
+                    if (curId != null) state.pendingForms.firstOrNull { it.sessionID == curId }
+                    else state.pendingForms.firstOrNull()
+                }
+                AnimatedVisibility(
+                    visible = activePendingForm != null,
+                    enter = fadeIn(tween(160)) + expandVertically(tween(200), expandFrom = Alignment.Bottom),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(160), shrinkTowards = Alignment.Bottom),
+                ) {
+                    activePendingForm?.let { form ->
+                        QuestionFormCard(
+                            form = form,
+                            onSubmit = { answer -> vm.submitFormReply(form, answer) },
+                            onCancel = { vm.cancelForm(form) },
+                        )
+                    }
+                }
+
                 // Claude-Style Unified 2-Row Rounded Composer Card (with inline Image Paste + File Previews!)
                 Surface(
                     color = colors.surfaceVariant,
@@ -1736,6 +1756,12 @@ private fun ReasoningBlock(text: String) {
 private fun extractToolPreview(name: String, inputSummary: String): String? {
     if (inputSummary.isBlank()) return null
     val lower = name.lowercase()
+    if (lower == "question" || lower == "ask") {
+        val q = Regex("\"question\"\\s*:\\s*\"([^\"]{1,140})\"").find(inputSummary)?.groupValues?.get(1)
+        if (!q.isNullOrBlank()) return q.replace("\\n", " ").trim()
+        val header = Regex("\"header\"\\s*:\\s*\"([^\"]{1,80})\"").find(inputSummary)?.groupValues?.get(1)
+        if (!header.isNullOrBlank()) return header
+    }
     val keys = when {
         "bash" in lower || "shell" in lower || "exec" in lower -> listOf("command", "cmd", "description")
         "task" in lower || "agent" in lower || "subagent" in lower -> listOf("description", "prompt", "subagent_type")
@@ -1751,6 +1777,27 @@ private fun extractToolPreview(name: String, inputSummary: String): String? {
         }
     }
     return null
+}
+
+private fun formatQuestionToolSummary(inputSummary: String): String? {
+    val questions = Regex("\"question\"\\s*:\\s*\"([^\"]+)\"").findAll(inputSummary)
+        .map { it.groupValues[1].replace("\\n", " ").trim() }
+        .toList()
+    val labels = Regex("\"label\"\\s*:\\s*\"([^\"]+)\"").findAll(inputSummary)
+        .map { it.groupValues[1].replace("\\n", " ").trim() }
+        .toList()
+    if (questions.isEmpty() && labels.isEmpty()) return null
+    return buildString {
+        questions.forEachIndexed { i, q ->
+            if (i > 0) append("\n")
+            append(q)
+        }
+        if (labels.isNotEmpty()) {
+            if (isNotEmpty()) append("\n\n")
+            append("Options: ")
+            append(labels.joinToString(" · "))
+        }
+    }
 }
 
 @Composable
@@ -1895,7 +1942,13 @@ private fun ToolCallCard(tool: ChatPart.ToolCall) {
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (tool.inputSummary.isNotBlank()) {
-                    Text("Input: ${tool.inputSummary}", style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily), color = colors.onSurfaceVariant)
+                    val isQuestion = tool.name.equals("question", true) || tool.name.equals("ask", true)
+                    val prettyQ = if (isQuestion) formatQuestionToolSummary(tool.inputSummary) else null
+                    if (prettyQ != null) {
+                        Text(prettyQ, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    } else {
+                        Text("Input: ${tool.inputSummary}", style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily), color = colors.onSurfaceVariant)
+                    }
                 }
                 if (!tool.error.isNullOrBlank()) {
                     Text("Error: ${tool.error}", style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily), color = CoralError)

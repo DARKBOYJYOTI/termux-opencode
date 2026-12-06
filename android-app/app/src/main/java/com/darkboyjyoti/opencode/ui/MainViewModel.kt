@@ -22,6 +22,7 @@ import com.darkboyjyoti.opencode.data.ModelInfo
 import com.darkboyjyoti.opencode.data.ModelRef
 import com.darkboyjyoti.opencode.data.OAuthAttemptState
 import com.darkboyjyoti.opencode.data.OpenCodeApi
+import com.darkboyjyoti.opencode.data.PendingForm
 import com.darkboyjyoti.opencode.data.PermissionRequest
 import com.darkboyjyoti.opencode.data.PromptAttachment
 import com.darkboyjyoti.opencode.data.ProviderInfo
@@ -94,6 +95,7 @@ data class AppUiState(
     val skills: List<SkillInfo> = emptyList(),
     val fileSearchResults: List<FsEntry> = emptyList(),
     val pendingPermissions: List<PermissionRequest> = emptyList(),
+    val pendingForms: List<PendingForm> = emptyList(),
     val sessionDiffs: List<FileDiffInfo> = emptyList(),
     val showDiffSheet: Boolean = false,
     val showModelPicker: Boolean = false,
@@ -630,6 +632,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cmdsDef = async { runCatching { api.listCommands(dir) }.getOrDefault(emptyList()) }
         val skillsDef = async { runCatching { api.listSkills(dir) }.getOrDefault(emptyList()) }
         val permsDef = async { runCatching { api.listPermissions(dir) }.getOrDefault(emptyList()) }
+        val formsDef = async { runCatching { api.listPendingForms() }.getOrDefault(emptyList()) }
         val defaultModelDef = async { runCatching { api.getDefaultModelId(dir) }.getOrNull() }
 
         val sessions = sessionsDef.await()
@@ -662,6 +665,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 serverCommands = cmdsDef.await(),
                 skills = skillsDef.await(),
                 pendingPermissions = permsDef.await(),
+                pendingForms = formsDef.await(),
             )
         }
 
@@ -892,6 +896,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _state.update { st ->
                         st.copy(pendingPermissions = st.pendingPermissions.filterNot { it.id == id })
                     }
+                }
+            }
+            "form.created" -> {
+                val formObj = ev.data["form"] as? kotlinx.serialization.json.JsonObject
+                val parsed = formObj?.let { api.parseFormInfo(it) }
+                if (parsed != null) {
+                    feedback.hapticConfirm(s.hapticFeedback)
+                    feedback.notifyIfBackground(
+                        enabled = s.notificationsEnabled,
+                        title = "Question: ${parsed.title}",
+                        body = parsed.fields.firstOrNull()?.title ?: "Tap to select an option",
+                        notificationId = 1003,
+                    )
+                    _state.update { st ->
+                        if (st.pendingForms.any { it.id == parsed.id }) st
+                        else st.copy(pendingForms = st.pendingForms + parsed)
+                    }
+                }
+            }
+            "form.replied", "form.cancelled" -> {
+                val id = ev.data["id"]?.jsonPrimitive?.contentOrNull
+                if (id != null) {
+                    _state.update { st ->
+                        st.copy(pendingForms = st.pendingForms.filterNot { it.id == id })
+                    }
+                }
+                if (currentId != null && evSessionId == currentId) {
+                    scheduleMessageRefresh(currentId)
                 }
             }
             "mcp.status.changed" -> refreshMcps()
@@ -1132,8 +1164,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun loadMessages(sessionId: String) {
         val msgs = runCatching { api.getSessionMessages(sessionId) }.getOrNull() ?: return
+        val sessionForms = runCatching { api.listPendingForms(sessionId) }.getOrNull()
         if (_state.value.currentSession?.id == sessionId) {
-            _state.update { it.copy(messages = msgs) }
+            _state.update { st ->
+                val updatedForms = if (sessionForms != null) {
+                    st.pendingForms.filterNot { it.sessionID == sessionId } + sessionForms
+                } else {
+                    st.pendingForms
+                }
+                st.copy(messages = msgs, pendingForms = updatedForms)
+            }
         }
     }
 
@@ -1479,6 +1519,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 .onFailure { e -> _state.update { it.copy(errorMessage = e.message) } }
+        }
+    }
+
+    fun submitFormReply(form: PendingForm, answer: kotlinx.serialization.json.JsonObject) {
+        viewModelScope.launch {
+            feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+            runCatching { api.replyToForm(form.sessionID, form.id, answer) }
+                .onSuccess {
+                    _state.update { st ->
+                        st.copy(
+                            pendingForms = st.pendingForms.filterNot { it.id == form.id },
+                            activeSessionIds = st.activeSessionIds + form.sessionID,
+                            toastMessage = "Answer submitted",
+                        )
+                    }
+                    startActivePollingFallback(form.sessionID)
+                    scheduleMessageRefresh(form.sessionID)
+                }
+                .onFailure { e ->
+                    _state.update { it.copy(errorMessage = "Submit failed: ${e.message}") }
+                }
+        }
+    }
+
+    fun cancelForm(form: PendingForm) {
+        viewModelScope.launch {
+            feedback.hapticTick(_state.value.settings.hapticFeedback)
+            runCatching { api.cancelForm(form.sessionID, form.id, "Skipped by user") }
+                .onSuccess {
+                    _state.update { st ->
+                        st.copy(
+                            pendingForms = st.pendingForms.filterNot { it.id == form.id },
+                            toastMessage = "Question skipped",
+                        )
+                    }
+                    scheduleMessageRefresh(form.sessionID)
+                }
+                .onFailure { e ->
+                    _state.update { it.copy(errorMessage = "Skip failed: ${e.message}") }
+                }
         }
     }
 

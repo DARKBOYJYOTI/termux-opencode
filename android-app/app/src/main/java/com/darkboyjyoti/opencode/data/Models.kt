@@ -240,3 +240,45 @@ data class FsEntry(
     val path: String = "",
     val type: String = "file",
 )
+
+@Immutable
+data class FormOption(
+    val value: String,
+    val label: String,
+    val description: String? = null,
+)
+
+@Immutable
+data class FormWhen(
+    val key: String,
+    val op: String, // "eq" | "neq"
+    val value: String,
+)
+
+@Immutable
+data class FormField(
+    val key: String,
+    val type: String, // string | multiselect | boolean | number | integer | external
+    val title: String? = null,
+    val description: String? = null,
+    val required: Boolean = false,
+    val hidden: Boolean = false,
+    val placeholder: String? = null,
+    val defaultString: String? = null,
+    val defaultBool: Boolean? = null,
+    val defaultList: List<String> = emptyList(),
+    val options: List<FormOption> = emptyList(),
+    val custom: Boolean = false,
+    val minItems: Int? = null,
+    val maxItems: Int? = null,
+    val url: String? = null,
+    val whenConditions: List<FormWhen> = emptyList(),
+)
+
+@Immutable
+data class PendingForm(
+    val id: String,
+    val sessionID: String,
+    val title: String,
+    val fields: List<FormField> = emptyList(),
+)

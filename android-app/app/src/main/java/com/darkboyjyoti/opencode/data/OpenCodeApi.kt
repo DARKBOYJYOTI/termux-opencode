@@ -629,6 +629,99 @@ class OpenCodeApi(
         )
     }
 
+    // ── Interactive Questions / Forms (OpenCode v2 Form API) ────────────────
+
+    fun parseFormInfo(obj: JsonObject): PendingForm? {
+        val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return null
+        val sessionId = obj["sessionID"]?.jsonPrimitive?.contentOrNull ?: return null
+        val title = obj["title"]?.jsonPrimitive?.contentOrNull ?: "Question"
+        val fieldsArr = obj["fields"]?.jsonArray.orEmpty()
+        val fields = fieldsArr.mapNotNull { el ->
+            runCatching {
+                val f = el.jsonObject
+                val key = f["key"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
+                val type = f["type"]?.jsonPrimitive?.contentOrNull ?: "string"
+                val fTitle = f["title"]?.jsonPrimitive?.contentOrNull
+                val desc = f["description"]?.jsonPrimitive?.contentOrNull
+                val req = f["required"]?.jsonPrimitive?.contentOrNull == "true"
+                val hidden = f["hidden"]?.jsonPrimitive?.contentOrNull == "true"
+                val placeholder = f["placeholder"]?.jsonPrimitive?.contentOrNull
+                val custom = f["custom"]?.jsonPrimitive?.contentOrNull == "true"
+                val minItems = f["minItems"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                val maxItems = f["maxItems"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                val url = f["url"]?.jsonPrimitive?.contentOrNull
+
+                val defaultEl = f["default"]
+                val defaultString = (defaultEl as? JsonPrimitive)?.contentOrNull
+                val defaultBool = (defaultEl as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull()
+                val defaultList = (defaultEl as? kotlinx.serialization.json.JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                    .orEmpty()
+
+                val options = f["options"]?.jsonArray.orEmpty().mapNotNull { oEl ->
+                    val o = oEl as? JsonObject ?: return@mapNotNull null
+                    val oVal = o["value"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                    val oLabel = o["label"]?.jsonPrimitive?.contentOrNull ?: oVal
+                    val oDesc = o["description"]?.jsonPrimitive?.contentOrNull
+                    FormOption(value = oVal, label = oLabel, description = oDesc)
+                }
+
+                val whenConds = f["when"]?.jsonArray.orEmpty().mapNotNull { wEl ->
+                    val w = wEl as? JsonObject ?: return@mapNotNull null
+                    val wKey = w["key"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                    val wOp = w["op"]?.jsonPrimitive?.contentOrNull ?: "eq"
+                    val wVal = w["value"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                    FormWhen(key = wKey, op = wOp, value = wVal)
+                }
+
+                FormField(
+                    key = key,
+                    type = type,
+                    title = fTitle,
+                    description = desc,
+                    required = req,
+                    hidden = hidden,
+                    placeholder = placeholder,
+                    defaultString = defaultString,
+                    defaultBool = defaultBool,
+                    defaultList = defaultList,
+                    options = options,
+                    custom = custom,
+                    minItems = minItems,
+                    maxItems = maxItems,
+                    url = url,
+                    whenConditions = whenConds,
+                )
+            }.getOrNull()
+        }
+        return PendingForm(id = id, sessionID = sessionId, title = title, fields = fields)
+    }
+
+    suspend fun listPendingForms(sessionId: String? = null): List<PendingForm> {
+        val path = if (!sessionId.isNullOrBlank()) "/api/session/$sessionId/form" else "/api/form"
+        val el = executeJson(buildRequest(path).get().build()) ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { (it as? JsonObject)?.let { o -> parseFormInfo(o) } }
+    }
+
+    suspend fun replyToForm(sessionId: String, formId: String, answer: JsonObject) {
+        val payload = buildJsonObject { put("answer", answer) }
+        executeJson(
+            buildRequest("/api/session/$sessionId/form/$formId/reply")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        )
+    }
+
+    suspend fun cancelForm(sessionId: String, formId: String, message: String? = null) {
+        val query = if (!message.isNullOrBlank()) mapOf("message" to message) else emptyMap()
+        executeJson(
+            buildRequest("/api/session/$sessionId/form/$formId", query)
+                .delete()
+                .build()
+        )
+    }
+
     suspend fun listSavedPermissions(): List<SavedPermissionInfo> {
         val el = executeJson(buildRequest("/api/permission/saved").get().build()) ?: return emptyList()
         val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
