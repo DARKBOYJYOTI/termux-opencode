@@ -159,7 +159,6 @@ public final class TerminalSession extends TerminalOutput {
     public void reset() {
         if (mEmulator != null) {
             mEmulator.reset();
-            mEmulator.clearScrollback();
             byte[] clearSeq = "\u001B[2J\u001B[3J\u001B[H".getBytes(StandardCharsets.UTF_8);
             mEmulator.append(clearSeq, clearSeq.length);
             notifyScreenUpdate();
@@ -233,7 +232,6 @@ public final class TerminalSession extends TerminalOutput {
                     // discard stale queued bytes
                 }
                 mEmulator.reset();
-                mEmulator.clearScrollback();
                 byte[] clearSeq = "\u001B[2J\u001B[3J\u001B[H".getBytes(StandardCharsets.UTF_8);
                 mEmulator.append(clearSeq, clearSeq.length);
                 if (full != null && !full.isEmpty()) {
