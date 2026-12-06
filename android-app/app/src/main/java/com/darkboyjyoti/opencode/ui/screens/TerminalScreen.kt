@@ -458,15 +458,15 @@ fun TerminalScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
                         setBackgroundColor(android.graphics.Color.parseColor("#0B0D10"))
+                        setTerminalViewClient(viewClient)
+                        setTextSize(textSizePx)
                         val jbTypeface = runCatching {
                             ResourcesCompat.getFont(ctx, R.font.jetbrains_mono_regular)
                         }.getOrNull() ?: Typeface.MONOSPACE
                         setTypeface(jbTypeface)
-                        setTextSize(textSizePx)
                         keepScreenOn = true
                         isFocusable = true
                         isFocusableInTouchMode = true
-                        setTerminalViewClient(viewClient)
                         attachSession(termuxSession)
                         terminalViewRef = this
                     }
