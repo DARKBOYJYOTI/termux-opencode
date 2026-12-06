@@ -2440,7 +2440,7 @@ private fun ToolCallCard(tool: ChatPart.ToolCall) {
                 if (!preview.isNullOrBlank()) {
                     Text(
                         text = preview,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                         color = colors.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

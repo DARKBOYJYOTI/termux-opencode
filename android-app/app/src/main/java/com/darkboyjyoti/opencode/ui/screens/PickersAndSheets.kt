@@ -59,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -488,6 +489,22 @@ private fun fuzzyTokenMatch(haystack: String, token: String): Boolean {
     return false
 }
 
+@Composable
+private fun rememberConsumeVerticalScroll(): androidx.compose.ui.input.nestedscroll.NestedScrollConnection = remember {
+    object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+        override fun onPostScroll(
+            consumed: androidx.compose.ui.geometry.Offset,
+            available: androidx.compose.ui.geometry.Offset,
+            source: androidx.compose.ui.input.nestedscroll.NestedScrollSource,
+        ): androidx.compose.ui.geometry.Offset = androidx.compose.ui.geometry.Offset(0f, available.y)
+
+        override suspend fun onPostFling(
+            consumed: androidx.compose.ui.unit.Velocity,
+            available: androidx.compose.ui.unit.Velocity,
+        ): androidx.compose.ui.unit.Velocity = androidx.compose.ui.unit.Velocity(0f, available.y)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
@@ -581,7 +598,9 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
                 )
             } else {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 460.dp),
+                    modifier = Modifier
+                        .heightIn(max = 460.dp)
+                        .nestedScroll(rememberConsumeVerticalScroll()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     groupedFiltered.forEach { (pid, providerModels) ->
@@ -984,7 +1003,9 @@ fun DiffViewerSheet(state: AppUiState, vm: MainViewModel) {
                 Text("No file modifications recorded in this turn.", color = colors.onSurfaceVariant)
             } else {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 460.dp),
+                    modifier = Modifier
+                        .heightIn(max = 460.dp)
+                        .nestedScroll(rememberConsumeVerticalScroll()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(state.sessionDiffs) { diff ->
@@ -1126,7 +1147,9 @@ fun FolderPickerSheet(state: AppUiState, vm: MainViewModel) {
             }
             if (subdirs.isNotEmpty()) {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 220.dp),
+                    modifier = Modifier
+                        .heightIn(max = 220.dp)
+                        .nestedScroll(rememberConsumeVerticalScroll()),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     items(subdirs, key = { it.path.ifBlank { it.name } }) { entry ->
@@ -1268,7 +1291,9 @@ fun UndoPickerSheet(state: AppUiState, vm: MainViewModel) {
                 )
             } else {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 320.dp),
+                    modifier = Modifier
+                        .heightIn(max = 320.dp)
+                        .nestedScroll(rememberConsumeVerticalScroll()),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     items(userMessages.size, key = { userMessages[it].id }) { idx ->

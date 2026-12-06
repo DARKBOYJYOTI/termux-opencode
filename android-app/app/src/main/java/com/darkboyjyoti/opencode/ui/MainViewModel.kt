@@ -406,13 +406,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun navigate(screen: AppScreen) {
         _state.update { it.copy(screen = screen) }
+        val st = _state.value
         when (screen) {
-            AppScreen.MCPS -> refreshMcps()
-            AppScreen.SKILLS -> refreshSkillsAndCommands()
+            AppScreen.MCPS -> if (st.mcpServers.isEmpty()) refreshMcps()
+            AppScreen.SKILLS -> if (st.skills.isEmpty()) refreshSkillsAndCommands()
             AppScreen.TERMINAL -> ensureTerminalReady()
-            AppScreen.SETTINGS -> refreshOpenCodeSettings()
-            AppScreen.CONNECT -> refreshOpenCodeSettings()
-            AppScreen.SESSIONS -> refreshSessionsOnly()
+            AppScreen.SETTINGS -> if (st.rawConfigJson.isBlank()) refreshOpenCodeSettings()
+            AppScreen.CONNECT -> if (st.integrations.isEmpty()) refreshOpenCodeSettings()
+            AppScreen.SESSIONS -> if (st.sessions.isEmpty()) refreshSessionsOnly()
             AppScreen.CHAT -> Unit
         }
     }
@@ -1898,16 +1899,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun createVirtualShellTab(dir: String): PtyInfo {
         val idx = _state.value.ptySessions.size + 1
         val tabId = "shell_${System.currentTimeMillis()}_$idx"
-        val resolvedDir = dir.ifBlank { "/data/data/com.termux/files/home" }
+        val resolvedDir = dir.trim()
         shellTabCwds[tabId] = resolvedDir
         shellTabHistory[tabId] = mutableListOf()
         shellTabHistIdx[tabId] = -1
-        val shortDir = resolvedDir.replace("/data/data/com.termux/files/home", "~")
-        val welcome = "\u001B[32m● Termux Shell #$idx ready\u001B[0m \u001B[90m($shortDir)\u001B[0m\n"
+        val displayDir = resolvedDir.ifBlank { "~" }
+        val welcome = "\u001B[32m● Shell #$idx ready\u001B[0m \u001B[90m($displayDir)\u001B[0m\r\n"
         val session = PtyInfo(
             id = tabId,
             title = "sh-$idx",
-            command = "bash",
+            command = "shell",
             cwd = resolvedDir,
             status = "running",
             pid = 0,
@@ -1920,6 +1921,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         return session
+    }
+
+    fun resizeActivePty(cols: Int, rows: Int) {
+        val ptyId = _state.value.activePtyId ?: return
+        if (ptyId.startsWith("shell_")) return
+        viewModelScope.launch {
+            api.resizePty(ptyId, cols = cols, rows = rows, directory = effectiveDir())
+        }
     }
 
     fun createPtySession() {
@@ -2047,50 +2056,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (hist.lastOrNull() != cmd) hist.add(cmd)
         shellTabHistIdx[tabId] = -1
 
-        val curDir = shellTabCwds[tabId] ?: effectiveDir()
-        val shortDir = curDir.replace("/data/data/com.termux/files/home", "~")
-        appendPtyChunk(tabId, "\u001B[32m$shortDir $\u001B[0m $cmd\n")
+        val curDir = shellTabCwds[tabId].orEmpty().ifBlank { effectiveDir() }
+        val shortDir = curDir.substringAfterLast('/').ifBlank { "~" }
+        appendPtyChunk(tabId, "\u001B[32m$shortDir $\u001B[0m $cmd\r\n")
 
         viewModelScope.launch {
             val pwdMarker = "__OC_PWD_MARKER__"
-            val wrapped = "$cmd\n__oc_ec=$?\nprintf '\\n$pwdMarker%s\\n' \"\$PWD\"\nexit \$__oc_ec"
+            // Run via interactive bash (-i) when available so ~/.bashrc aliases, functions, and PATH work on any server or Termux!
+            val innerScript = "$cmd\n__oc_ec=\$?\nprintf '\\n$pwdMarker%s\\n' \"\$PWD\"\nexit \$__oc_ec"
+            val escapedInner = innerScript.replace("'", "'\"'\"'")
+            val wrapped = "if command -v bash >/dev/null 2>&1; then bash -ic '$escapedInner' </dev/null; else $cmd; __oc_ec=\$?; printf '\\n$pwdMarker%s\\n' \"\$PWD\"; exit \$__oc_ec; fi"
+            val dirParam = curDir.ifBlank { null }
             runCatching {
-                api.createShellCommand(command = wrapped, cwd = curDir, directory = curDir)
+                api.createShellCommand(command = wrapped, cwd = dirParam, directory = dirParam)
             }.onSuccess { runInfo ->
                 activeShellRunIds[tabId] = runInfo.id
                 var cursor = 0L
                 val rawBuf = StringBuilder()
                 var pollCount = 0
+
+                fun filterShellNoise(text: String): String = text
+                    .lines()
+                    .filterNot { line ->
+                        line.startsWith(pwdMarker) ||
+                            line.contains("cannot set terminal process group") ||
+                            line.contains("no job control in this shell")
+                    }
+                    .joinToString("\r\n")
+
                 while (pollCount < 600) {
                     pollCount++
-                    val chunk = runCatching { api.getShellOutput(runInfo.id, cursor, curDir) }.getOrNull()
+                    val chunk = runCatching { api.getShellOutput(runInfo.id, cursor, dirParam) }.getOrNull()
                     if (chunk != null && chunk.output.isNotEmpty()) {
                         cursor = chunk.cursor
                         rawBuf.append(chunk.output)
-                        val visible = chunk.output
-                            .lines()
-                            .filterNot { it.startsWith(pwdMarker) }
-                            .joinToString("\n")
+                        val visible = filterShellNoise(chunk.output)
                         if (visible.isNotEmpty()) {
                             appendPtyChunk(tabId, visible)
                         }
                     }
-                    val statusInfo = runCatching { api.getShellInfo(runInfo.id, curDir) }.getOrNull()
+                    val statusInfo = runCatching { api.getShellInfo(runInfo.id, dirParam) }.getOrNull()
                     if (statusInfo == null || statusInfo.status != "running") {
                         // Drain any final bytes after completion
-                        val finalChunk = runCatching { api.getShellOutput(runInfo.id, cursor, curDir) }.getOrNull()
+                        val finalChunk = runCatching { api.getShellOutput(runInfo.id, cursor, dirParam) }.getOrNull()
                         if (finalChunk != null && finalChunk.output.isNotEmpty()) {
                             rawBuf.append(finalChunk.output)
-                            val visible = finalChunk.output
-                                .lines()
-                                .filterNot { it.startsWith(pwdMarker) }
-                                .joinToString("\n")
+                            val visible = filterShellNoise(finalChunk.output)
                             if (visible.isNotEmpty()) appendPtyChunk(tabId, visible)
                         }
                         if (statusInfo?.exitCode != null && statusInfo.exitCode != 0) {
-                            appendPtyChunk(tabId, "\n\u001B[31m[exit ${statusInfo.exitCode}]\u001B[0m\n")
+                            appendPtyChunk(tabId, "\r\n\u001B[31m[exit ${statusInfo.exitCode}]\u001B[0m\r\n")
                         } else if (!rawBuf.endsWith("\n")) {
-                            appendPtyChunk(tabId, "\n")
+                            appendPtyChunk(tabId, "\r\n")
                         }
                         break
                     }
@@ -2113,7 +2130,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }.onFailure { e ->
-                appendPtyChunk(tabId, "\u001B[31mError: ${e.message}\u001B[0m\n")
+                appendPtyChunk(tabId, "\u001B[31mError: ${e.message}\u001B[0m\r\n")
             }
         }
     }

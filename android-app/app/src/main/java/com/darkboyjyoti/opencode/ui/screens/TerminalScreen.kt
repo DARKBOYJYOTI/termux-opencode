@@ -1,5 +1,10 @@
 package com.darkboyjyoti.opencode.ui.screens
 
+import android.annotation.SuppressLint
+import android.util.Base64
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,8 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
@@ -43,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,15 +56,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.darkboyjyoti.opencode.ui.AppUiState
 import com.darkboyjyoti.opencode.ui.MainViewModel
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
@@ -72,71 +73,12 @@ private val TermBarBg = Color(0xFF12151A)
 private val TermKeyBg = Color(0xFF1A1E26)
 private val TermTextDefault = Color(0xFFE6EDF3)
 
-private val ANSI_SGR_REGEX = Regex("\u001B\\[([0-9;]*)m")
-private val ANSI_OSC_REGEX = Regex("\u001B\\][^\u0007\u001B]*(\u0007|\u001B\\\\)")
-
 private enum class ModKeyState { OFF, LATCHED, LOCKED }
 
-private fun parseAnsiText(raw: String): AnnotatedString {
-    val cleaned = raw
-        .replace("\r\n", "\n")
-        .replace(ANSI_OSC_REGEX, "")
-        .replace(Regex("\u001B\\[[0-9;?]*[A-LN-Za-ln-z]"), "")
-        .replace("\u0007", "")
+private fun encodeB64(text: String): String =
+    Base64.encodeToString(text.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
 
-    return buildAnnotatedString {
-        var curFg: Color = TermTextDefault
-        var curBold = false
-        var lastIdx = 0
-
-        for (match in ANSI_SGR_REGEX.findAll(cleaned)) {
-            if (match.range.first > lastIdx) {
-                val chunk = cleaned.substring(lastIdx, match.range.first)
-                withStyle(SpanStyle(color = curFg, fontWeight = if (curBold) FontWeight.Bold else FontWeight.Normal)) {
-                    append(chunk)
-                }
-            }
-            val codes = match.groupValues[1]
-                .split(";")
-                .mapNotNull { it.toIntOrNull() }
-                .ifEmpty { listOf(0) }
-            for (c in codes) {
-                when (c) {
-                    0 -> {
-                        curFg = TermTextDefault
-                        curBold = false
-                    }
-                    1 -> curBold = true
-                    22 -> curBold = false
-                    30 -> curFg = Color(0xFF6E7681)
-                    31 -> curFg = Color(0xFFFF7B72)
-                    32 -> curFg = Color(0xFF3FB950)
-                    33 -> curFg = Color(0xFFD29922)
-                    34 -> curFg = Color(0xFF58A6FF)
-                    35 -> curFg = Color(0xFFBC8CFF)
-                    36 -> curFg = Color(0xFF39C5CF)
-                    37 -> curFg = Color(0xFFE6EDF3)
-                    39 -> curFg = TermTextDefault
-                    90 -> curFg = Color(0xFF8B949E)
-                    91 -> curFg = Color(0xFFFFA198)
-                    92 -> curFg = Color(0xFF56D364)
-                    93 -> curFg = Color(0xFFE3B341)
-                    94 -> curFg = Color(0xFF79C0FF)
-                    95 -> curFg = Color(0xFFD2A8FF)
-                    96 -> curFg = Color(0xFF56D4DD)
-                    97 -> curFg = Color(0xFFFFFFFF)
-                }
-            }
-            lastIdx = match.range.last + 1
-        }
-        if (lastIdx < cleaned.length) {
-            withStyle(SpanStyle(color = curFg, fontWeight = if (curBold) FontWeight.Bold else FontWeight.Normal)) {
-                append(cleaned.substring(lastIdx))
-            }
-        }
-    }
-}
-
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun TerminalScreen(
     state: AppUiState,
@@ -149,19 +91,35 @@ fun TerminalScreen(
     var ctrlState by remember { mutableStateOf(ModKeyState.OFF) }
     var altState by remember { mutableStateOf(ModKeyState.OFF) }
     var shiftState by remember { mutableStateOf(ModKeyState.OFF) }
-    val scrollState = rememberScrollState()
+
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var xtermReady by remember { mutableStateOf(false) }
+    var renderedPtyId by remember { mutableStateOf<String?>(null) }
+    var renderedLength by remember { mutableIntStateOf(0) }
 
     val activePtyId = state.activePtyId
     val isShellMode = activePtyId?.startsWith("shell_") == true
     val rawOutput = activePtyId?.let { state.ptyOutputs[it] }.orEmpty()
-    val styledOutput = remember(rawOutput) { parseAnsiText(rawOutput) }
 
     LaunchedEffect(Unit) {
         vm.ensureTerminalReady()
     }
 
-    LaunchedEffect(rawOutput.length, activePtyId) {
-        scrollState.scrollTo(scrollState.maxValue)
+    // Stream incremental chunks or full reset into xterm.js WebView
+    LaunchedEffect(xtermReady, activePtyId, rawOutput) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (!xtermReady || activePtyId == null) return@LaunchedEffect
+        if (renderedPtyId != activePtyId || rawOutput.length < renderedLength) {
+            val b64 = encodeB64(rawOutput)
+            wv.evaluateJavascript("window.termResetAndWrite('$b64');", null)
+            renderedPtyId = activePtyId
+            renderedLength = rawOutput.length
+        } else if (rawOutput.length > renderedLength) {
+            val delta = rawOutput.substring(renderedLength)
+            val b64 = encodeB64(delta)
+            wv.evaluateJavascript("window.termWrite('$b64');", null)
+            renderedLength = rawOutput.length
+        }
     }
 
     fun consumeLatchedModifiers() {
@@ -223,7 +181,7 @@ fun TerminalScreen(
             .statusBarsPadding()
             .imePadding(),
     ) {
-        // Top Header + Multi-Session Termux Tabs ([1], [2], +)
+        // Top Header + Multi-Session Tabs ([1], [2], +)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -290,7 +248,6 @@ fun TerminalScreen(
                     }
                 }
 
-                // + New Terminal Session button
                 Box(
                     modifier = Modifier
                         .size(32.dp)
@@ -304,7 +261,6 @@ fun TerminalScreen(
                 }
             }
 
-            // Paste & Clear quick icons
             Box(
                 modifier = Modifier
                     .size(34.dp)
@@ -326,14 +282,18 @@ fun TerminalScreen(
                     .size(34.dp)
                     .clip(CircleShape)
                     .background(TermKeyBg)
-                    .clickable { vm.clearActivePtyOutput() },
+                    .clickable {
+                        vm.clearActivePtyOutput()
+                        webViewRef?.evaluateJavascript("window.termClear();", null)
+                        renderedLength = 0
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Rounded.DeleteSweep, "Clear", tint = Color(0xFFB1BAC4), modifier = Modifier.size(17.dp))
             }
         }
 
-        // Terminal Output Viewport
+        // Real xterm.js Terminal Viewport (JetBrains Mono + FitAddon + Full VT100/ANSI)
         if (state.ptySessions.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -365,26 +325,53 @@ fun TerminalScreen(
                 }
             }
         } else {
-            Box(
+            AndroidView(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(TermBg)
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            ) {
-                SelectionContainer {
-                    Text(
-                        text = if (styledOutput.isEmpty()) AnnotatedString("Connecting to shell...") else styledOutput,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = MonoFontFamily,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                        ),
-                        color = TermTextDefault,
-                    )
-                }
-            }
+                    .background(TermBg),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.parseColor("#0B0D10"))
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.allowFileAccess = true
+                        settings.allowFileAccessFromFileURLs = true
+                        settings.allowUniversalAccessFromFileURLs = true
+                        isVerticalScrollBarEnabled = false
+                        isHorizontalScrollBarEnabled = false
+                        webViewClient = WebViewClient()
+                        addJavascriptInterface(
+                            object {
+                                @JavascriptInterface
+                                fun onTerminalReady() {
+                                    post { xtermReady = true }
+                                }
+
+                                @JavascriptInterface
+                                fun onTerminalData(data: String) {
+                                    post {
+                                        if (!isShellMode) {
+                                            vm.sendPtyInput(data)
+                                        }
+                                    }
+                                }
+
+                                @JavascriptInterface
+                                fun onTerminalResize(cols: Int, rows: Int) {
+                                    post { vm.resizeActivePty(cols, rows) }
+                                }
+                            },
+                            "AndroidBridge",
+                        )
+                        loadUrl("file:///android_asset/terminal.html")
+                        webViewRef = this
+                    }
+                },
+                update = { wv ->
+                    webViewRef = wv
+                },
+            )
         }
 
         // Direct interactive command/key input row
@@ -461,7 +448,7 @@ fun TerminalScreen(
             }
         }
 
-        // Authentic 2-Row Termux Extra Keys Bar (with SHIFT + Tap=Latch / LongPress=Lock)
+        // Authentic 2-Row Extra Keys Bar (with SHIFT + Tap=Latch / LongPress=Lock)
         Column(
             modifier = Modifier
                 .fillMaxWidth()

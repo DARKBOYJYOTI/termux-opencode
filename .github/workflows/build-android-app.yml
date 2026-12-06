@@ -24,13 +24,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Fetch Inter & JetBrains Mono fonts
+      - name: Fetch Inter, JetBrains Mono fonts & xterm.js assets
         run: |
           mkdir -p android-app/app/src/main/res/font
+          mkdir -p android-app/app/src/main/assets/fonts
+          mkdir -p android-app/app/src/main/assets/xterm
           curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf" \
             -o android-app/app/src/main/res/font/inter_variable.ttf
           curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf" \
             -o android-app/app/src/main/res/font/jetbrains_mono_variable.ttf
+          cp android-app/app/src/main/res/font/jetbrains_mono_variable.ttf \
+            android-app/app/src/main/assets/fonts/JetBrainsMono.ttf
+          curl -fsSL "https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js" \
+            -o android-app/app/src/main/assets/xterm/xterm.min.js
+          curl -fsSL "https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css" \
+            -o android-app/app/src/main/assets/xterm/xterm.css
+          curl -fsSL "https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js" \
+            -o android-app/app/src/main/assets/xterm/addon-fit.min.js
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
