@@ -95,7 +95,10 @@ fun TerminalScreen(
     var ctrlState by remember { mutableStateOf(ModKeyState.OFF) }
     var altState by remember { mutableStateOf(ModKeyState.OFF) }
     var shiftState by remember { mutableStateOf(ModKeyState.OFF) }
-    var textSizePx by remember { mutableIntStateOf(36) }
+    val defaultTextSizePx = remember(context) {
+        (12f * context.resources.displayMetrics.density).toInt().coerceIn(24, 38)
+    }
+    var textSizePx by remember { mutableIntStateOf(defaultTextSizePx) }
     var scaleFactor by remember { mutableFloatStateOf(1f) }
 
     var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }

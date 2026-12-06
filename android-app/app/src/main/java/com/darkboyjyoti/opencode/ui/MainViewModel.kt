@@ -2085,9 +2085,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (data == "\u0003") {
             val runningId = activeShellRunIds.remove(tabId)
             buf.clear()
-            appendPtyChunk(tabId, "^C\r\n${shellPromptFor(tabId)}")
             if (runningId != null) {
+                appendPtyChunk(tabId, "^C\r\n")
                 viewModelScope.launch { api.killShell(runningId, effectiveDir()) }
+            } else {
+                appendPtyChunk(tabId, "^C\r\n${shellPromptFor(tabId)}")
             }
             return
         }
@@ -2219,9 +2221,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             val visible = filterShellNoise(finalChunk.output)
                             if (visible.isNotEmpty()) appendPtyChunk(tabId, visible)
                         }
-                        if (statusInfo?.exitCode != null && statusInfo.exitCode != 0) {
-                            appendPtyChunk(tabId, "\r\n\u001B[31m[exit ${statusInfo.exitCode}]\u001B[0m\r\n")
-                        } else if (rawBuf.isNotEmpty() && !rawBuf.endsWith("\n")) {
+                        if (rawBuf.isNotEmpty() && !rawBuf.endsWith("\n")) {
                             appendPtyChunk(tabId, "\r\n")
                         }
                         break
@@ -2253,7 +2253,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearActivePtyOutput() {
         val ptyId = _state.value.activePtyId ?: return
-        _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (ptyId to "")) }
+        val resetContent = if (ptyId.startsWith("shell_")) {
+            shellTabInputBuf[ptyId]?.clear()
+            shellPromptFor(ptyId)
+        } else {
+            ""
+        }
+        _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (ptyId to resetContent)) }
     }
 
     private fun connectPtyIfNeeded(ptyId: String) {

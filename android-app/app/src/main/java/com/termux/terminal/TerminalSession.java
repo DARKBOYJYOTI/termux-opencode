@@ -36,6 +36,7 @@ public final class TerminalSession extends TerminalOutput {
     public String mSessionName;
     private final String mCwd;
     private final Integer mTranscriptRows;
+    private String mPendingResetText = null;
 
     private final Handler mMainThreadHandler = new MainThreadHandler();
 
@@ -81,8 +82,15 @@ public final class TerminalSession extends TerminalOutput {
         mEmulator = new TerminalEmulator(this, columns, rows, cellWidthPixels, cellHeightPixels, mTranscriptRows, mClient);
         RemoteBridge b = mBridge;
         if (b != null) b.onResize(columns, rows);
-        // Flush any remote bytes that arrived before the View measured its dimensions
-        mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT);
+        // Flush any remote reset/bytes that arrived before the View measured its dimensions
+        String pending = mPendingResetText;
+        if (pending != null) {
+            mPendingResetText = null;
+            Message msg = mMainThreadHandler.obtainMessage(MSG_RESET_AND_INPUT, pending);
+            mMainThreadHandler.sendMessage(msg);
+        } else {
+            mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT);
+        }
     }
 
     /** Feed incoming remote PTY / shell bytes into Termux's native TerminalEmulator. */
@@ -151,6 +159,9 @@ public final class TerminalSession extends TerminalOutput {
     public void reset() {
         if (mEmulator != null) {
             mEmulator.reset();
+            mEmulator.clearScrollback();
+            byte[] clearSeq = "\u001B[2J\u001B[3J\u001B[H".getBytes(StandardCharsets.UTF_8);
+            mEmulator.append(clearSeq, clearSeq.length);
             notifyScreenUpdate();
         }
     }
@@ -211,14 +222,20 @@ public final class TerminalSession extends TerminalOutput {
 
         @Override
         public void handleMessage(Message msg) {
-            if (mEmulator == null) return;
             if (msg.what == MSG_RESET_AND_INPUT) {
+                String full = (String) msg.obj;
+                if (mEmulator == null) {
+                    mPendingResetText = full != null ? full : "";
+                    return;
+                }
                 // Drain any pending queued bytes before resetting
                 while (mProcessToTerminalIOQueue.read(mReceiveBuffer, false) > 0) {
                     // discard stale queued bytes
                 }
                 mEmulator.reset();
-                String full = (String) msg.obj;
+                mEmulator.clearScrollback();
+                byte[] clearSeq = "\u001B[2J\u001B[3J\u001B[H".getBytes(StandardCharsets.UTF_8);
+                mEmulator.append(clearSeq, clearSeq.length);
                 if (full != null && !full.isEmpty()) {
                     byte[] bytes = full.getBytes(StandardCharsets.UTF_8);
                     mEmulator.append(bytes, bytes.length);
@@ -226,6 +243,7 @@ public final class TerminalSession extends TerminalOutput {
                 notifyScreenUpdate();
                 return;
             }
+            if (mEmulator == null) return;
             if (msg.what == MSG_NEW_INPUT) {
                 boolean updated = false;
                 while (true) {
