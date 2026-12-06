@@ -66,6 +66,7 @@ data class ModelInfo(
     val status: String? = null,
     val enabled: Boolean = true,
     val variants: List<String> = emptyList(),
+    val contextLimit: Int = 0,
 )
 
 @Immutable
@@ -117,6 +118,7 @@ data class PermissionRequest(
     val sessionID: String,
     val action: String,
     val resources: List<String> = emptyList(),
+    val save: List<String> = emptyList(),
     val message: String? = null,
     val metadata: JsonObject? = null,
 )
@@ -166,6 +168,8 @@ data class ChatMessage(
     val id: String,
     val type: String, // user | assistant | shell | skill | compaction | system | error | warning
     val createdMs: Long = 0L,
+    val completedMs: Long = 0L,
+    val firstTokenMs: Long = 0L,
     val text: String = "",
     val agent: String? = null,
     val modelId: String? = null,
@@ -178,7 +182,28 @@ data class ChatMessage(
     val shellStatus: String? = null,
     val skillName: String? = null,
     val isStreaming: Boolean = false,
-)
+    val inputTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val reasoningTokens: Int = 0,
+    val cacheReadTokens: Int = 0,
+    val cacheWriteTokens: Int = 0,
+    val costUsd: Double = 0.0,
+) {
+    val totalTokens: Int
+        get() = inputTokens + outputTokens + reasoningTokens + cacheReadTokens + cacheWriteTokens
+
+    val durationSec: Double?
+        get() = if (completedMs > createdMs && createdMs > 0L) (completedMs - createdMs) / 1000.0 else null
+
+    val tokensPerSec: Double?
+        get() {
+            val out = outputTokens + reasoningTokens
+            if (out <= 0 || completedMs <= 0L) return null
+            val start = if (firstTokenMs in createdMs until completedMs) firstTokenMs else createdMs
+            val sec = (completedMs - start) / 1000.0
+            return if (sec > 0.05) out / sec else null
+        }
+}
 
 data class ServerEvent(
     val type: String,

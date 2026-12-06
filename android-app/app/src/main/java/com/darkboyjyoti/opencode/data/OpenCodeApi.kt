@@ -335,33 +335,44 @@ class OpenCodeApi(
         }
     }
 
+    private fun parseModelInfo(o: JsonObject): ModelInfo? {
+        val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return null
+        val modelId = o["modelID"]?.jsonPrimitive?.contentOrNull ?: id
+        val providerId = o["providerID"]?.jsonPrimitive?.contentOrNull ?: "default"
+        val name = o["name"]?.jsonPrimitive?.contentOrNull ?: id
+        val enabled = o["enabled"]?.jsonPrimitive?.contentOrNull != "false"
+        val variants = o["variants"]?.jsonArray.orEmpty().mapNotNull { v ->
+            (v as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull
+                ?: (v as? JsonPrimitive)?.contentOrNull
+        }
+        val contextLimit = o["limit"]?.jsonObject?.get("context")?.jsonPrimitive?.doubleOrNull?.toInt() ?: 0
+        return ModelInfo(
+            id = id,
+            modelID = modelId,
+            providerID = providerId,
+            name = name,
+            enabled = enabled,
+            variants = variants,
+            contextLimit = contextLimit,
+        )
+    }
+
     suspend fun listModels(directory: String? = null): List<ModelInfo> {
         val el = executeJson(buildRequest("/api/model", locQuery(directory)).get().build())
             ?: executeJson(buildRequest("/api/model").get().build())
             ?: return emptyList()
         val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
-        return arr.mapNotNull { item ->
-            runCatching {
-                val o = item.jsonObject
-                val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
-                val modelId = o["modelID"]?.jsonPrimitive?.contentOrNull ?: id
-                val providerId = o["providerID"]?.jsonPrimitive?.contentOrNull ?: "default"
-                val name = o["name"]?.jsonPrimitive?.contentOrNull ?: id
-                val enabled = o["enabled"]?.jsonPrimitive?.contentOrNull != "false"
-                val variants = o["variants"]?.jsonArray.orEmpty().mapNotNull { v ->
-                    (v as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull
-                        ?: (v as? JsonPrimitive)?.contentOrNull
-                }
-                ModelInfo(
-                    id = id,
-                    modelID = modelId,
-                    providerID = providerId,
-                    name = name,
-                    enabled = enabled,
-                    variants = variants,
-                )
-            }.getOrNull()
+        return arr.mapNotNull { item -> runCatching { parseModelInfo(item.jsonObject) }.getOrNull() }
+    }
+
+    suspend fun getDefaultModel(directory: String? = null): ModelInfo? {
+        val el = executeJson(buildRequest("/api/model/default", locQuery(directory)).get().build())
+            ?: executeJson(buildRequest("/api/model/default").get().build())
+        val dataObj = (el as? JsonObject)?.get("data") as? JsonObject
+        if (dataObj != null) {
+            parseModelInfo(dataObj)?.let { return it }
         }
+        return null
     }
 
     suspend fun listProviders(directory: String? = null): List<ProviderInfo> {
@@ -446,8 +457,11 @@ class OpenCodeApi(
         return arr.mapNotNull { runCatching { json.decodeFromJsonElement<PermissionRequest>(it) }.getOrNull() }
     }
 
-    suspend fun replyPermission(sessionId: String, requestId: String, decision: String) {
-        val payload = buildJsonObject { put("decision", decision) }
+    suspend fun replyPermission(sessionId: String, requestId: String, decision: String, message: String? = null) {
+        val payload = buildJsonObject {
+            put("decision", decision)
+            if (!message.isNullOrBlank()) put("message", message.trim())
+        }
         executeJson(
             buildRequest("/api/session/$sessionId/permission/$requestId/reply")
                 .post(payload.toString().toRequestBody(jsonMediaType))
@@ -895,15 +909,34 @@ class OpenCodeApi(
                     val rErr = extractStructuredError(r["error"]) ?: "Retrying..."
                     "Retry #$attempt: $rErr"
                 }
+                val timeObj = obj["time"] as? JsonObject
+                val completedMs = timeObj?.get("completed")?.jsonPrimitive?.doubleOrNull?.toLong() ?: 0L
+                val firstTokenMs = timeObj?.get("firstToken")?.jsonPrimitive?.doubleOrNull?.toLong() ?: 0L
+                val tokensObj = obj["tokens"] as? JsonObject
+                val inputTok = tokensObj?.get("input")?.jsonPrimitive?.doubleOrNull?.toInt() ?: 0
+                val outputTok = tokensObj?.get("output")?.jsonPrimitive?.doubleOrNull?.toInt() ?: 0
+                val reasoningTok = tokensObj?.get("reasoning")?.jsonPrimitive?.doubleOrNull?.toInt() ?: 0
+                val cacheObj = tokensObj?.get("cache") as? JsonObject
+                val cacheReadTok = cacheObj?.get("read")?.jsonPrimitive?.doubleOrNull?.toInt() ?: 0
+                val cacheWriteTok = cacheObj?.get("write")?.jsonPrimitive?.doubleOrNull?.toInt() ?: 0
+                val costUsd = obj["cost"]?.jsonPrimitive?.doubleOrNull ?: 0.0
                 ChatMessage(
                     id = id,
                     type = "assistant",
                     createdMs = created,
+                    completedMs = completedMs,
+                    firstTokenMs = firstTokenMs,
                     agent = obj["agent"]?.jsonPrimitive?.contentOrNull,
                     modelId = obj["model"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull,
                     parts = parts,
                     errorText = errText,
                     warningText = retryMsg,
+                    inputTokens = inputTok,
+                    outputTokens = outputTok,
+                    reasoningTokens = reasoningTok,
+                    cacheReadTokens = cacheReadTok,
+                    cacheWriteTokens = cacheWriteTok,
+                    costUsd = costUsd,
                 )
             }
             "shell" -> ChatMessage(

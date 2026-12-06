@@ -75,6 +75,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Difference
@@ -186,6 +187,7 @@ fun ChatScreen(
     var showFileDialog by remember { mutableStateOf(false) }
     var isVoiceListening by remember { mutableStateOf(false) }
     var voiceBaseText by remember { mutableStateOf("") }
+    var lastVoiceInjectedText by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
@@ -244,20 +246,35 @@ fun ChatScreen(
     val voiceController = remember(context) {
         VoiceInputController(
             context = context,
-            onListeningChanged = { listening -> isVoiceListening = listening },
+            onListeningChanged = { listening ->
+                isVoiceListening = listening
+                if (!listening) lastVoiceInjectedText = null
+            },
             onPartialText = { partial ->
                 val base = voiceBaseText.trimEnd()
                 val combined = if (base.isEmpty()) partial else "$base $partial"
+                lastVoiceInjectedText = combined
                 textFieldState.setTextAndPlaceCursorAtEnd(combined)
             },
-            onFinalText = { finalText ->
+            onSegmentCommitted = { finalText ->
                 val base = voiceBaseText.trimEnd()
                 val combined = if (base.isEmpty()) finalText else "$base $finalText"
-                textFieldState.setTextAndPlaceCursorAtEnd(combined)
                 voiceBaseText = combined
+                lastVoiceInjectedText = combined
+                textFieldState.setTextAndPlaceCursorAtEnd(combined)
             },
             onError = { msg -> vm.showToast(msg) },
         )
+    }
+
+    // Automatically stop continuous voice typing the moment the user manually types/edits text
+    LaunchedEffect(inputText) {
+        if (isVoiceListening) {
+            val expected = lastVoiceInjectedText
+            if (inputText != expected && inputText != voiceBaseText) {
+                voiceController.stop()
+            }
+        }
     }
 
     DisposableEffect(voiceController) {
@@ -265,7 +282,9 @@ fun ChatScreen(
     }
 
     val startVoiceCapture: () -> Unit = {
-        voiceBaseText = textFieldState.text.toString()
+        val currentText = textFieldState.text.toString()
+        voiceBaseText = currentText
+        lastVoiceInjectedText = currentText
         if (voiceController.isAvailable()) {
             voiceController.start()
         } else {
@@ -514,7 +533,12 @@ fun ChatScreen(
                                     .nestedScroll(nestedScrollConnection),
                             ) {
                                 items(state.messages, key = { it.id }) { msg ->
-                                    MessageItem(msg = msg, showReasoning = state.settings.showReasoning)
+                                    MessageItem(
+                                        msg = msg,
+                                        showReasoning = state.settings.showReasoning,
+                                        contextLimit = state.activeContextLimit,
+                                        models = state.models,
+                                    )
                                 }
                                 val childSubagents = state.currentSession?.id?.let { curId ->
                                     state.sessions.filter { it.parentID == curId }
@@ -549,6 +573,8 @@ fun ChatScreen(
                                                     isStreaming = true,
                                                 ),
                                                 showReasoning = state.settings.showReasoning,
+                                                contextLimit = state.activeContextLimit,
+                                                models = state.models,
                                             )
                                         } else {
                                             TypingIndicatorRow(
@@ -799,8 +825,8 @@ fun ChatScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                            .padding(start = 16.dp, end = 12.dp, top = 16.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         AnimatedVisibility(
                             visible = state.pendingAttachments.isNotEmpty(),
@@ -831,6 +857,7 @@ fun ChatScreen(
                             lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 38.dp)
                                 .contentReceiver(receiveContentListener),
                             decorator = { inner ->
                                 Box(modifier = Modifier.fillMaxWidth()) {
@@ -1521,7 +1548,12 @@ private fun InlineWarningBanner(text: String) {
 }
 
 @Composable
-private fun MessageItem(msg: ChatMessage, showReasoning: Boolean) {
+private fun MessageItem(
+    msg: ChatMessage,
+    showReasoning: Boolean,
+    contextLimit: Int = 200_000,
+    models: List<com.darkboyjyoti.opencode.data.ModelInfo> = emptyList(),
+) {
     val colors = MaterialTheme.colorScheme
     when (msg.type) {
         "error" -> {
@@ -1658,6 +1690,44 @@ private fun MessageItem(msg: ChatMessage, showReasoning: Boolean) {
             }
         }
         else -> {
+            var showTurnInfo by remember(msg.id) { mutableStateOf(false) }
+            val matchedModel = remember(msg.modelId, models) {
+                val mid = msg.modelId ?: return@remember null
+                models.find { it.id == mid || it.modelID == mid }
+            }
+            val displayModelName = matchedModel?.name?.ifBlank { msg.modelId } ?: msg.modelId
+            val effectiveContextLimit = matchedModel?.contextLimit?.takeIf { it > 0 } ?: contextLimit
+
+            // Group consecutive Thinking + ToolCall steps while preserving middle ChatPart.Text in exact order!
+            val segments = remember(msg.parts, showReasoning) {
+                buildList<Any> {
+                    val currentSteps = mutableListOf<ChatPart>()
+                    fun flushSteps() {
+                        if (currentSteps.isNotEmpty()) {
+                            add(currentSteps.toList())
+                            currentSteps.clear()
+                        }
+                    }
+                    msg.parts.forEach { part ->
+                        when (part) {
+                            is ChatPart.Reasoning -> {
+                                if (showReasoning && part.text.isNotBlank()) {
+                                    currentSteps.add(part)
+                                }
+                            }
+                            is ChatPart.ToolCall -> currentSteps.add(part)
+                            is ChatPart.Text -> {
+                                if (part.text.isNotBlank()) {
+                                    flushSteps()
+                                    add(part)
+                                }
+                            }
+                        }
+                    }
+                    flushSteps()
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1680,30 +1750,400 @@ private fun MessageItem(msg: ChatMessage, showReasoning: Boolean) {
                         color = colors.primary,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    msg.modelId?.let {
-                        Text("· $it", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    displayModelName?.let {
+                        Text(
+                            "· $it",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
                     }
                     if (msg.isStreaming) {
                         Spacer(Modifier.width(4.dp))
-                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp, color = colors.primary)
+                        OCWaveIndicator(active = true)
                     }
                 }
 
-                msg.parts.forEach { part ->
-                    when (part) {
-                        is ChatPart.Reasoning -> if (showReasoning && part.text.isNotBlank()) ReasoningBlock(part.text)
-                        is ChatPart.ToolCall -> ToolCallCard(part)
-                        is ChatPart.Text -> if (part.text.isNotBlank()) MarkdownText(markdown = part.text)
+                segments.forEach { seg ->
+                    when (seg) {
+                        is ChatPart.Text -> MarkdownText(markdown = seg.text)
+                        is List<*> -> {
+                            @Suppress("UNCHECKED_CAST")
+                            val stepList = seg as List<ChatPart>
+                            GroupedStepsAccordion(
+                                steps = stepList,
+                                isStreaming = msg.isStreaming,
+                            )
+                        }
                     }
                 }
+
                 if (!msg.warningText.isNullOrBlank()) {
                     InlineWarningBanner(msg.warningText)
                 }
                 if (!msg.errorText.isNullOrBlank()) {
                     InlineErrorBanner(msg.errorText)
                 }
+
+                // OpenCode-style compact turn footer with duration, tok/s, context %, and Info (i) button
+                if (!msg.isStreaming && (msg.totalTokens > 0 || msg.durationSec != null || msg.parts.any { it !is ChatPart.Text })) {
+                    val statsText = remember(msg, effectiveContextLimit) {
+                        buildList {
+                            msg.durationSec?.let { add(String.format("%.1fs", it)) }
+                            msg.tokensPerSec?.let { add(String.format("%.1f tok/s", it)) }
+                            if (msg.totalTokens > 0) {
+                                val kStr = formatTokenCount(msg.totalTokens)
+                                val pct = if (effectiveContextLimit > 0) {
+                                    ((msg.totalTokens * 100.0) / effectiveContextLimit).toInt().coerceIn(0, 100)
+                                } else null
+                                add(if (pct != null) "$kStr ($pct%)" else kStr)
+                            }
+                        }.joinToString(" · ")
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (statsText.isNotBlank()) {
+                            Text(
+                                text = statsText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { showTurnInfo = true }
+                                .padding(4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = "Turn & context details",
+                                tint = colors.onSurfaceVariant.copy(alpha = 0.8f),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showTurnInfo) {
+                TurnInfoDialog(
+                    msg = msg,
+                    modelName = displayModelName ?: "Unknown",
+                    contextLimit = effectiveContextLimit,
+                    onDismiss = { showTurnInfo = false },
+                )
             }
         }
+    }
+}
+
+private fun formatTokenCount(tokens: Int): String = when {
+    tokens >= 1_000_000 -> String.format("%.2fM", tokens / 1_000_000.0)
+    tokens >= 1_000 -> String.format("%.1fK", tokens / 1_000.0)
+    else -> tokens.toString()
+}
+
+@Composable
+private fun OCWaveIndicator(active: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    if (!active) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+        ) {
+            Text(
+                text = "OC",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = MonoFontFamily,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = colors.primary.copy(alpha = 0.85f),
+            )
+        }
+        return
+    }
+    // Smooth wave across "O" · · · "C" dots
+    val transition = rememberInfiniteTransition(label = "oc_wave")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 6f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "oc_phase",
+    )
+    val glyphs = listOf("O", "•", "•", "•", "C")
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        glyphs.forEachIndexed { idx, ch ->
+            val dist = kotlin.math.abs(((phase - idx) % 6f + 6f) % 6f)
+            val closeness = (1f - (dist.coerceAtMost(6f - dist) / 1.8f)).coerceIn(0f, 1f)
+            val dy = -3.2f * closeness
+            val alphaVal = 0.35f + 0.65f * closeness
+            Text(
+                text = ch,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = MonoFontFamily,
+                    fontSize = if (ch == "•") 10.sp else 11.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = colors.primary,
+                modifier = Modifier
+                    .offset(y = dy.dp)
+                    .alpha(alphaVal),
+            )
+        }
+    }
+}
+
+@Composable
+private fun GroupedStepsAccordion(
+    steps: List<ChatPart>,
+    isStreaming: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+    val chevronDeg by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = tween(180),
+        label = "group_chev",
+    )
+
+    val thoughtCount = steps.count { it is ChatPart.Reasoning }
+    val toolCalls = steps.filterIsInstance<ChatPart.ToolCall>()
+    val runningTool = toolCalls.lastOrNull { it.status == "running" || it.status == "streaming" }
+    val hasError = toolCalls.any { it.status == "error" }
+    val isActive = isStreaming || runningTool != null
+
+    val summaryLabel = remember(thoughtCount, toolCalls, runningTool, isStreaming) {
+        if (runningTool != null) {
+            val preview = extractToolPreview(runningTool.name, runningTool.inputSummary)
+            if (!preview.isNullOrBlank()) {
+                "${runningTool.name} · $preview"
+            } else {
+                "Running ${runningTool.name}..."
+            }
+        } else if (isStreaming && thoughtCount > 0 && toolCalls.isEmpty()) {
+            "Thinking..."
+        } else {
+            buildList {
+                if (thoughtCount > 0) add("$thoughtCount thought${if (thoughtCount == 1) "" else "s"}")
+                if (toolCalls.isNotEmpty()) add("${toolCalls.size} tool${if (toolCalls.size == 1) "" else "s"}")
+            }.joinToString(", ").ifBlank { "Steps" }
+        }
+    }
+
+    // Claude-style subtle translucent container
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surfaceVariant.copy(alpha = 0.52f))
+            .border(
+                width = 1.dp,
+                color = when {
+                    hasError -> CoralError.copy(alpha = 0.5f)
+                    isActive -> colors.primary.copy(alpha = 0.42f)
+                    else -> colors.outline.copy(alpha = 0.65f)
+                },
+                shape = RoundedCornerShape(14.dp),
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            if (isActive) {
+                OCWaveIndicator(active = true)
+            } else if (hasError) {
+                Icon(Icons.Rounded.Error, null, tint = CoralError, modifier = Modifier.size(15.dp))
+            } else {
+                OCWaveIndicator(active = false)
+            }
+
+            Text(
+                text = summaryLabel,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
+                color = if (hasError) CoralError else colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = if (expanded) "Hide steps" else "Show steps",
+                tint = colors.onSurfaceVariant.copy(alpha = 0.85f),
+                modifier = Modifier
+                    .size(18.dp)
+                    .rotate(chevronDeg),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(tween(140)) + expandVertically(tween(180)),
+            exit = fadeOut(tween(100)) + shrinkVertically(tween(150)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                steps.forEach { step ->
+                    when (step) {
+                        is ChatPart.Reasoning -> ReasoningBlock(step.text)
+                        is ChatPart.ToolCall -> ToolCallCard(step)
+                        else -> Unit
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TurnInfoDialog(
+    msg: ChatMessage,
+    modelName: String,
+    contextLimit: Int,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val thoughtCount = msg.parts.count { it is ChatPart.Reasoning && it.text.isNotBlank() }
+    val toolCalls = msg.parts.filterIsInstance<ChatPart.ToolCall>()
+    val pctFloat = if (contextLimit > 0 && msg.totalTokens > 0) {
+        (msg.totalTokens.toFloat() / contextLimit.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val pctInt = (pctFloat * 100f).toInt()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surfaceVariant,
+        shape = RoundedCornerShape(22.dp),
+        title = {
+            Text(
+                text = "Turn & Context Info",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onSurface,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                InfoMetricRow("Agent", msg.agent ?: "opencode")
+                InfoMetricRow("Model", modelName)
+                InfoMetricRow("Steps", "$thoughtCount thought${if (thoughtCount == 1) "" else "s"} · ${toolCalls.size} tool${if (toolCalls.size == 1) "" else "s"}")
+                msg.durationSec?.let { InfoMetricRow("Duration", String.format("%.2fs", it)) }
+                msg.tokensPerSec?.let { InfoMetricRow("Speed", String.format("%.1f tok/s", it)) }
+
+                if (msg.totalTokens > 0) {
+                    Spacer(Modifier.height(2.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Context Window", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                            Text(
+                                text = "${formatTokenCount(msg.totalTokens)} / ${formatTokenCount(contextLimit)} ($pctInt%)",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primary,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(colors.background),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(pctFloat.coerceAtLeast(0.02f))
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(if (pctInt >= 80) CoralError else colors.primary),
+                            )
+                        }
+                    }
+
+                    InfoMetricRow("Input tokens", formatTokenCount(msg.inputTokens))
+                    InfoMetricRow("Output tokens", formatTokenCount(msg.outputTokens))
+                    if (msg.reasoningTokens > 0) {
+                        InfoMetricRow("Reasoning tokens", formatTokenCount(msg.reasoningTokens))
+                    }
+                    if (msg.cacheReadTokens > 0 || msg.cacheWriteTokens > 0) {
+                        InfoMetricRow("Cache (read / write)", "${formatTokenCount(msg.cacheReadTokens)} / ${formatTokenCount(msg.cacheWriteTokens)}")
+                    }
+                }
+                if (msg.costUsd > 0.0) {
+                    InfoMetricRow("Cost", String.format("$%.5f", msg.costUsd))
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.secondary,
+                    contentColor = colors.onSecondary,
+                ),
+                shape = RoundedCornerShape(18.dp),
+            ) {
+                Text("Close")
+            }
+        },
+    )
+}
+
+@Composable
+private fun InfoMetricRow(label: String, value: String) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            color = colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

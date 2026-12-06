@@ -85,6 +85,7 @@ data class AppUiState(
     val isSending: Boolean = false,
     val agents: List<AgentInfo> = emptyList(),
     val models: List<ModelInfo> = emptyList(),
+    val defaultModel: ModelInfo? = null,
     val defaultModelId: String? = null,
     val providers: List<ProviderInfo> = emptyList(),
     val integrations: List<IntegrationInfo> = emptyList(),
@@ -117,22 +118,44 @@ data class AppUiState(
     val resolvedModelLabel: String
         get() {
             val fromSession = currentSession?.model?.id?.takeIf { it.isNotBlank() && !it.equals("default", true) }
-            if (fromSession != null) return fromSession
+            if (fromSession != null) {
+                val matched = models.find { it.id == fromSession || it.modelID == fromSession }
+                return matched?.name?.ifBlank { fromSession } ?: fromSession
+            }
             val fromLastMsg = messages.lastOrNull { it.type == "assistant" && !it.modelId.isNullOrBlank() }?.modelId
-            if (!fromLastMsg.isNullOrBlank()) return fromLastMsg
+            if (!fromLastMsg.isNullOrBlank()) {
+                val matched = models.find { it.id == fromLastMsg || it.modelID == fromLastMsg }
+                return matched?.name?.ifBlank { fromLastMsg } ?: fromLastMsg
+            }
             val activeAgentId = currentSession?.agent ?: "build"
             val fromAgent = agents.find { it.id == activeAgentId }?.model?.id?.takeIf { it.isNotBlank() }
-            if (fromAgent != null) return fromAgent
+            if (fromAgent != null) {
+                val matched = models.find { it.id == fromAgent || it.modelID == fromAgent }
+                return matched?.name?.ifBlank { fromAgent } ?: fromAgent
+            }
+            if (defaultModel != null) {
+                return defaultModel.name.ifBlank { defaultModel.modelID ?: defaultModel.id }
+            }
             val fromConfig = defaultModelId?.takeIf { it.isNotBlank() }
-            if (fromConfig != null) return fromConfig
-            return models.firstOrNull()?.let { it.modelID?.ifBlank { it.id } ?: it.id } ?: "Model"
+            if (fromConfig != null) {
+                val matched = models.find { it.id == fromConfig || it.modelID == fromConfig }
+                return matched?.name?.ifBlank { fromConfig } ?: fromConfig
+            }
+            return models.firstOrNull()?.let { it.name.ifBlank { it.modelID ?: it.id } } ?: "Model"
         }
 
     val activeModelInfo: ModelInfo?
         get() {
-            val curModelId = currentSession?.model?.id ?: resolvedModelLabel
-            return models.find { it.id == curModelId || it.modelID == curModelId }
+            val curId = currentSession?.model?.id?.takeIf { it.isNotBlank() && !it.equals("default", true) }
+                ?: messages.lastOrNull { it.type == "assistant" && !it.modelId.isNullOrBlank() }?.modelId
+            if (curId != null) {
+                models.find { it.id == curId || it.modelID == curId }?.let { return it }
+            }
+            return defaultModel ?: models.find { it.id == defaultModelId || it.modelID == defaultModelId }
         }
+
+    val activeContextLimit: Int
+        get() = activeModelInfo?.contextLimit?.takeIf { it > 0 } ?: 200_000
 
     val activeModelVariants: List<String>
         get() {
@@ -633,6 +656,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val skillsDef = async { runCatching { api.listSkills(dir) }.getOrDefault(emptyList()) }
         val permsDef = async { runCatching { api.listPermissions(dir) }.getOrDefault(emptyList()) }
         val formsDef = async { runCatching { api.listPendingForms() }.getOrDefault(emptyList()) }
+        val defaultModelObjDef = async { runCatching { api.getDefaultModel(dir) }.getOrNull() }
         val defaultModelDef = async { runCatching { api.getDefaultModelId(dir) }.getOrNull() }
 
         val sessions = sessionsDef.await()
@@ -643,6 +667,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             AgentInfo(id = "plan", name = "plan", description = "Read-only planning & architecture mode"),
         )
         val models = modelsDef.await().filter { it.enabled }
+        val defaultModelObj = defaultModelObjDef.await()
         val defaultModel = defaultModelDef.await()
 
         // Keep currentSession if already selected; on cold start keep null (fresh New Chat!)
@@ -657,7 +682,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 currentSession = current,
                 agents = agents,
                 models = models,
-                defaultModelId = defaultModel ?: it.defaultModelId,
+                defaultModel = defaultModelObj ?: it.defaultModel,
+                defaultModelId = defaultModelObj?.id ?: defaultModel ?: it.defaultModelId,
                 providers = providersDef.await(),
                 integrations = integrationsDef.await(),
                 savedPermissions = savedPermsDef.await(),
@@ -875,8 +901,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val sid = evSessionId ?: return
                 val action = ev.data["action"]?.jsonPrimitive?.contentOrNull ?: "permission"
                 val resources = ev.data["resources"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+                val save = ev.data["save"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
                 val msg = ev.data["message"]?.jsonPrimitive?.contentOrNull
-                val req = PermissionRequest(id = id, sessionID = sid, action = action, resources = resources, message = msg)
+                val req = PermissionRequest(id = id, sessionID = sid, action = action, resources = resources, save = save, message = msg)
                 feedback.playTone(s.soundFeedback, success = false)
                 feedback.hapticConfirm(s.hapticFeedback)
                 feedback.notifyIfBackground(
@@ -1509,10 +1536,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun replyPermission(req: PermissionRequest, decision: String) {
+    fun replyPermission(req: PermissionRequest, decision: String, message: String? = null) {
         viewModelScope.launch {
             feedback.hapticTick(_state.value.settings.hapticFeedback)
-            runCatching { api.replyPermission(req.sessionID, req.id, decision) }
+            runCatching { api.replyPermission(req.sessionID, req.id, decision, message) }
                 .onSuccess {
                     _state.update { st ->
                         st.copy(pendingPermissions = st.pendingPermissions.filterNot { it.id == req.id })

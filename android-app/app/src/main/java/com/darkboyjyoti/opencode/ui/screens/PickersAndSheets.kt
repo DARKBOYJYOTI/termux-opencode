@@ -578,22 +578,43 @@ fun AgentPickerSheet(state: AppUiState, vm: MainViewModel) {
 @Composable
 fun PermissionSheet(req: PermissionRequest, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
+    var rejectMessage by remember(req.id) { mutableStateOf("") }
+    var showRejectReason by remember(req.id) { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = { vm.replyPermission(req, "reject") },
+        sheetState = sheetState,
         containerColor = colors.surface,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Shield, null, tint = AmberWarn)
-                Spacer(Modifier.width(8.dp))
-                Text("Permission Request", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                Surface(
+                    color = AmberWarn.copy(alpha = 0.16f),
+                    shape = CircleShape,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Shield, null, tint = AmberWarn, modifier = Modifier.size(19.dp))
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Permission Required", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                    Text(
+                        text = req.action,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.primary,
+                    )
+                }
             }
-            Text("Action: ${req.action}", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+
             if (req.resources.isNotEmpty()) {
                 Text(
                     text = req.resources.joinToString("\n"),
@@ -601,35 +622,107 @@ fun PermissionSheet(req: PermissionRequest, vm: MainViewModel) {
                     color = colors.onSurface,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(colors.background)
-                        .border(1.dp, colors.outline, RoundedCornerShape(10.dp))
-                        .padding(10.dp),
+                        .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
                 )
             }
+
             if (!req.message.isNullOrBlank()) {
                 Text(req.message, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { vm.replyPermission(req, "reject") },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
-                ) { Text("Reject") }
-                FilledTonalButton(
-                    onClick = { vm.replyPermission(req, "once") },
-                    modifier = Modifier.weight(1f),
-                ) { Text("Once") }
-                Button(
-                    onClick = { vm.replyPermission(req, "always") },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldOk, contentColor = Color.White),
-                ) { Text("Always") }
+
+            if (req.save.isNotEmpty()) {
+                Surface(
+                    color = colors.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, colors.outline, RoundedCornerShape(12.dp)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Allow Always saves rule:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                        Text(
+                            text = req.save.joinToString(", "),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                            color = colors.onSurface,
+                        )
+                    }
+                }
             }
-            Spacer(Modifier.height(12.dp))
+
+            if (showRejectReason) {
+                OutlinedTextField(
+                    value = rejectMessage,
+                    onValueChange = { rejectMessage = it },
+                    placeholder = { Text("Tell the agent why (optional)...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    singleLine = false,
+                    maxLines = 3,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { vm.replyPermission(req, "once") },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.secondary,
+                            contentColor = colors.onSecondary,
+                        ),
+                        shape = RoundedCornerShape(20.dp),
+                    ) { Text("Allow Once") }
+
+                    Button(
+                        onClick = { vm.replyPermission(req, "always") },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = EmeraldOk,
+                            contentColor = Color.White,
+                        ),
+                        shape = RoundedCornerShape(20.dp),
+                    ) { Text("Allow Always") }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            if (!showRejectReason) {
+                                showRejectReason = true
+                            } else {
+                                vm.replyPermission(req, "reject", rejectMessage.trim().ifBlank { null })
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
+                    ) { Text(if (showRejectReason) "Send Rejection" else "Reject with Note") }
+
+                    OutlinedButton(
+                        onClick = { vm.replyPermission(req, "reject") },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
+                    ) { Text("Reject") }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
         }
     }
 }

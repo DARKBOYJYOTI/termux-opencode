@@ -4,24 +4,31 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import java.util.Locale
 
 /**
- * Native Android SpeechRecognizer controller with automatic multilingual language detection
- * (Android 13+ EXTRA_ENABLE_LANGUAGE_DETECTION) and live partial results streaming.
+ * Continuous native Android SpeechRecognizer controller with automatic multilingual
+ * language detection (Android 13+ EXTRA_ENABLE_LANGUAGE_DETECTION).
+ *
+ * Automatically restarts listening after pauses/segments so voice typing NEVER auto-cuts
+ * until the user explicitly taps Stop, starts typing manually, or sends the message.
  */
 class VoiceInputController(
     private val context: Context,
     private val onListeningChanged: (Boolean) -> Unit,
     private val onPartialText: (String) -> Unit,
-    private val onFinalText: (String) -> Unit,
+    private val onSegmentCommitted: (String) -> Unit,
     private val onError: (String) -> Unit,
 ) {
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
-    private var isListening = false
+    @Volatile private var keepListening = false
+    private var restartRunnable: Runnable? = null
 
     fun isAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(context)
 
@@ -30,10 +37,10 @@ class VoiceInputController(
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
         putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
-        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 4000L)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15000L)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            // Enable automatic multilingual language detection on Android 13+
             putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
         } else {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
@@ -41,57 +48,76 @@ class VoiceInputController(
     }
 
     fun start() {
-        stop()
+        cancelScheduledRestart()
+        keepListening = true
+        onListeningChanged(true)
+        startInternal()
+    }
+
+    private fun startInternal() {
+        if (!keepListening) return
         runCatching {
+            recognizer?.cancel()
+            recognizer?.destroy()
             val sr = SpeechRecognizer.createSpeechRecognizer(context)
             recognizer = sr
             sr.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
-                    isListening = true
-                    onListeningChanged(true)
+                    if (keepListening) onListeningChanged(true)
                 }
 
                 override fun onBeginningOfSpeech() = Unit
                 override fun onRmsChanged(rmsdB: Float) = Unit
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
-
-                override fun onEndOfSpeech() {
-                    isListening = false
-                    onListeningChanged(false)
-                }
+                override fun onEndOfSpeech() = Unit
 
                 override fun onError(error: Int) {
-                    isListening = false
-                    onListeningChanged(false)
-                    val msg = when (error) {
-                        SpeechRecognizer.ERROR_AUDIO -> "Audio recording error"
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required"
-                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Voice recognition network error"
-                        SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that — try speaking again"
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected"
-                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer busy"
-                        SpeechRecognizer.ERROR_CLIENT -> null
-                        else -> "Voice input error ($error)"
+                    if (!keepListening) {
+                        onListeningChanged(false)
+                        return
                     }
-                    if (msg != null) onError(msg)
-                    destroy()
+                    when (error) {
+                        // Normal silence / pause / busy — seamlessly restart without stopping!
+                        SpeechRecognizer.ERROR_NO_MATCH,
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                        SpeechRecognizer.ERROR_CLIENT -> {
+                            scheduleRestart(220L)
+                        }
+                        else -> {
+                            keepListening = false
+                            onListeningChanged(false)
+                            val msg = when (error) {
+                                SpeechRecognizer.ERROR_AUDIO -> "Audio recording error"
+                                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required"
+                                SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Voice recognition network error"
+                                else -> "Voice input stopped ($error)"
+                            }
+                            onError(msg)
+                            destroyRecognizerOnly()
+                        }
+                    }
                 }
 
                 override fun onResults(results: Bundle?) {
-                    isListening = false
-                    onListeningChanged(false)
                     val text = results
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()
                         ?.trim()
                         .orEmpty()
                     if (text.isNotEmpty()) {
-                        onFinalText(text)
+                        onSegmentCommitted(text)
                     }
-                    destroy()
+                    if (keepListening) {
+                        scheduleRestart(180L)
+                    } else {
+                        onListeningChanged(false)
+                        destroyRecognizerOnly()
+                    }
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
+                    if (!keepListening) return
                     val partial = partialResults
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()
@@ -104,29 +130,44 @@ class VoiceInputController(
 
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
             })
-            isListening = true
-            onListeningChanged(true)
             sr.startListening(buildRecognizerIntent())
         }.onFailure { e ->
-            isListening = false
+            keepListening = false
             onListeningChanged(false)
             onError(e.message ?: "Could not start voice input")
-            destroy()
+            destroyRecognizerOnly()
         }
     }
 
-    fun stop() {
-        if (isListening) {
-            runCatching { recognizer?.stopListening() }
+    private fun scheduleRestart(delayMs: Long) {
+        cancelScheduledRestart()
+        if (!keepListening) return
+        val r = Runnable {
+            if (keepListening) startInternal()
         }
-        isListening = false
-        onListeningChanged(false)
+        restartRunnable = r
+        mainHandler.postDelayed(r, delayMs)
     }
 
-    fun destroy() {
-        isListening = false
+    private fun cancelScheduledRestart() {
+        restartRunnable?.let { mainHandler.removeCallbacks(it) }
+        restartRunnable = null
+    }
+
+    private fun destroyRecognizerOnly() {
         runCatching { recognizer?.cancel() }
         runCatching { recognizer?.destroy() }
         recognizer = null
+    }
+
+    fun stop() {
+        keepListening = false
+        cancelScheduledRestart()
+        onListeningChanged(false)
+        destroyRecognizerOnly()
+    }
+
+    fun destroy() {
+        stop()
     }
 }
