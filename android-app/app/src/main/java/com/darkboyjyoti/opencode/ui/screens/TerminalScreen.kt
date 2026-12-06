@@ -1,14 +1,13 @@
 package com.darkboyjyoti.opencode.ui.screens
 
-import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
-import android.text.InputType
-import android.util.Base64
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputConnection
-import android.webkit.JavascriptInterface
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.graphics.Typeface
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,16 +30,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -48,8 +43,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,61 +56,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.res.ResourcesCompat
+import com.darkboyjyoti.opencode.R
 import com.darkboyjyoti.opencode.ui.AppUiState
 import com.darkboyjyoti.opencode.ui.MainViewModel
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
 import com.darkboyjyoti.opencode.ui.theme.EmeraldOk
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
+import com.termux.terminal.TerminalSession
+import com.termux.terminal.TerminalSessionClient
+import com.termux.view.TerminalView
+import com.termux.view.TerminalViewClient
+import java.nio.charset.StandardCharsets
 
 private val TermBg = Color(0xFF0B0D10)
 private val TermBarBg = Color(0xFF12151A)
 private val TermKeyBg = Color(0xFF1A1E26)
 private val TermTextDefault = Color(0xFFE6EDF3)
 
-private val ANSI_STRIP_REGEX = Regex("\u001B\\[[0-9;?]*[A-Za-z]|\u001B\\][^\u0007\u001B]*(\u0007|\u001B\\\\)|\u0007")
-
 private enum class ModKeyState { OFF, LATCHED, LOCKED }
 
-private fun encodeB64(text: String): String =
-    Base64.encodeToString(text.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-
-private class TerminalWebView(context: Context) : WebView(context) {
-    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
-        val ic = super.onCreateInputConnection(outAttrs)
-        // Termux TerminalView pattern: disable Gboard word composition & suggestions so every keystroke
-        // (letters, Backspace, Enter, Space) is delivered raw and immediately to xterm.js!
-        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
-            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
-            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        outAttrs.imeOptions = (outAttrs.imeOptions and EditorInfo.IME_MASK_ACTION.inv()) or
-            EditorInfo.IME_FLAG_NO_FULLSCREEN or
-            EditorInfo.IME_FLAG_NO_EXTRACT_UI
-        return ic
-    }
-}
-
-class TerminalJsBridge(
-    private val onReady: () -> Unit,
-    private val onData: (String) -> Unit,
-    private val onResize: (Int, Int) -> Unit,
-) {
-    @JavascriptInterface
-    fun onTerminalReady() = onReady()
-
-    @JavascriptInterface
-    fun onTerminalData(data: String) = onData(data)
-
-    @JavascriptInterface
-    fun onTerminalResize(cols: Int, rows: Int) = onResize(cols, rows)
-}
-
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun TerminalScreen(
     state: AppUiState,
@@ -121,38 +89,101 @@ fun TerminalScreen(
     onOpenDrawer: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+
     var ctrlState by remember { mutableStateOf(ModKeyState.OFF) }
     var altState by remember { mutableStateOf(ModKeyState.OFF) }
     var shiftState by remember { mutableStateOf(ModKeyState.OFF) }
-    var selectMode by remember { mutableStateOf(false) }
+    var textSizePx by remember { mutableIntStateOf(36) }
+    var scaleFactor by remember { mutableFloatStateOf(1f) }
 
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var xtermReady by remember { mutableStateOf(false) }
+    var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }
     var renderedPtyId by remember { mutableStateOf<String?>(null) }
     var renderedLength by remember { mutableIntStateOf(0) }
 
     val activePtyId = state.activePtyId
     val rawOutput = activePtyId?.let { state.ptyOutputs[it] }.orEmpty()
 
+    val sessionClient = remember(context) {
+        object : TerminalSessionClient {
+            override fun onTextChanged(changedSession: TerminalSession) {
+                terminalViewRef?.onScreenUpdated()
+            }
+
+            override fun onTitleChanged(changedSession: TerminalSession) = Unit
+            override fun onSessionFinished(finishedSession: TerminalSession) = Unit
+
+            override fun onCopyTextToClipboard(session: TerminalSession, text: String?) {
+                if (!text.isNullOrEmpty()) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("terminal", text))
+                    vm.showToast("Copied")
+                }
+            }
+
+            override fun onPasteTextFromClipboard(session: TerminalSession?) {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                if (!clip.isNullOrEmpty()) {
+                    vm.sendPtyInput(clip)
+                }
+            }
+
+            override fun onBell(session: TerminalSession) = Unit
+            override fun onColorsChanged(session: TerminalSession) {
+                terminalViewRef?.onScreenUpdated()
+            }
+
+            override fun onTerminalCursorStateChange(state: Boolean) {
+                terminalViewRef?.setTerminalCursorBlinkerState(state, true)
+            }
+
+            override fun setTerminalShellPid(session: TerminalSession, pid: Int) = Unit
+            override fun getTerminalCursorStyle(): Int = 0
+            override fun logError(tag: String?, message: String?) = Unit
+            override fun logWarn(tag: String?, message: String?) = Unit
+            override fun logInfo(tag: String?, message: String?) = Unit
+            override fun logDebug(tag: String?, message: String?) = Unit
+            override fun logVerbose(tag: String?, message: String?) = Unit
+            override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) = Unit
+            override fun logStackTrace(tag: String?, e: Exception?) = Unit
+        }
+    }
+
+    val termuxSession = remember {
+        TerminalSession("", "", emptyArray(), emptyArray(), 4000, sessionClient).apply {
+            setRemoteBridge(object : TerminalSession.RemoteBridge {
+                override fun onWrite(data: ByteArray, offset: Int, count: Int) {
+                    val text = String(data, offset, count, StandardCharsets.UTF_8)
+                    vm.sendPtyInput(text)
+                }
+
+                override fun onResize(cols: Int, rows: Int) {
+                    vm.resizeActivePty(cols, rows)
+                }
+            })
+        }
+    }
+
+    DisposableEffect(termuxSession) {
+        onDispose { termuxSession.finishIfRunning() }
+    }
+
     LaunchedEffect(Unit) {
         vm.ensureTerminalReady()
     }
 
-    // Stream incremental chunks or full reset into xterm.js WebView
-    LaunchedEffect(xtermReady, activePtyId, rawOutput, selectMode) {
-        if (selectMode) return@LaunchedEffect
-        val wv = webViewRef ?: return@LaunchedEffect
-        if (!xtermReady || activePtyId == null) return@LaunchedEffect
+    // Stream incremental chunks or full reset into native Termux TerminalEmulator
+    LaunchedEffect(activePtyId, rawOutput) {
+        if (activePtyId == null) return@LaunchedEffect
         if (renderedPtyId != activePtyId || rawOutput.length < renderedLength) {
-            val b64 = encodeB64(rawOutput)
-            wv.evaluateJavascript("window.termResetAndWrite('$b64');", null)
+            termuxSession.resetAndWriteRemoteText(rawOutput)
             renderedPtyId = activePtyId
             renderedLength = rawOutput.length
         } else if (rawOutput.length > renderedLength) {
             val delta = rawOutput.substring(renderedLength)
-            val b64 = encodeB64(delta)
-            wv.evaluateJavascript("window.termWrite('$b64');", null)
+            termuxSession.appendRemoteText(delta)
             renderedLength = rawOutput.length
         }
     }
@@ -197,6 +228,73 @@ fun TerminalScreen(
         vm.sendPtyInput(out)
     }
 
+    val viewClient = remember {
+        object : TerminalViewClient {
+            override fun onScale(scale: Float): Float {
+                if (scale < 0.9f || scale > 1.1f) {
+                    val next = (textSizePx * scale).toInt().coerceIn(22, 58)
+                    if (next != textSizePx) {
+                        textSizePx = next
+                        terminalViewRef?.setTextSize(next)
+                    }
+                    scaleFactor = 1f
+                    return 1f
+                }
+                scaleFactor = scale
+                return scale
+            }
+
+            override fun onSingleTapUp(e: MotionEvent?) {
+                val tv = terminalViewRef ?: return
+                tv.requestFocus()
+                val imm = tv.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(tv, InputMethodManager.SHOW_IMPLICIT)
+            }
+
+            override fun shouldBackButtonBeMappedToEscape(): Boolean = false
+            override fun shouldEnforceCharBasedInput(): Boolean = true
+            override fun shouldUseCtrlSpaceWorkaround(): Boolean = false
+            override fun isTerminalViewSelected(): Boolean = true
+            override fun copyModeChanged(copyMode: Boolean) = Unit
+            override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: TerminalSession?): Boolean = false
+            override fun onKeyUp(keyCode: Int, e: KeyEvent?): Boolean = false
+            override fun onLongPress(event: MotionEvent?): Boolean = false
+
+            override fun readControlKey(): Boolean {
+                val active = ctrlState != ModKeyState.OFF
+                if (ctrlState == ModKeyState.LATCHED) ctrlState = ModKeyState.OFF
+                return active
+            }
+
+            override fun readAltKey(): Boolean {
+                val active = altState != ModKeyState.OFF
+                if (altState == ModKeyState.LATCHED) altState = ModKeyState.OFF
+                return active
+            }
+
+            override fun readShiftKey(): Boolean {
+                val active = shiftState != ModKeyState.OFF
+                if (shiftState == ModKeyState.LATCHED) shiftState = ModKeyState.OFF
+                return active
+            }
+
+            override fun readFnKey(): Boolean = false
+            override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession?): Boolean = false
+            override fun onEmulatorSet() {
+                terminalViewRef?.setTerminalCursorBlinkerRate(500)
+                terminalViewRef?.setTerminalCursorBlinkerState(true, true)
+            }
+
+            override fun logError(tag: String?, message: String?) = Unit
+            override fun logWarn(tag: String?, message: String?) = Unit
+            override fun logInfo(tag: String?, message: String?) = Unit
+            override fun logDebug(tag: String?, message: String?) = Unit
+            override fun logVerbose(tag: String?, message: String?) = Unit
+            override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) = Unit
+            override fun logStackTrace(tag: String?, e: Exception?) = Unit
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -204,7 +302,7 @@ fun TerminalScreen(
             .statusBarsPadding()
             .imePadding(),
     ) {
-        // Top Header + Multi-Session Tabs ([1], [2], +) + Select / Paste / Clear
+        // Top Header + Multi-Session Tabs ([1], [2], +) + Paste / Clear
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -242,10 +340,7 @@ fun TerminalScreen(
                                 color = if (isActive) colors.primary else Color(0xFF282E38),
                                 shape = RoundedCornerShape(10.dp),
                             )
-                            .clickable {
-                                selectMode = false
-                                vm.selectPtySession(pty.id)
-                            }
+                            .clickable { vm.selectPtySession(pty.id) }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -280,36 +375,11 @@ fun TerminalScreen(
                         .clip(RoundedCornerShape(10.dp))
                         .background(TermKeyBg)
                         .border(1.dp, Color(0xFF282E38), RoundedCornerShape(10.dp))
-                        .clickable {
-                            selectMode = false
-                            vm.createPtySession()
-                        },
+                        .clickable { vm.createPtySession() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.Add, "New Terminal Session", tint = TermTextDefault, modifier = Modifier.size(17.dp))
                 }
-            }
-
-            // Native Android Text Selection / Copy Mode toggle
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(if (selectMode) colors.primary else TermKeyBg)
-                    .clickable {
-                        selectMode = !selectMode
-                        if (!selectMode) {
-                            renderedLength = 0
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SelectAll,
-                    contentDescription = "Select text",
-                    tint = if (selectMode) Color.White else Color(0xFFB1BAC4),
-                    modifier = Modifier.size(16.dp),
-                )
             }
 
             Box(
@@ -335,7 +405,7 @@ fun TerminalScreen(
                     .background(TermKeyBg)
                     .clickable {
                         vm.clearActivePtyOutput()
-                        webViewRef?.evaluateJavascript("window.termClear();", null)
+                        termuxSession.reset()
                         renderedLength = 0
                     },
                 contentAlignment = Alignment.Center,
@@ -344,7 +414,7 @@ fun TerminalScreen(
             }
         }
 
-        // Pure Full-Screen xterm.js Terminal Viewport OR Native Text-Selection Overlay
+        // Authentic Native Termux TerminalView (Canvas + JetBrains Mono + Blue Drag-Handle Selection + Pinch Zoom)
         if (state.ptySessions.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -375,95 +445,6 @@ fun TerminalScreen(
                     }
                 }
             }
-        } else if (selectMode) {
-            val cleanTranscript = remember(rawOutput) {
-                rawOutput
-                    .replace("\r\n", "\n")
-                    .replace("\r", "\n")
-                    .replace(ANSI_STRIP_REGEX, "")
-            }
-            val selScroll = rememberScrollState()
-            LaunchedEffect(cleanTranscript.length) {
-                selScroll.scrollTo(selScroll.maxValue)
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .background(TermBg),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF161B22))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "Select text · Long-press & drag handles",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.primary,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Surface(
-                            color = TermKeyBg,
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    clipboard.setText(AnnotatedString(cleanTranscript))
-                                    vm.showToast("Terminal output copied")
-                                },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(Icons.Rounded.ContentCopy, null, tint = TermTextDefault, modifier = Modifier.size(13.dp))
-                                Text("Copy All", style = MaterialTheme.typography.labelSmall, color = TermTextDefault)
-                            }
-                        }
-                        Surface(
-                            color = colors.primary,
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    selectMode = false
-                                    renderedLength = 0
-                                },
-                        ) {
-                            Text(
-                                text = "Done",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(selScroll)
-                        .padding(10.dp),
-                ) {
-                    SelectionContainer {
-                        Text(
-                            text = cleanTranscript.ifBlank { "(empty)" },
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = MonoFontFamily,
-                                fontSize = 12.5.sp,
-                                lineHeight = 17.5.sp,
-                            ),
-                            color = TermTextDefault,
-                        )
-                    }
-                }
-            }
         } else {
             AndroidView(
                 modifier = Modifier
@@ -471,58 +452,27 @@ fun TerminalScreen(
                     .fillMaxWidth()
                     .background(TermBg),
                 factory = { ctx ->
-                    TerminalWebView(ctx).apply {
-                        layoutParams = android.view.ViewGroup.LayoutParams(
-                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    TerminalView(ctx, null).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
                         )
                         setBackgroundColor(android.graphics.Color.parseColor("#0B0D10"))
+                        val jbTypeface = runCatching {
+                            ResourcesCompat.getFont(ctx, R.font.jetbrains_mono_regular)
+                        }.getOrNull() ?: Typeface.MONOSPACE
+                        setTypeface(jbTypeface)
+                        setTextSize(textSizePx)
+                        keepScreenOn = true
                         isFocusable = true
                         isFocusableInTouchMode = true
-                        isLongClickable = true
-                        setOnLongClickListener {
-                            post { selectMode = true }
-                            true
-                        }
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.allowFileAccess = true
-                        settings.allowFileAccessFromFileURLs = true
-                        settings.allowUniversalAccessFromFileURLs = true
-                        settings.useWideViewPort = false
-                        settings.loadWithOverviewMode = false
-                        isVerticalScrollBarEnabled = false
-                        isHorizontalScrollBarEnabled = false
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                post { xtermReady = true }
-                            }
-                        }
-                        addJavascriptInterface(
-                            TerminalJsBridge(
-                                onReady = { post { xtermReady = true } },
-                                onData = { data ->
-                                    post {
-                                        if (ctrlState != ModKeyState.OFF || altState != ModKeyState.OFF || shiftState != ModKeyState.OFF) {
-                                            sendKey(data)
-                                        } else {
-                                            vm.sendPtyInput(data)
-                                        }
-                                    }
-                                },
-                                onResize = { cols, rows ->
-                                    post { vm.resizeActivePty(cols, rows) }
-                                },
-                            ),
-                            "AndroidBridge",
-                        )
-                        loadUrl("file:///android_asset/terminal.html")
-                        webViewRef = this
+                        setTerminalViewClient(viewClient)
+                        attachSession(termuxSession)
+                        terminalViewRef = this
                     }
                 },
-                update = { wv ->
-                    webViewRef = wv
+                update = { tv ->
+                    terminalViewRef = tv
                 },
             )
         }

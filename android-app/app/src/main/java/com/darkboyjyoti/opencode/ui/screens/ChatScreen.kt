@@ -337,7 +337,19 @@ fun ChatScreen(
 
     val isAtBottom by remember {
         derivedStateOf {
-            !listState.canScrollForward
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total == 0) return@derivedStateOf true
+            val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
+            if (lastVisible.index < total - 1) return@derivedStateOf false
+            val distPx = (lastVisible.offset + lastVisible.size) - info.viewportEndOffset
+            distPx <= with(density) { 84.dp.roundToPx() }
+        }
+    }
+
+    val showScrollDownArrow by remember {
+        derivedStateOf {
+            !userPinnedToBottom && !isAtBottom
         }
     }
 
@@ -352,7 +364,7 @@ fun ChatScreen(
         }
     }
 
-    // Re-pin automatically when the user manually scrolls back down to the bottom
+    // Re-pin automatically when the user manually scrolls back down near the bottom
     LaunchedEffect(isAtBottom, listState.isScrollInProgress) {
         if (isAtBottom && !listState.isScrollInProgress) {
             userPinnedToBottom = true
@@ -363,7 +375,7 @@ fun ChatScreen(
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 // Positive Y drag = user scrolling UP toward older messages -> immediately yield!
-                if (source == NestedScrollSource.UserInput && available.y > 6f) {
+                if (source == NestedScrollSource.UserInput && available.y > 10f) {
                     userPinnedToBottom = false
                 }
                 return Offset.Zero
@@ -386,18 +398,19 @@ fun ChatScreen(
         listState.layoutInfo.totalItemsCount,
     ) {
         if (!state.isLoadingMessages && userPinnedToBottom && (state.messages.isNotEmpty() || hasLiveItem)) {
-            delay(25)
-            if (userPinnedToBottom && !listState.isScrollInProgress) {
+            if (!listState.isScrollInProgress) {
                 scrollToAbsoluteBottom(animate = false)
             }
         }
     }
 
-    // Smoothly follow visible text streaming without fighting manual scroll
-    LaunchedEffect(state.streamingText.length) {
-        if (userPinnedToBottom && !listState.isScrollInProgress && state.streamingText.isNotEmpty()) {
-            delay(55)
-            if (userPinnedToBottom && !listState.isScrollInProgress) {
+    // Follow fast token streaming cleanly without cancelling on every token
+    LaunchedEffect(state.currentSession?.id, hasLiveItem) {
+        if (!hasLiveItem) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow {
+            state.streamingText.length + state.streamingReasoning.length
+        }.collect { len ->
+            if (len > 0 && userPinnedToBottom && !listState.isScrollInProgress) {
                 scrollToAbsoluteBottom(animate = false)
             }
         }
@@ -591,7 +604,7 @@ fun ChatScreen(
                             val showSlashCheck = inputText.startsWith("/") && !inputText.contains(" ")
                             val showSkillCheck = Regex("(?:^|\\s)@([^\\s@]*)$").containsMatchIn(inputText)
                             androidx.compose.animation.AnimatedVisibility(
-                                visible = !isAtBottom && state.messages.isNotEmpty() && !showSlashCheck && !showSkillCheck,
+                                visible = showScrollDownArrow && state.messages.isNotEmpty() && !showSlashCheck && !showSkillCheck,
                                 enter = fadeIn() + scaleIn(initialScale = 0.85f),
                                 exit = fadeOut() + scaleOut(targetScale = 0.85f),
                                 modifier = Modifier

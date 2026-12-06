@@ -24,11 +24,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Fetch Inter, JetBrains Mono fonts & xterm.js assets
+      - name: Fetch Inter & JetBrains Mono fonts
         run: |
           mkdir -p android-app/app/src/main/res/font
-          mkdir -p android-app/app/src/main/assets/fonts
-          mkdir -p android-app/app/src/main/assets/xterm
           curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf" \
             -o android-app/app/src/main/res/font/inter_variable.ttf
           curl -fsSL "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/fonts/ttf/JetBrainsMono-Regular.ttf" \
@@ -39,14 +37,6 @@ jobs:
             -o android-app/app/src/main/res/font/jetbrains_mono_semibold.ttf
           curl -fsSL "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/fonts/ttf/JetBrainsMono-Bold.ttf" \
             -o android-app/app/src/main/res/font/jetbrains_mono_bold.ttf
-          cp android-app/app/src/main/res/font/jetbrains_mono_regular.ttf \
-            android-app/app/src/main/assets/fonts/JetBrainsMono.ttf
-          curl -fsSL "https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js" \
-            -o android-app/app/src/main/assets/xterm/xterm.min.js
-          curl -fsSL "https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css" \
-            -o android-app/app/src/main/assets/xterm/xterm.css
-          curl -fsSL "https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js" \
-            -o android-app/app/src/main/assets/xterm/addon-fit.min.js
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -68,13 +58,14 @@ jobs:
             echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
           fi
 
-      - name: Build Debug & Release APKs
+      - name: Lint, Build Debug & Release APKs
         working-directory: android-app
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
+          ANDROID_KEYSTORE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle assembleDebug assembleRelease --no-daemon --stacktrace
+        run: gradle lintDebug assembleDebug assembleRelease --no-daemon --stacktrace
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4
