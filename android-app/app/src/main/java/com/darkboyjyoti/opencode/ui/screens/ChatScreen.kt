@@ -1312,6 +1312,7 @@ fun ClaudeBottomNavBar(
             NavTab(AppScreen.CHAT, Icons.Rounded.ChatBubbleOutline, "Chat"),
             NavTab(AppScreen.MCPS, Icons.Rounded.Extension, "Connectors", mcpCount),
             NavTab(AppScreen.SKILLS, Icons.Rounded.AutoAwesome, "Skills", skillsCount),
+            NavTab(AppScreen.TERMINAL, Icons.Rounded.Terminal, "Terminal"),
             NavTab(AppScreen.SETTINGS, Icons.Rounded.Settings, "Settings"),
         )
         tabs.forEach { tab ->
@@ -1321,7 +1322,7 @@ fun ClaudeBottomNavBar(
                     .clip(RoundedCornerShape(22.dp))
                     .background(if (active) colors.secondaryContainer else Color.Transparent)
                     .clickable { onNavigate(tab.screen) }
-                    .padding(horizontal = 20.dp, vertical = 9.dp),
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box {

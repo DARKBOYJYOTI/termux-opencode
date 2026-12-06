@@ -45,6 +45,9 @@ import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
 private sealed class MdBlock {
     data class Paragraph(val text: String) : MdBlock()
     data class Heading(val level: Int, val text: String) : MdBlock()
+    data class BulletItem(val text: String, val indent: Int = 0) : MdBlock()
+    data class NumberedItem(val number: String, val text: String, val indent: Int = 0) : MdBlock()
+    data class Quote(val text: String) : MdBlock()
     data class CodeBlock(val lang: String, val code: String) : MdBlock()
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock()
     data object Divider : MdBlock()
@@ -52,6 +55,9 @@ private sealed class MdBlock {
 
 private val TABLE_SEP_REGEX = Regex("^\\s*\\|?\\s*:?-{2,}:?\\s*(\\|\\s*:?-{2,}:?\\s*)*\\|?\\s*$")
 private val HR_REGEX = Regex("^\\s*([-*_]){3,}\\s*$")
+private val BULLET_REGEX = Regex("^(\\s*)[-*•]\\s+(.+)$")
+private val NUMBERED_REGEX = Regex("^(\\s*)(\\d+)[.)]\\s+(.+)$")
+private val QUOTE_REGEX = Regex("^\\s*>\\s?(.*)$")
 
 private fun splitTableRow(line: String): List<String> {
     var trimmed = line.trim()
@@ -117,8 +123,8 @@ private fun parseMarkdownBlocks(input: String): List<MdBlock> {
             continue
         }
 
-        // Headings (#, ##, ###)
-        val headingMatch = Regex("^(#{1,3})\\s+(.+)$").matchEntire(trimmed)
+        // Headings (#, ##, ###, ####)
+        val headingMatch = Regex("^(#{1,4})\\s+(.+)$").matchEntire(trimmed)
         if (headingMatch != null) {
             flushParagraph()
             blocks.add(MdBlock.Heading(headingMatch.groupValues[1].length, headingMatch.groupValues[2].trim()))
@@ -130,6 +136,35 @@ private fun parseMarkdownBlocks(input: String): List<MdBlock> {
         if (HR_REGEX.matches(line)) {
             flushParagraph()
             blocks.add(MdBlock.Divider)
+            idx++
+            continue
+        }
+
+        // Blockquote
+        val quoteMatch = QUOTE_REGEX.matchEntire(line)
+        if (quoteMatch != null) {
+            flushParagraph()
+            blocks.add(MdBlock.Quote(quoteMatch.groupValues[1].trim()))
+            idx++
+            continue
+        }
+
+        // Bullet list item
+        val bulletMatch = BULLET_REGEX.matchEntire(line)
+        if (bulletMatch != null) {
+            flushParagraph()
+            val indentLevel = (bulletMatch.groupValues[1].length / 2).coerceIn(0, 3)
+            blocks.add(MdBlock.BulletItem(bulletMatch.groupValues[2].trim(), indentLevel))
+            idx++
+            continue
+        }
+
+        // Numbered list item
+        val numMatch = NUMBERED_REGEX.matchEntire(line)
+        if (numMatch != null) {
+            flushParagraph()
+            val indentLevel = (numMatch.groupValues[1].length / 2).coerceIn(0, 3)
+            blocks.add(MdBlock.NumberedItem(numMatch.groupValues[2], numMatch.groupValues[3].trim(), indentLevel))
             idx++
             continue
         }
@@ -150,60 +185,99 @@ private fun parseMarkdownBlocks(input: String): List<MdBlock> {
     return blocks
 }
 
+private fun AnnotatedString.Builder.appendInlineMarkdown(
+    text: String,
+    primaryColor: Color,
+    codeBg: Color,
+    codeColor: Color,
+    codeFontSize: Float = 15.0f,
+) {
+    var i = 0
+    while (i < text.length) {
+        when {
+            text.startsWith("**", i) -> {
+                val end = text.indexOf("**", i + 2)
+                if (end > i + 2) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = primaryColor)) {
+                        appendInlineMarkdown(
+                            text = text.substring(i + 2, end),
+                            primaryColor = primaryColor,
+                            codeBg = codeBg,
+                            codeColor = codeColor,
+                            codeFontSize = codeFontSize,
+                        )
+                    }
+                    i = end + 2
+                } else {
+                    append(text[i++])
+                }
+            }
+            text[i] == '`' -> {
+                val end = text.indexOf('`', i + 1)
+                if (end > i + 1) {
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = MonoFontFamily,
+                            background = codeBg,
+                            color = codeColor,
+                            fontSize = codeFontSize.sp,
+                        )
+                    ) {
+                        append("\u2009${text.substring(i + 1, end)}\u2009")
+                    }
+                    i = end + 1
+                } else {
+                    append(text[i++])
+                }
+            }
+            text[i] == '[' -> {
+                val closeBracket = text.indexOf(']', i + 1)
+                if (closeBracket > i + 1 && closeBracket + 1 < text.length && text[closeBracket + 1] == '(') {
+                    val closeParen = text.indexOf(')', closeBracket + 2)
+                    if (closeParen > closeBracket + 2) {
+                        val label = text.substring(i + 1, closeBracket)
+                        withStyle(SpanStyle(color = codeColor, fontWeight = FontWeight.Medium)) {
+                            append(label)
+                        }
+                        i = closeParen + 1
+                    } else {
+                        append(text[i++])
+                    }
+                } else {
+                    append(text[i++])
+                }
+            }
+            text[i] == '*' && (i + 1 < text.length && text[i + 1] != ' ') -> {
+                val end = text.indexOf('*', i + 1)
+                if (end > i + 1) {
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                        appendInlineMarkdown(
+                            text = text.substring(i + 1, end),
+                            primaryColor = primaryColor,
+                            codeBg = codeBg,
+                            codeColor = codeColor,
+                            codeFontSize = codeFontSize,
+                        )
+                    }
+                    i = end + 1
+                } else {
+                    append(text[i++])
+                }
+            }
+            else -> append(text[i++])
+        }
+    }
+}
+
 private fun formatInlineMarkdown(
     text: String,
     primaryColor: Color,
     codeBg: Color,
     codeColor: Color,
-    codeFontSize: Float = 15.5f,
+    codeFontSize: Float = 15.0f,
 ): AnnotatedString {
     return buildAnnotatedString {
-        var i = 0
-        while (i < text.length) {
-            when {
-                text.startsWith("**", i) -> {
-                    val end = text.indexOf("**", i + 2)
-                    if (end > i + 2) {
-                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = primaryColor)) {
-                            append(text.substring(i + 2, end))
-                        }
-                        i = end + 2
-                    } else {
-                        append(text[i++])
-                    }
-                }
-                text[i] == '`' -> {
-                    val end = text.indexOf('`', i + 1)
-                    if (end > i + 1) {
-                        withStyle(
-                            SpanStyle(
-                                fontFamily = MonoFontFamily,
-                                background = codeBg,
-                                color = codeColor,
-                                fontSize = codeFontSize.sp,
-                            )
-                        ) {
-                            append("\u2009${text.substring(i + 1, end)}\u2009")
-                        }
-                        i = end + 1
-                    } else {
-                        append(text[i++])
-                    }
-                }
-                text[i] == '*' && (i + 1 < text.length && text[i + 1] != ' ') -> {
-                    val end = text.indexOf('*', i + 1)
-                    if (end > i + 1) {
-                        withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                            append(text.substring(i + 1, end))
-                        }
-                        i = end + 1
-                    } else {
-                        append(text[i++])
-                    }
-                }
-                else -> append(text[i++])
-            }
-        }
+        appendInlineMarkdown(text, primaryColor, codeBg, codeColor, codeFontSize)
     }
 }
 
@@ -219,7 +293,7 @@ fun MarkdownText(
     SelectionContainer {
         Column(
             modifier = modifier,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             blocks.forEach { block ->
                 when (block) {
@@ -238,6 +312,96 @@ fun MarkdownText(
                     }
                     is MdBlock.Divider -> {
                         HorizontalDivider(color = colors.outline, thickness = 1.dp)
+                    }
+                    is MdBlock.BulletItem -> {
+                        val styled = remember(block.text, colors.onSurface, colors.secondaryContainer, colors.primary) {
+                            formatInlineMarkdown(
+                                text = block.text,
+                                primaryColor = colors.onSurface,
+                                codeBg = colors.secondaryContainer,
+                                codeColor = colors.primary,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = (block.indent * 14).dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Text(
+                                text = "•",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.primary,
+                            )
+                            Text(
+                                text = styled,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    is MdBlock.NumberedItem -> {
+                        val styled = remember(block.text, colors.onSurface, colors.secondaryContainer, colors.primary) {
+                            formatInlineMarkdown(
+                                text = block.text,
+                                primaryColor = colors.onSurface,
+                                codeBg = colors.secondaryContainer,
+                                codeColor = colors.primary,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = (block.indent * 14).dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Text(
+                                text = "${block.number}.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primary,
+                            )
+                            Text(
+                                text = styled,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    is MdBlock.Quote -> {
+                        val styled = remember(block.text, colors.onSurface, colors.secondaryContainer, colors.primary) {
+                            formatInlineMarkdown(
+                                text = block.text,
+                                primaryColor = colors.onSurface,
+                                codeBg = colors.secondaryContainer,
+                                codeColor = colors.primary,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(colors.primary.copy(alpha = 0.65f)),
+                            )
+                            Text(
+                                text = styled,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                     is MdBlock.Paragraph -> {
                         val styled = remember(block.text, colors.onSurface, colors.secondaryContainer, colors.primary) {

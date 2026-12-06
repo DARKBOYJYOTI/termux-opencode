@@ -68,6 +68,7 @@ import com.darkboyjyoti.opencode.ui.screens.ChatScreen
 import com.darkboyjyoti.opencode.ui.screens.ClaudeBottomNavBar
 import com.darkboyjyoti.opencode.ui.screens.ConnectScreen
 import com.darkboyjyoti.opencode.ui.screens.DiffViewerSheet
+import com.darkboyjyoti.opencode.ui.screens.FolderPickerSheet
 import com.darkboyjyoti.opencode.ui.screens.McpScreen
 import com.darkboyjyoti.opencode.ui.screens.ModelPickerSheet
 import com.darkboyjyoti.opencode.ui.screens.PermissionSheet
@@ -75,6 +76,7 @@ import com.darkboyjyoti.opencode.ui.screens.SessionDrawerContent
 import com.darkboyjyoti.opencode.ui.screens.SessionsScreen
 import com.darkboyjyoti.opencode.ui.screens.SettingsScreen
 import com.darkboyjyoti.opencode.ui.screens.SkillsScreen
+import com.darkboyjyoti.opencode.ui.screens.TerminalScreen
 import com.darkboyjyoti.opencode.ui.screens.VariantPickerSheet
 import com.darkboyjyoti.opencode.ui.theme.OpenCodeTheme
 import com.darkboyjyoti.opencode.ui.theme.resolveIsDarkTheme
@@ -85,9 +87,10 @@ private fun AppScreen.tabOrder(): Int = when (this) {
     AppScreen.CHAT -> 0
     AppScreen.MCPS -> 1
     AppScreen.SKILLS -> 2
-    AppScreen.SETTINGS -> 3
-    AppScreen.SESSIONS -> 4
-    AppScreen.CONNECT -> 5
+    AppScreen.TERMINAL -> 3
+    AppScreen.SETTINGS -> 4
+    AppScreen.SESSIONS -> 5
+    AppScreen.CONNECT -> 6
 }
 
 class MainActivity : ComponentActivity() {
@@ -216,6 +219,7 @@ class MainActivity : ComponentActivity() {
                     AppScreen.CHAT,
                     AppScreen.MCPS,
                     AppScreen.SKILLS,
+                    AppScreen.TERMINAL,
                     AppScreen.SETTINGS,
                 )
 
@@ -274,6 +278,11 @@ class MainActivity : ComponentActivity() {
                                             onOpenDrawer = openDrawer,
                                         )
                                         AppScreen.SKILLS -> SkillsScreen(
+                                            state = state,
+                                            vm = vm,
+                                            onOpenDrawer = openDrawer,
+                                        )
+                                        AppScreen.TERMINAL -> TerminalScreen(
                                             state = state,
                                             vm = vm,
                                             onOpenDrawer = openDrawer,
@@ -356,6 +365,9 @@ class MainActivity : ComponentActivity() {
                 }
                 if (state.showDiffSheet) {
                     DiffViewerSheet(state = state, vm = vm)
+                }
+                if (state.showFolderPicker) {
+                    FolderPickerSheet(state = state, vm = vm)
                 }
                 state.pendingPermissions.firstOrNull()?.let { pending ->
                     PermissionSheet(req = pending, vm = vm)

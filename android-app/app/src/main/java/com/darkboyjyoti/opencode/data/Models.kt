@@ -318,3 +318,13 @@ data class PendingForm(
     val title: String,
     val fields: List<FormField> = emptyList(),
 )
+
+@Immutable
+data class PtyInfo(
+    val id: String,
+    val title: String = "shell",
+    val command: String = "",
+    val cwd: String = "",
+    val status: String = "running",
+    val pid: Int = 0,
+)

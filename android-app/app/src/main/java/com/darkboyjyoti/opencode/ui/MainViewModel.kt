@@ -28,6 +28,8 @@ import com.darkboyjyoti.opencode.data.PendingForm
 import com.darkboyjyoti.opencode.data.PermissionRequest
 import com.darkboyjyoti.opencode.data.PromptAttachment
 import com.darkboyjyoti.opencode.data.ProviderInfo
+import com.darkboyjyoti.opencode.data.ProjectInfo
+import com.darkboyjyoti.opencode.data.PtyInfo
 import com.darkboyjyoti.opencode.data.SavedPermissionInfo
 import com.darkboyjyoti.opencode.data.ServerEvent
 import com.darkboyjyoti.opencode.data.ServerInfo
@@ -55,7 +57,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 
-enum class AppScreen { CHAT, MCPS, SKILLS, SETTINGS, CONNECT, SESSIONS }
+enum class AppScreen { CHAT, MCPS, SKILLS, TERMINAL, SETTINGS, CONNECT, SESSIONS }
 enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED }
 enum class SetupStep {
     NONE,
@@ -105,6 +107,17 @@ data class AppUiState(
     val showModelPicker: Boolean = false,
     val showAgentPicker: Boolean = false,
     val showVariantPicker: Boolean = false,
+    val showFolderPicker: Boolean = false,
+    val projects: List<ProjectInfo> = emptyList(),
+    val activeWorkingDir: String = "",
+    val folderBrowsePath: String = "/data/data/com.termux/files/home",
+    val folderBrowseEntries: List<FsEntry> = emptyList(),
+    val isRefreshingMcps: Boolean = false,
+    val isRefreshingSkills: Boolean = false,
+    val isRefreshingSettings: Boolean = false,
+    val ptySessions: List<PtyInfo> = emptyList(),
+    val activePtyId: String? = null,
+    val ptyOutputs: Map<String, String> = emptyMap(),
     val setupStep: SetupStep = SetupStep.NONE,
     val openedChatFromAllSessions: Boolean = false,
     val pendingComposerInsert: String? = null,
@@ -209,7 +222,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var loadMessagesJob: Job? = null
     private var fallbackPollJob: Job? = null
     private var oauthPollJob: Job? = null
+    private val ptySockets = mutableMapOf<String, okhttp3.WebSocket>()
     @Volatile private var lastSseEventMs: Long = 0L
+
+    private fun effectiveDir(): String =
+        _state.value.activeWorkingDir.ifBlank { _state.value.settings.workingDirectory }
 
     init {
         viewModelScope.launch {
@@ -389,6 +406,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (screen) {
             AppScreen.MCPS -> refreshMcps()
             AppScreen.SKILLS -> refreshSkillsAndCommands()
+            AppScreen.TERMINAL -> ensureTerminalReady()
             AppScreen.SETTINGS -> refreshOpenCodeSettings()
             AppScreen.CONNECT -> refreshOpenCodeSettings()
             AppScreen.SESSIONS -> refreshSessionsOnly()
@@ -660,6 +678,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val skillsDef = async { runCatching { api.listSkills(dir) }.getOrDefault(emptyList()) }
         val permsDef = async { runCatching { api.listPermissions(dir) }.getOrDefault(emptyList()) }
         val formsDef = async { runCatching { api.listPendingForms() }.getOrDefault(emptyList()) }
+        val projectsDef = async { runCatching { api.listProjects() }.getOrDefault(emptyList()) }
         val defaultModelObjDef = async { runCatching { api.getDefaultModel(dir) }.getOrNull() }
         val defaultModelDef = async { runCatching { api.getDefaultModelId(dir) }.getOrNull() }
 
@@ -697,6 +716,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 skills = skillsDef.await(),
                 pendingPermissions = permsDef.await(),
                 pendingForms = formsDef.await(),
+                projects = projectsDef.await(),
+                activeWorkingDir = it.activeWorkingDir.ifBlank { it.settings.workingDirectory },
             )
         }
 
@@ -1331,7 +1352,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun ensureActiveSession(): SessionInfo? {
         _state.value.currentSession?.let { return it }
         return runCatching {
-            api.createSession(directory = _state.value.settings.workingDirectory)
+            api.createSession(directory = effectiveDir())
         }.onSuccess { created ->
             _state.update { it.copy(sessions = listOf(created) + it.sessions, currentSession = created) }
         }.onFailure { e ->
@@ -1636,10 +1657,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshMcps() {
         viewModelScope.launch {
-            val dir = _state.value.settings.workingDirectory
-            val list = runCatching { api.listMcpServers(dir) }.getOrDefault(emptyList())
-            val res = runCatching { api.listMcpResources(dir) }.getOrDefault(emptyList())
-            _state.update { it.copy(mcpServers = list, mcpResources = res) }
+            _state.update { it.copy(isRefreshingMcps = true) }
+            try {
+                val dir = effectiveDir()
+                val list = runCatching { api.listMcpServers(dir) }.getOrDefault(emptyList())
+                val res = runCatching { api.listMcpResources(dir) }.getOrDefault(emptyList())
+                _state.update { it.copy(mcpServers = list, mcpResources = res) }
+            } finally {
+                _state.update { it.copy(isRefreshingMcps = false) }
+            }
         }
     }
 
@@ -1690,27 +1716,214 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshSkillsAndCommands() {
         viewModelScope.launch {
-            val dir = _state.value.settings.workingDirectory
-            val skills = runCatching { api.listSkills(dir) }.getOrDefault(emptyList())
-            val cmds = runCatching { api.listCommands(dir) }.getOrDefault(emptyList())
-            _state.update { it.copy(skills = skills, serverCommands = cmds) }
+            _state.update { it.copy(isRefreshingSkills = true) }
+            try {
+                val dir = effectiveDir()
+                val skills = runCatching { api.listSkills(dir) }.getOrDefault(emptyList())
+                val cmds = runCatching { api.listCommands(dir) }.getOrDefault(emptyList())
+                _state.update { it.copy(skills = skills, serverCommands = cmds) }
+            } finally {
+                _state.update { it.copy(isRefreshingSkills = false) }
+            }
         }
     }
 
     fun refreshOpenCodeSettings() {
         viewModelScope.launch {
-            val dir = _state.value.settings.workingDirectory
-            val raw = runCatching { api.getConfigRaw(dir) }.getOrDefault("Server offline")
-            val integrations = runCatching { api.listIntegrations(dir) }.getOrDefault(emptyList())
-            val savedPerms = runCatching { api.listSavedPermissions() }.getOrDefault(emptyList())
-            _state.update {
-                it.copy(
-                    rawConfigJson = raw,
-                    integrations = integrations,
-                    savedPermissions = savedPerms,
+            _state.update { it.copy(isRefreshingSettings = true) }
+            try {
+                val dir = effectiveDir()
+                val raw = runCatching { api.getConfigRaw(dir) }.getOrDefault("Server offline")
+                val integrations = runCatching { api.listIntegrations(dir) }.getOrDefault(emptyList())
+                val savedPerms = runCatching { api.listSavedPermissions() }.getOrDefault(emptyList())
+                _state.update {
+                    it.copy(
+                        rawConfigJson = raw,
+                        integrations = integrations,
+                        savedPermissions = savedPerms,
+                    )
+                }
+            } finally {
+                _state.update { it.copy(isRefreshingSettings = false) }
+            }
+        }
+    }
+
+    // ── Folder-Wise Sessions & Project Browser ───────────────────────────────
+
+    fun openFolderPicker() {
+        val startPath = effectiveDir()
+        _state.update { it.copy(showFolderPicker = true, folderBrowsePath = startPath) }
+        browseFolder(startPath)
+        viewModelScope.launch {
+            val projs = runCatching { api.listProjects() }.getOrDefault(emptyList())
+            if (projs.isNotEmpty()) _state.update { it.copy(projects = projs) }
+        }
+    }
+
+    fun closeFolderPicker() {
+        _state.update { it.copy(showFolderPicker = false) }
+    }
+
+    fun browseFolder(path: String) {
+        val clean = path.trim().ifBlank { effectiveDir() }
+        _state.update { it.copy(folderBrowsePath = clean) }
+        viewModelScope.launch {
+            val entries = runCatching { api.listDirectory(path = clean, directory = clean) }.getOrDefault(emptyList())
+            _state.update { it.copy(folderBrowseEntries = entries) }
+        }
+    }
+
+    fun startNewChatInFolder(folderPath: String) {
+        val clean = folderPath.trim()
+        if (clean.isBlank()) return
+        val folderName = clean.trimEnd('/').substringAfterLast('/').ifBlank { clean }
+        fallbackPollJob?.cancel()
+        refreshJob?.cancel()
+        loadMessagesJob?.cancel()
+        feedback.hapticTick(_state.value.settings.hapticFeedback)
+        _state.update {
+            it.copy(
+                activeWorkingDir = clean,
+                showFolderPicker = false,
+                currentSession = null,
+                openedChatFromAllSessions = false,
+                messages = emptyList(),
+                isLoadingMessages = false,
+                streamingText = "",
+                streamingReasoning = "",
+                pendingAttachments = emptyList(),
+                screen = AppScreen.CHAT,
+                toastMessage = "Folder -> $folderName",
+            )
+        }
+    }
+
+    // ── Interactive Multi-Session PTY Terminal ───────────────────────────────
+
+    fun ensureTerminalReady() {
+        if (_state.value.connection != ConnectionState.CONNECTED) return
+        viewModelScope.launch {
+            val existing = runCatching { api.listPtys(effectiveDir()) }.getOrDefault(emptyList())
+            if (existing.isNotEmpty()) {
+                val targetId = _state.value.activePtyId?.takeIf { id -> existing.any { it.id == id } }
+                    ?: existing.first().id
+                _state.update { it.copy(ptySessions = existing, activePtyId = targetId) }
+                connectPtyIfNeeded(targetId)
+            } else {
+                createPtySession()
+            }
+        }
+    }
+
+    fun createPtySession() {
+        viewModelScope.launch {
+            val dir = effectiveDir()
+            val idx = _state.value.ptySessions.size + 1
+            runCatching { api.createPty(cwd = dir, title = "term-$idx", directory = dir) }
+                .onSuccess { created ->
+                    feedback.hapticTick(_state.value.settings.hapticFeedback)
+                    _state.update { st ->
+                        st.copy(
+                            ptySessions = st.ptySessions + created,
+                            activePtyId = created.id,
+                            ptyOutputs = st.ptyOutputs + (created.id to ""),
+                        )
+                    }
+                    connectPtyIfNeeded(created.id)
+                }
+                .onFailure { e ->
+                    _state.update { it.copy(errorMessage = "Terminal failed: ${e.message}") }
+                }
+        }
+    }
+
+    fun selectPtySession(ptyId: String) {
+        _state.update { it.copy(activePtyId = ptyId) }
+        connectPtyIfNeeded(ptyId)
+    }
+
+    fun closePtySession(ptyId: String) {
+        ptySockets.remove(ptyId)?.close(1000, "closed")
+        viewModelScope.launch {
+            api.deletePty(ptyId, effectiveDir())
+            _state.update { st ->
+                val remaining = st.ptySessions.filterNot { it.id == ptyId }
+                val nextActive = if (st.activePtyId == ptyId) remaining.lastOrNull()?.id else st.activePtyId
+                st.copy(
+                    ptySessions = remaining,
+                    activePtyId = nextActive,
+                    ptyOutputs = st.ptyOutputs - ptyId,
                 )
             }
         }
+    }
+
+    fun sendPtyInput(data: String) {
+        val ptyId = _state.value.activePtyId ?: return
+        val ws = ptySockets[ptyId]
+        if (ws != null) {
+            ws.send(data)
+        } else {
+            connectPtyIfNeeded(ptyId)
+        }
+    }
+
+    fun clearActivePtyOutput() {
+        val ptyId = _state.value.activePtyId ?: return
+        _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (ptyId to "")) }
+    }
+
+    private fun connectPtyIfNeeded(ptyId: String) {
+        if (ptySockets.containsKey(ptyId)) return
+        val dir = effectiveDir()
+        val ws = api.connectPtyWebSocket(
+            ptyId = ptyId,
+            directory = dir,
+            listener = object : okhttp3.WebSocketListener() {
+                override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) {
+                    viewModelScope.launch { api.resizePty(ptyId, cols = 64, rows = 28, directory = dir) }
+                }
+
+                override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                    appendPtyChunk(ptyId, text)
+                }
+
+                override fun onMessage(webSocket: okhttp3.WebSocket, bytes: okio.ByteString) {
+                    appendPtyChunk(ptyId, bytes.utf8())
+                }
+
+                override fun onClosed(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
+                    ptySockets.remove(ptyId)
+                }
+
+                override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) {
+                    ptySockets.remove(ptyId)
+                    appendPtyChunk(ptyId, "\n[disconnected: ${t.message ?: "closed"}]\n")
+                }
+            },
+        )
+        ptySockets[ptyId] = ws
+    }
+
+    private fun appendPtyChunk(ptyId: String, chunk: String) {
+        if (chunk.isEmpty()) return
+        _state.update { st ->
+            val cur = st.ptyOutputs[ptyId].orEmpty()
+            val combined = if (chunk.contains("\u001B[2J")) {
+                chunk.substringAfterLast("\u001B[2J")
+            } else {
+                cur + chunk
+            }
+            val trimmed = if (combined.length > 40_000) combined.takeLast(32_000) else combined
+            st.copy(ptyOutputs = st.ptyOutputs + (ptyId to trimmed))
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        ptySockets.values.forEach { runCatching { it.close(1000, "cleared") } }
+        ptySockets.clear()
     }
 
     fun reloadServer() {

@@ -137,6 +137,53 @@ fun SessionDrawerContent(
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            // Active Project Folder selector pill (creates new chats in this folder!)
+            val activeDir = state.activeWorkingDir.ifBlank { state.settings.workingDirectory }
+            val folderDisplay = activeDir.trimEnd('/').substringAfterLast('/').ifBlank { activeDir }
+            Surface(
+                color = colors.surfaceVariant,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        onCloseDrawer()
+                        vm.openFolderPicker()
+                    },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Folder: $folderDisplay",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = activeDir,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "Change folder",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
             // Fixed non-scrolling header: always stays pinned above the scrollable sessions list
             Text(
                 text = "Recents",
@@ -931,6 +978,155 @@ fun DiffViewerSheet(state: AppUiState, vm: MainViewModel) {
                                 Spacer(Modifier.height(6.dp))
                                 Text(it, style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily), color = colors.onSurfaceVariant)
                             }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FolderPickerSheet(state: AppUiState, vm: MainViewModel) {
+    val colors = MaterialTheme.colorScheme
+    var customPath by remember(state.folderBrowsePath) { mutableStateOf(state.folderBrowsePath) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = { vm.closeFolderPicker() },
+        sheetState = sheetState,
+        containerColor = colors.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Project Folder", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+            Text(
+                text = "New chats and terminal sessions will start in this directory.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+
+            if (state.projects.isNotEmpty()) {
+                Text("Recent Projects", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    state.projects.take(6).forEach { proj ->
+                        val dir = proj.worktree ?: return@forEach
+                        val pName = proj.name?.ifBlank { dir.trimEnd('/').substringAfterLast('/') }
+                            ?: dir.trimEnd('/').substringAfterLast('/')
+                        val isActive = dir == state.activeWorkingDir
+                        Surface(
+                            color = if (isActive) colors.primaryContainer else colors.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, if (isActive) colors.primary else colors.outline, RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { vm.startNewChatInFolder(dir) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(pName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = colors.onSurface)
+                                    Text(dir, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Text(
+                                    text = if (isActive) "Active" else "Use",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.primary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = colors.outline)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = customPath,
+                    onValueChange = { customPath = it },
+                    placeholder = { Text("/data/data/com.termux/files/home/...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = { vm.startNewChatInFolder(customPath) },
+                    enabled = customPath.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
+                    shape = RoundedCornerShape(14.dp),
+                ) { Text("Use") }
+            }
+
+            // Directory browser
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Browse: ${state.folderBrowsePath}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                val parentPath = state.folderBrowsePath.trimEnd('/').substringBeforeLast('/', "")
+                if (parentPath.isNotBlank()) {
+                    TextButton(onClick = { vm.browseFolder(parentPath) }) {
+                        Text("↑ Up")
+                    }
+                }
+            }
+
+            val subdirs = remember(state.folderBrowseEntries) {
+                state.folderBrowseEntries
+                    .filter { it.type == "directory" || it.type == "dir" }
+                    .sortedBy { it.name.lowercase() }
+            }
+            if (subdirs.isNotEmpty()) {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 200.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(subdirs, key = { it.path.ifBlank { it.name } }) { entry ->
+                        val full = if (entry.path.startsWith("/")) entry.path
+                        else "${state.folderBrowsePath.trimEnd('/')}/${entry.name}"
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.surfaceVariant)
+                                .clickable { vm.browseFolder(full) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = entry.name,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(Icons.Rounded.ChevronRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
                         }
                     }
                 }

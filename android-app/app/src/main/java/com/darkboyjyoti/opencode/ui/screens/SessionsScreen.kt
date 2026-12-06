@@ -2,6 +2,7 @@ package com.darkboyjyoti.opencode.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,10 +18,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -37,6 +42,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darkboyjyoti.opencode.data.SessionInfo
 import com.darkboyjyoti.opencode.ui.AppScreen
@@ -52,17 +61,38 @@ fun SessionsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var menuSessionId by remember { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<SessionInfo?>(null) }
+    var collapsedFolders by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val projectById = remember(state.projects) {
+        state.projects.associateBy { it.id }
+    }
+    fun folderLabelFor(session: SessionInfo): Pair<String, String?> {
+        val proj = session.projectID?.let { projectById[it] }
+        val dir = proj?.worktree?.takeIf { it.isNotBlank() }
+        val name = proj?.name?.takeIf { it.isNotBlank() }
+            ?: dir?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "General"
+        return name to dir
+    }
 
     val pinnedIds = state.settings.pinnedSessionIds
-    val filtered = remember(searchQuery, state.sessions) {
+    val filtered = remember(searchQuery, state.sessions, projectById) {
         if (searchQuery.isBlank()) state.sessions
-        else state.sessions.filter {
-            (it.title ?: it.id).contains(searchQuery, ignoreCase = true) ||
-                it.id.contains(searchQuery, ignoreCase = true)
+        else state.sessions.filter { s ->
+            val (fName, fDir) = folderLabelFor(s)
+            (s.title ?: s.id).contains(searchQuery, ignoreCase = true) ||
+                s.id.contains(searchQuery, ignoreCase = true) ||
+                fName.contains(searchQuery, ignoreCase = true) ||
+                (fDir?.contains(searchQuery, ignoreCase = true) == true)
         }
     }
     val pinnedList = remember(filtered, pinnedIds) { filtered.filter { it.id in pinnedIds } }
-    val recentList = remember(filtered, pinnedIds) { filtered.filter { it.id !in pinnedIds } }
+    val groupedFolders = remember(filtered, pinnedIds, projectById) {
+        filtered.filter { it.id !in pinnedIds }
+            .groupBy { folderLabelFor(it) }
+            .toList()
+            .sortedByDescending { (_, list) -> list.maxOfOrNull { it.time.updated } ?: 0.0 }
+    }
 
     Column(
         modifier = Modifier
@@ -85,16 +115,14 @@ fun SessionsScreen(
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.onBackground,
             )
-            val canNew = !state.isBlankChat
             CircularChromeButton(
-                onClick = { if (canNew) vm.startFreshBlankChat() },
-                enabled = canNew,
+                onClick = { vm.openFolderPicker() },
             ) {
                 Icon(
-                    Icons.Rounded.EditNote,
-                    "New Chat",
-                    tint = if (canNew) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.size(21.dp),
+                    Icons.Rounded.FolderOpen,
+                    "Pick Folder",
+                    tint = colors.onSurface,
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -117,7 +145,7 @@ fun SessionsScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search sessions...", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                    placeholder = { Text("Search sessions or folders...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.onSurfaceVariant) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
@@ -128,7 +156,7 @@ fun SessionsScreen(
 
                 Text(
                     text = if (searchQuery.isBlank()) {
-                        "${state.sessions.size} total · ${pinnedList.size} pinned · Long-press for Pin / Rename / Delete"
+                        "${state.sessions.size} sessions · ${groupedFolders.size} folder${if (groupedFolders.size == 1) "" else "s"} · Tap + on a folder for new chat"
                     } else {
                         "Showing ${filtered.size} of ${state.sessions.size} sessions"
                     },
@@ -154,7 +182,7 @@ fun SessionsScreen(
                     LazyColumn(
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (pinnedList.isNotEmpty()) {
                             item(key = "all_hdr_pinned") {
@@ -199,45 +227,123 @@ fun SessionsScreen(
                             }
                         }
 
-                        if (recentList.isNotEmpty()) {
-                            item(key = "all_hdr_recent") {
-                                Text(
-                                    text = "All Chats (${recentList.size})",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 10.dp, bottom = 2.dp, start = 4.dp),
-                                )
-                            }
-                            items(recentList, key = { "all_${it.id}" }) { session ->
+                        groupedFolders.forEach { (folderPair, folderSessions) ->
+                            val (folderName, folderDir) = folderPair
+                            val folderKey = folderDir ?: folderName
+                            val isCollapsed = searchQuery.isBlank() && folderKey in collapsedFolders
+
+                            item(key = "folder_hdr_$folderKey") {
                                 Surface(
-                                    color = colors.surfaceVariant,
+                                    color = colors.secondaryContainer.copy(alpha = 0.65f),
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
+                                        .padding(top = 4.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            collapsedFolders = if (folderKey in collapsedFolders) {
+                                                collapsedFolders - folderKey
+                                            } else {
+                                                collapsedFolders + folderKey
+                                            }
+                                        },
                                 ) {
-                                    SessionDrawerRow(
-                                        session = session,
-                                        selected = session.id == state.currentSession?.id,
-                                        active = session.id in state.activeSessionIds,
-                                        pinned = false,
-                                        menuExpanded = menuSessionId == session.id,
-                                        onSelect = { vm.selectSession(session, fromAllSessions = true) },
-                                        onLongClick = { menuSessionId = session.id },
-                                        onDismissMenu = { menuSessionId = null },
-                                        onTogglePin = {
-                                            menuSessionId = null
-                                            vm.togglePinSession(session.id)
-                                        },
-                                        onRename = {
-                                            menuSessionId = null
-                                            renameTarget = session
-                                        },
-                                        onDelete = {
-                                            menuSessionId = null
-                                            vm.deleteSession(session.id)
-                                        },
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            tint = colors.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .rotate(if (isCollapsed) 0f else 90f),
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.FolderOpen,
+                                            contentDescription = null,
+                                            tint = colors.primary,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "$folderName (${folderSessions.size})",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (!folderDir.isNullOrBlank()) {
+                                                Text(
+                                                    text = folderDir,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        if (!folderDir.isNullOrBlank()) {
+                                            Surface(
+                                                color = colors.secondary,
+                                                shape = CircleShape,
+                                                modifier = Modifier
+                                                    .size(30.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable { vm.startNewChatInFolder(folderDir) },
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Add,
+                                                        contentDescription = "New chat in $folderName",
+                                                        tint = colors.onSecondary,
+                                                        modifier = Modifier.size(17.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (!isCollapsed) {
+                                items(folderSessions, key = { "all_${it.id}" }) { session ->
+                                    Surface(
+                                        color = colors.surfaceVariant,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 8.dp)
+                                            .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
+                                    ) {
+                                        SessionDrawerRow(
+                                            session = session,
+                                            selected = session.id == state.currentSession?.id,
+                                            active = session.id in state.activeSessionIds,
+                                            pinned = false,
+                                            menuExpanded = menuSessionId == session.id,
+                                            onSelect = { vm.selectSession(session, fromAllSessions = true) },
+                                            onLongClick = { menuSessionId = session.id },
+                                            onDismissMenu = { menuSessionId = null },
+                                            onTogglePin = {
+                                                menuSessionId = null
+                                                vm.togglePinSession(session.id)
+                                            },
+                                            onRename = {
+                                                menuSessionId = null
+                                                renameTarget = session
+                                            },
+                                            onDelete = {
+                                                menuSessionId = null
+                                                vm.deleteSession(session.id)
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -272,9 +378,7 @@ fun SessionsScreen(
                     enabled = newTitle.isNotBlank(),
                 ) { Text("Save") }
             },
-            dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
-            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } },
         )
     }
 }

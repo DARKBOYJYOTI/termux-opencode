@@ -38,6 +38,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darkboyjyoti.opencode.ui.AppUiState
 import com.darkboyjyoti.opencode.ui.MainViewModel
+import com.darkboyjyoti.opencode.ui.components.RefreshingChromeButton
+import com.darkboyjyoti.opencode.ui.components.SkeletonCardList
 
 @Composable
 fun SkillsScreen(
@@ -73,9 +75,10 @@ fun SkillsScreen(
                 Icon(Icons.Rounded.Menu, "Menu", tint = colors.onSurface, modifier = Modifier.size(20.dp))
             }
             Text("Skills (${state.skills.size})", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
-            CircularChromeButton(onClick = { vm.refreshSkillsAndCommands() }) {
-                Icon(Icons.Rounded.Refresh, "Refresh", tint = colors.onSurface, modifier = Modifier.size(20.dp))
-            }
+            RefreshingChromeButton(
+                isRefreshing = state.isRefreshingSkills,
+                onClick = { vm.refreshSkillsAndCommands() },
+            )
         }
 
         Surface(
@@ -98,7 +101,9 @@ fun SkillsScreen(
                         .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
                 )
 
-                if (filteredSkills.isEmpty()) {
+                if (state.isRefreshingSkills) {
+                    SkeletonCardList(count = 5, modifier = Modifier.weight(1f))
+                } else if (filteredSkills.isEmpty()) {
                     Column(
                         modifier = Modifier
                             .weight(1f)

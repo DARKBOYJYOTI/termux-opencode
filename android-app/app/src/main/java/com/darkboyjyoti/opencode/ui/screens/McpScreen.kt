@@ -58,6 +58,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darkboyjyoti.opencode.ui.AppUiState
 import com.darkboyjyoti.opencode.ui.MainViewModel
+import com.darkboyjyoti.opencode.ui.components.RefreshingChromeButton
+import com.darkboyjyoti.opencode.ui.components.SkeletonCardList
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
 import com.darkboyjyoti.opencode.ui.theme.CoralError
 import com.darkboyjyoti.opencode.ui.theme.EmeraldOk
@@ -90,9 +92,10 @@ fun McpScreen(
                 Icon(Icons.Rounded.Menu, "Menu", tint = colors.onSurface, modifier = Modifier.size(20.dp))
             }
             Text("Connectors (${state.mcpServers.size})", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
-            CircularChromeButton(onClick = { vm.refreshMcps() }) {
-                Icon(Icons.Rounded.Refresh, "Refresh", tint = colors.onSurface, modifier = Modifier.size(20.dp))
-            }
+            RefreshingChromeButton(
+                isRefreshing = state.isRefreshingMcps,
+                onClick = { vm.refreshMcps() },
+            )
         }
 
         Surface(
@@ -104,7 +107,9 @@ fun McpScreen(
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    if (state.mcpServers.isEmpty()) {
+                    if (state.isRefreshingMcps) {
+                        SkeletonCardList(count = 5)
+                    } else if (state.mcpServers.isEmpty()) {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()

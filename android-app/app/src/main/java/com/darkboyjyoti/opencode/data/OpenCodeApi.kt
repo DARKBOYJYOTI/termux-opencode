@@ -811,6 +811,103 @@ class OpenCodeApi(
         return arr.mapNotNull { runCatching { json.decodeFromJsonElement<FsEntry>(it) }.getOrNull() }
     }
 
+    suspend fun listDirectory(path: String? = null, directory: String? = null): List<FsEntry> {
+        val q = locQuery(directory).toMutableMap()
+        if (!path.isNullOrBlank()) q["path"] = path
+        val el = executeJson(buildRequest("/api/fs/list", q).get().build()) ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { item ->
+            runCatching {
+                val o = item.jsonObject
+                FsEntry(
+                    name = o["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    path = o["path"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    type = o["type"]?.jsonPrimitive?.contentOrNull ?: "file",
+                )
+            }.getOrNull()
+        }
+    }
+
+    // ── Interactive PTY Terminals (OpenCode v2 PTY API) ─────────────────────
+
+    private fun parsePtyInfo(o: JsonObject): PtyInfo? {
+        val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return null
+        return PtyInfo(
+            id = id,
+            title = o["title"]?.jsonPrimitive?.contentOrNull ?: "shell",
+            command = o["command"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            cwd = o["cwd"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            status = o["status"]?.jsonPrimitive?.contentOrNull ?: "running",
+            pid = o["pid"]?.jsonPrimitive?.doubleOrNull?.toInt() ?: 0,
+        )
+    }
+
+    suspend fun listPtys(directory: String? = null): List<PtyInfo> {
+        val el = executeJson(buildRequest("/api/pty", locQuery(directory)).get().build())
+            ?: executeJson(buildRequest("/api/pty").get().build())
+            ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { (it as? JsonObject)?.let { o -> parsePtyInfo(o) } }
+    }
+
+    suspend fun createPty(cwd: String? = null, title: String? = null, directory: String? = null): PtyInfo {
+        val payload = buildJsonObject {
+            if (!cwd.isNullOrBlank()) put("cwd", cwd)
+            if (!title.isNullOrBlank()) put("title", title)
+        }
+        val el = executeJson(
+            buildRequest("/api/pty", locQuery(directory))
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        ) ?: throw IOException("Empty create PTY response")
+        val data = el.jsonObject["data"]?.jsonObject ?: el.jsonObject
+        return parsePtyInfo(data) ?: throw IOException("Invalid PTY info")
+    }
+
+    suspend fun resizePty(ptyId: String, cols: Int, rows: Int, directory: String? = null) {
+        val payload = buildJsonObject {
+            put("size", buildJsonObject {
+                put("cols", cols.coerceAtLeast(20))
+                put("rows", rows.coerceAtLeast(8))
+            })
+        }
+        runCatching {
+            executeJson(
+                buildRequest("/api/pty/$ptyId", locQuery(directory))
+                    .put(payload.toString().toRequestBody(jsonMediaType))
+                    .build()
+            )
+        }
+    }
+
+    suspend fun deletePty(ptyId: String, directory: String? = null) {
+        runCatching {
+            executeJson(buildRequest("/api/pty/$ptyId", locQuery(directory)).delete().build())
+        }
+    }
+
+    fun connectPtyWebSocket(
+        ptyId: String,
+        directory: String? = null,
+        listener: okhttp3.WebSocketListener,
+    ): okhttp3.WebSocket {
+        val httpBase = baseUrl.trimEnd('/')
+        val wsBase = when {
+            httpBase.startsWith("https://") -> "wss://" + httpBase.removePrefix("https://")
+            httpBase.startsWith("http://") -> "ws://" + httpBase.removePrefix("http://")
+            else -> "ws://$httpBase"
+        }
+        val q = if (!directory.isNullOrBlank()) {
+            "?location%5Bdirectory%5D=${java.net.URLEncoder.encode(directory, "UTF-8")}"
+        } else ""
+        val reqBuilder = Request.Builder()
+            .url("$wsBase/api/pty/$ptyId/connect$q")
+        if (password.isNotBlank()) {
+            reqBuilder.header("Authorization", okhttp3.Credentials.basic("opencode", password))
+        }
+        return sseClient.newWebSocket(reqBuilder.build(), listener)
+    }
+
     suspend fun fetchImageAsDataUri(imageUrl: String): Pair<String, String> = withContext(Dispatchers.IO) {
         val req = Request.Builder().url(imageUrl.trim()).get().build()
         client.newCall(req).execute().use { resp ->

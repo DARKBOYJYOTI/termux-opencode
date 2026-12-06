@@ -96,9 +96,10 @@ fun SettingsScreen(
                 Icon(Icons.Rounded.ArrowBack, "Back", tint = colors.onSurface, modifier = Modifier.size(20.dp))
             }
             Text("Settings", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
-            CircularChromeButton(onClick = { vm.reloadServer() }) {
-                Icon(Icons.Rounded.Refresh, "Reload", tint = colors.onSurface, modifier = Modifier.size(20.dp))
-            }
+            com.darkboyjyoti.opencode.ui.components.RefreshingChromeButton(
+                isRefreshing = state.isRefreshingSettings,
+                onClick = { vm.refreshOpenCodeSettings() },
+            )
         }
 
         Surface(
@@ -109,6 +110,9 @@ fun SettingsScreen(
                 .fillMaxWidth(),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
+                if (state.isRefreshingSettings) {
+                    com.darkboyjyoti.opencode.ui.components.SkeletonCardList(count = 4, modifier = Modifier.weight(1f))
+                } else {
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -232,6 +236,7 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
+                }
                 }
             }
         }
