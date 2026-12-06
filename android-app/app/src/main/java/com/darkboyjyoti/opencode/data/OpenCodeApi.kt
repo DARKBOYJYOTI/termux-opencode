@@ -330,7 +330,14 @@ class OpenCodeApi(
                 val desc = o["description"]?.jsonPrimitive?.contentOrNull
                 val mode = o["mode"]?.jsonPrimitive?.contentOrNull ?: "primary"
                 val hidden = o["hidden"]?.jsonPrimitive?.contentOrNull == "true"
-                AgentInfo(id = id, name = name, description = desc, mode = mode, hidden = hidden)
+                val mObj = o["model"] as? JsonObject
+                val modelRef = mObj?.let { mo ->
+                    val mid = mo["id"]?.jsonPrimitive?.contentOrNull ?: mo["modelID"]?.jsonPrimitive?.contentOrNull
+                    val pid = mo["providerID"]?.jsonPrimitive?.contentOrNull ?: "opencode"
+                    val variant = mo["variant"]?.jsonPrimitive?.contentOrNull
+                    if (!mid.isNullOrBlank()) ModelRef(id = mid, providerID = pid, variant = variant) else null
+                }
+                AgentInfo(id = id, name = name, description = desc, mode = mode, hidden = hidden, model = modelRef)
             }.getOrNull()
         }
     }
@@ -387,6 +394,43 @@ class OpenCodeApi(
         val el = executeJson(buildRequest("/api/mcp", locQuery(directory)).get().build()) ?: return emptyList()
         val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
         return arr.mapNotNull { runCatching { json.decodeFromJsonElement<McpServerInfo>(it) }.getOrNull() }
+    }
+
+    suspend fun listMcpResources(directory: String? = null): List<McpResourceInfo> {
+        val el = executeJson(buildRequest("/api/mcp/resource", locQuery(directory)).get().build()) ?: return emptyList()
+        val dataObj = el.jsonObject["data"] as? JsonObject ?: return emptyList()
+        val out = mutableListOf<McpResourceInfo>()
+        dataObj["resources"]?.jsonArray.orEmpty().forEach { item ->
+            runCatching {
+                val o = item.jsonObject
+                out.add(
+                    McpResourceInfo(
+                        server = o["server"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        name = o["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        uri = o["uri"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        description = o["description"]?.jsonPrimitive?.contentOrNull,
+                        mimeType = o["mimeType"]?.jsonPrimitive?.contentOrNull,
+                        isTemplate = false,
+                    )
+                )
+            }
+        }
+        dataObj["templates"]?.jsonArray.orEmpty().forEach { item ->
+            runCatching {
+                val o = item.jsonObject
+                out.add(
+                    McpResourceInfo(
+                        server = o["server"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        name = o["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        uri = o["uriTemplate"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        description = o["description"]?.jsonPrimitive?.contentOrNull,
+                        mimeType = o["mimeType"]?.jsonPrimitive?.contentOrNull,
+                        isTemplate = true,
+                    )
+                )
+            }
+        }
+        return out
     }
 
     suspend fun connectMcp(name: String, directory: String? = null) {

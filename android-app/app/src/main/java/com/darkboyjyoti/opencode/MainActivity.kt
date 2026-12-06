@@ -196,7 +196,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            OpenCodeTheme(themeMode = state.settings.themeMode) {
+            OpenCodeTheme(
+                themeMode = state.settings.themeMode,
+                colorTheme = state.settings.colorTheme,
+            ) {
                 var showLaunchSplash by rememberSaveable { mutableStateOf(true) }
                 val density = LocalDensity.current
                 val rawKeyboardOpen = WindowInsets.ime.getBottom(density) > 0

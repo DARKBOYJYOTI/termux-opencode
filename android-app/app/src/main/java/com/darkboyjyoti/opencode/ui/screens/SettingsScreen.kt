@@ -118,10 +118,15 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                 SectionCard("Appearance & Feedback") {
-                    Text("Theme", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    Text("Mode", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     ThemeModeSelector(
                         selected = state.settings.themeMode,
                         onSelect = { vm.setThemeMode(it) },
+                    )
+                    Text("Color Theme", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    ColorThemeSelector(
+                        selected = state.settings.colorTheme,
+                        onSelect = { vm.setColorTheme(it) },
                     )
                     ToggleRow("Show Thinking / Reasoning", state.settings.showReasoning) { vm.setShowReasoning(it) }
                     ToggleRow("Sound feedback", state.settings.soundFeedback) { vm.setSoundFeedback(it) }
@@ -227,6 +232,61 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColorThemeSelector(
+    selected: com.darkboyjyoti.opencode.data.ColorTheme,
+    onSelect: (com.darkboyjyoti.opencode.data.ColorTheme) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val options = listOf(
+        Triple(com.darkboyjyoti.opencode.data.ColorTheme.CLAUDE, "Claude", Color(0xFFD97757)),
+        Triple(com.darkboyjyoti.opencode.data.ColorTheme.GEMINI, "Gemini", Color(0xFF1A73E8)),
+        Triple(com.darkboyjyoti.opencode.data.ColorTheme.CHATGPT, "ChatGPT", Color(0xFF10A37F)),
+        Triple(com.darkboyjyoti.opencode.data.ColorTheme.OPENCODE, "OpenCode", Color(0xFF6366F1)),
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.background)
+            .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        options.forEach { (theme, label, swatch) ->
+            val isSelected = theme == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isSelected) colors.secondary else Color.Transparent)
+                    .clickable { onSelect(theme) }
+                    .padding(vertical = 9.dp, horizontal = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(swatch)
+                    )
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isSelected) colors.onSecondary else colors.onSurfaceVariant,
+                        maxLines = 1,
+                    )
                 }
             }
         }

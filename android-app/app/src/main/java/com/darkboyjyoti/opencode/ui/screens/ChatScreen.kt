@@ -30,6 +30,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.content.MediaType
 import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.consume
@@ -55,6 +56,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -65,6 +67,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -77,6 +80,7 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.Download
@@ -97,6 +101,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
@@ -108,6 +113,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -1610,10 +1616,21 @@ private fun MessageItem(
             }
         }
         "user" -> {
+            val clipboard = LocalClipboardManager.current
             val isLong = remember(msg.text) {
                 msg.text.length > 220 || msg.text.count { it == '\n' } >= 4
             }
             var expanded by remember(msg.id) { mutableStateOf(false) }
+            var showContextMenu by remember(msg.id) { mutableStateOf(false) }
+            var showSelectTextDialog by remember(msg.id) { mutableStateOf(false) }
+            val formattedTime = remember(msg.createdMs) {
+                if (msg.createdMs > 0L) {
+                    runCatching {
+                        java.text.SimpleDateFormat("d MMM yyyy, h:mm a", java.util.Locale.getDefault())
+                            .format(java.util.Date(msg.createdMs))
+                    }.getOrNull()
+                } else null
+            }
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -1630,41 +1647,121 @@ private fun MessageItem(
                         }
                     }
                 }
-                Surface(
-                    color = colors.secondaryContainer,
-                    shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
-                    modifier = Modifier
-                        .fillMaxWidth(0.86f)
-                        .animateContentSize()
-                        .then(if (isLong) Modifier.clickable { expanded = !expanded } else Modifier),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                Box {
+                    Surface(
+                        color = colors.secondaryContainer,
+                        shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
+                        modifier = Modifier
+                            .widthIn(max = 310.dp)
+                            .animateContentSize()
+                            .clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
+                            .combinedClickable(
+                                onClick = { if (isLong) expanded = !expanded },
+                                onLongClick = { showContextMenu = true },
+                            ),
                     ) {
-                        Text(
-                            text = msg.text,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = colors.onSurface,
-                            maxLines = if (isLong && !expanded) 4 else Int.MAX_VALUE,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (isLong) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = if (expanded) "Collapse" else "Expand",
-                                    tint = colors.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
-                                )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = msg.text,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.onSurface,
+                                maxLines = if (isLong && !expanded) 4 else Int.MAX_VALUE,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (isLong) {
+                                Row(
+                                    modifier = Modifier.align(Alignment.End),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = if (expanded) "Collapse" else "Expand",
+                                        tint = colors.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                         }
                     }
+
+                    DropdownMenu(
+                        expanded = showContextMenu,
+                        onDismissRequest = { showContextMenu = false },
+                        shape = RoundedCornerShape(18.dp),
+                        containerColor = colors.surfaceVariant,
+                        modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
+                    ) {
+                        if (!formattedTime.isNullOrBlank()) {
+                            Text(
+                                text = formattedTime,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                            HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Copy message", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = colors.onSurface, modifier = Modifier.size(19.dp)) },
+                            onClick = {
+                                showContextMenu = false
+                                clipboard.setText(AnnotatedString(msg.text))
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Select text", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                            leadingIcon = { Icon(Icons.Rounded.SelectAll, null, tint = colors.onSurface, modifier = Modifier.size(19.dp)) },
+                            onClick = {
+                                showContextMenu = false
+                                showSelectTextDialog = true
+                            },
+                        )
+                    }
                 }
+            }
+
+            if (showSelectTextDialog) {
+                AlertDialog(
+                    onDismissRequest = { showSelectTextDialog = false },
+                    containerColor = colors.surfaceVariant,
+                    shape = RoundedCornerShape(22.dp),
+                    title = { Text("Select Text", style = MaterialTheme.typography.titleMedium, color = colors.onSurface) },
+                    text = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            SelectionContainer {
+                                Text(
+                                    text = msg.text,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.onSurface,
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(msg.text))
+                                showSelectTextDialog = false
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.secondary,
+                                contentColor = colors.onSecondary,
+                            ),
+                            shape = RoundedCornerShape(18.dp),
+                        ) { Text("Copy All") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showSelectTextDialog = false }) { Text("Close") }
+                    },
+                )
             }
         }
         "shell" -> {

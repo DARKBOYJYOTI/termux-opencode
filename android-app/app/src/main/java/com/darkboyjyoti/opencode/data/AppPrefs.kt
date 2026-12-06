@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.map
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "opencode_prefs")
 
 enum class ThemeMode { SYSTEM, DARK, LIGHT }
+enum class ColorTheme { CLAUDE, GEMINI, CHATGPT, OPENCODE }
 
 data class UserSettings(
     val serverUrl: String = "http://127.0.0.1:4096",
@@ -23,6 +24,7 @@ data class UserSettings(
     val workingDirectory: String = "/data/data/com.termux/files/home",
     val autoStartTermux: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val colorTheme: ColorTheme = ColorTheme.CLAUDE,
     val showReasoning: Boolean = true,
     val soundFeedback: Boolean = true,
     val hapticFeedback: Boolean = true,
@@ -40,6 +42,7 @@ class AppPrefs(private val context: Context) {
         val AUTO_START = booleanPreferencesKey("auto_start_termux")
         val LIGHT_THEME = booleanPreferencesKey("light_theme")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val COLOR_THEME = stringPreferencesKey("color_theme")
         val SHOW_REASONING = booleanPreferencesKey("show_reasoning")
         val SOUND_FEEDBACK = booleanPreferencesKey("sound_feedback")
         val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback")
@@ -58,6 +61,9 @@ class AppPrefs(private val context: Context) {
             false -> ThemeMode.DARK
             null -> ThemeMode.SYSTEM
         }
+        val resolvedColor = p[Keys.COLOR_THEME]?.let { raw ->
+            runCatching { ColorTheme.valueOf(raw) }.getOrNull()
+        } ?: ColorTheme.CLAUDE
         UserSettings(
             serverUrl = p[Keys.SERVER_URL] ?: "http://127.0.0.1:$port",
             serverPort = port,
@@ -65,6 +71,7 @@ class AppPrefs(private val context: Context) {
             workingDirectory = p[Keys.WORKING_DIR] ?: "/data/data/com.termux/files/home",
             autoStartTermux = p[Keys.AUTO_START] ?: true,
             themeMode = resolvedTheme,
+            colorTheme = resolvedColor,
             showReasoning = p[Keys.SHOW_REASONING] ?: true,
             soundFeedback = p[Keys.SOUND_FEEDBACK] ?: true,
             hapticFeedback = p[Keys.HAPTIC_FEEDBACK] ?: true,
@@ -93,6 +100,7 @@ class AppPrefs(private val context: Context) {
 
     suspend fun setAutoStart(enabled: Boolean) = context.dataStore.edit { it[Keys.AUTO_START] = enabled }
     suspend fun setThemeMode(mode: ThemeMode) = context.dataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    suspend fun setColorTheme(theme: ColorTheme) = context.dataStore.edit { it[Keys.COLOR_THEME] = theme.name }
     suspend fun setShowReasoning(enabled: Boolean) = context.dataStore.edit { it[Keys.SHOW_REASONING] = enabled }
     suspend fun setSoundFeedback(enabled: Boolean) = context.dataStore.edit { it[Keys.SOUND_FEEDBACK] = enabled }
     suspend fun setHapticFeedback(enabled: Boolean) = context.dataStore.edit { it[Keys.HAPTIC_FEEDBACK] = enabled }

@@ -90,6 +90,17 @@ data class McpServerInfo(
     val name: String,
     val title: String? = null,
     val status: McpStatus = McpStatus("unknown"),
+    val integrationID: String? = null,
+)
+
+@Immutable
+data class McpResourceInfo(
+    val server: String,
+    val name: String,
+    val uri: String,
+    val description: String? = null,
+    val mimeType: String? = null,
+    val isTemplate: Boolean = false,
 )
 
 @Immutable

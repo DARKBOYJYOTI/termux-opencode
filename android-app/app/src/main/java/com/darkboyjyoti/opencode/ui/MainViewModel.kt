@@ -11,12 +11,14 @@ import com.darkboyjyoti.opencode.data.AgentInfo
 import com.darkboyjyoti.opencode.data.AppPrefs
 import com.darkboyjyoti.opencode.data.ChatMessage
 import com.darkboyjyoti.opencode.data.ChatPart
+import com.darkboyjyoti.opencode.data.ColorTheme
 import com.darkboyjyoti.opencode.data.CommandInfo
 import com.darkboyjyoti.opencode.data.FeedbackManager
 import com.darkboyjyoti.opencode.data.FileDiffInfo
 import com.darkboyjyoti.opencode.data.FsEntry
 import com.darkboyjyoti.opencode.data.IntegrationInfo
 import com.darkboyjyoti.opencode.data.IntegrationMethodInfo
+import com.darkboyjyoti.opencode.data.McpResourceInfo
 import com.darkboyjyoti.opencode.data.McpServerInfo
 import com.darkboyjyoti.opencode.data.ModelInfo
 import com.darkboyjyoti.opencode.data.ModelRef
@@ -92,6 +94,7 @@ data class AppUiState(
     val oauthAttempt: OAuthAttemptState? = null,
     val savedPermissions: List<SavedPermissionInfo> = emptyList(),
     val mcpServers: List<McpServerInfo> = emptyList(),
+    val mcpResources: List<McpResourceInfo> = emptyList(),
     val serverCommands: List<CommandInfo> = emptyList(),
     val skills: List<SkillInfo> = emptyList(),
     val fileSearchResults: List<FsEntry> = emptyList(),
@@ -652,6 +655,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val integrationsDef = async { runCatching { api.listIntegrations(dir) }.getOrDefault(emptyList()) }
         val savedPermsDef = async { runCatching { api.listSavedPermissions() }.getOrDefault(emptyList()) }
         val mcpsDef = async { runCatching { api.listMcpServers(dir) }.getOrDefault(emptyList()) }
+        val mcpResDef = async { runCatching { api.listMcpResources(dir) }.getOrDefault(emptyList()) }
         val cmdsDef = async { runCatching { api.listCommands(dir) }.getOrDefault(emptyList()) }
         val skillsDef = async { runCatching { api.listSkills(dir) }.getOrDefault(emptyList()) }
         val permsDef = async { runCatching { api.listPermissions(dir) }.getOrDefault(emptyList()) }
@@ -688,6 +692,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 integrations = integrationsDef.await(),
                 savedPermissions = savedPermsDef.await(),
                 mcpServers = mcpsDef.await(),
+                mcpResources = mcpResDef.await(),
                 serverCommands = cmdsDef.await(),
                 skills = skillsDef.await(),
                 pendingPermissions = permsDef.await(),
@@ -1471,10 +1476,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         toggleAgentPicker(false)
         viewModelScope.launch {
             val session = ensureActiveSession() ?: return@launch
-            runCatching { api.switchAgent(session.id, agent.id) }
+            runCatching {
+                api.switchAgent(session.id, agent.id)
+                // If this agent has a configured default model in OpenCode, sync it immediately
+                agent.model?.let { agentModel ->
+                    runCatching { api.switchModel(session.id, agentModel) }
+                }
+            }
                 .onSuccess {
                     feedback.hapticTick(_state.value.settings.hapticFeedback)
-                    _state.update { it.copy(toastMessage = "Agent -> ${agent.name}") }
+                    _state.update { st ->
+                        val updatedSession = st.currentSession?.let { cur ->
+                            if (cur.id == session.id) cur.copy(
+                                agent = agent.id,
+                                model = agent.model ?: cur.model,
+                            ) else cur
+                        }
+                        st.copy(
+                            currentSession = updatedSession,
+                            toastMessage = "Agent -> ${agent.name}",
+                        )
+                    }
                     refreshSessionsOnly()
                 }
                 .onFailure { e -> _state.update { it.copy(errorMessage = e.message) } }
@@ -1616,7 +1638,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val dir = _state.value.settings.workingDirectory
             val list = runCatching { api.listMcpServers(dir) }.getOrDefault(emptyList())
-            _state.update { it.copy(mcpServers = list) }
+            val res = runCatching { api.listMcpResources(dir) }.getOrDefault(emptyList())
+            _state.update { it.copy(mcpServers = list, mcpResources = res) }
         }
     }
 
@@ -1713,6 +1736,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAutoStart(enabled: Boolean) = viewModelScope.launch { prefs.setAutoStart(enabled) }
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefs.setThemeMode(mode) }
+    fun setColorTheme(theme: ColorTheme) = viewModelScope.launch { prefs.setColorTheme(theme) }
     fun setShowReasoning(enabled: Boolean) = viewModelScope.launch { prefs.setShowReasoning(enabled) }
     fun setSoundFeedback(enabled: Boolean) = viewModelScope.launch { prefs.setSoundFeedback(enabled) }
     fun setHapticFeedback(enabled: Boolean) = viewModelScope.launch { prefs.setHapticFeedback(enabled) }
