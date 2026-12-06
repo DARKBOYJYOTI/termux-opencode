@@ -524,6 +524,9 @@ fun ChatScreen(
                             )
                         }
                         else -> {
+                            val displayMessages = remember(state.messages) {
+                                mergeConsecutiveAssistantTurns(state.messages)
+                            }
                             LazyColumn(
                                 state = listState,
                                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 28.dp),
@@ -532,7 +535,7 @@ fun ChatScreen(
                                     .fillMaxSize()
                                     .nestedScroll(nestedScrollConnection),
                             ) {
-                                items(state.messages, key = { it.id }) { msg ->
+                                items(displayMessages, key = { it.id }) { msg ->
                                     MessageItem(
                                         msg = msg,
                                         showReasoning = state.settings.showReasoning,
@@ -1545,6 +1548,66 @@ private fun InlineWarningBanner(text: String) {
             )
         }
     }
+}
+
+/**
+ * OpenCode v2 stores each agentic step (tool call / reasoning / text) as a separate
+ * "assistant" message in the session history. Merging consecutive assistant messages
+ * into a single unified turn lets all back-to-back thoughts & tools collapse cleanly
+ * into ONE GroupedStepsAccordion while keeping any middle text visible in exact order!
+ */
+private fun mergeConsecutiveAssistantTurns(messages: List<ChatMessage>): List<ChatMessage> {
+    if (messages.size <= 1) return messages
+    val out = ArrayList<ChatMessage>(messages.size)
+    var i = 0
+    while (i < messages.size) {
+        val first = messages[i]
+        if (first.type != "assistant") {
+            out.add(first)
+            i++
+            continue
+        }
+        var j = i + 1
+        while (j < messages.size && messages[j].type == "assistant") {
+            j++
+        }
+        if (j == i + 1) {
+            out.add(first)
+        } else {
+            val group = messages.subList(i, j)
+            val last = group.last()
+            val mergedParts = group.flatMap { it.parts }
+            val totalCost = group.sumOf { it.costUsd }
+            val lastWithTokens = group.lastOrNull { it.totalTokens > 0 } ?: last
+            val lastError = group.lastOrNull { !it.errorText.isNullOrBlank() }?.errorText
+            val lastWarn = group.lastOrNull { !it.warningText.isNullOrBlank() }?.warningText
+            val minCreated = group.mapNotNull { it.createdMs.takeIf { t -> t > 0L } }.minOrNull() ?: first.createdMs
+            val maxCompleted = group.mapNotNull { it.completedMs.takeIf { t -> t > 0L } }.maxOrNull() ?: last.completedMs
+            val firstTok = group.mapNotNull { it.firstTokenMs.takeIf { t -> t > 0L } }.minOrNull() ?: first.firstTokenMs
+            out.add(
+                last.copy(
+                    id = "turn_${first.id}",
+                    createdMs = minCreated,
+                    completedMs = maxCompleted,
+                    firstTokenMs = firstTok,
+                    agent = last.agent ?: first.agent,
+                    modelId = last.modelId ?: first.modelId,
+                    parts = mergedParts,
+                    errorText = lastError,
+                    warningText = lastWarn,
+                    isStreaming = group.any { it.isStreaming },
+                    inputTokens = lastWithTokens.inputTokens,
+                    outputTokens = lastWithTokens.outputTokens,
+                    reasoningTokens = lastWithTokens.reasoningTokens,
+                    cacheReadTokens = lastWithTokens.cacheReadTokens,
+                    cacheWriteTokens = lastWithTokens.cacheWriteTokens,
+                    costUsd = totalCost,
+                )
+            )
+        }
+        i = j
+    }
+    return out
 }
 
 @Composable

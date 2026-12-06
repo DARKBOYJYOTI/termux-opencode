@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
@@ -309,8 +310,9 @@ class MainActivity : ComponentActivity() {
                             SnackbarHost(
                                 hostState = snackbarHostState,
                                 modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(bottom = 224.dp, start = 20.dp, end = 20.dp),
+                                    .align(Alignment.TopCenter)
+                                    .statusBarsPadding()
+                                    .padding(top = 62.dp, start = 20.dp, end = 20.dp),
                             ) { data ->
                                 val colors = androidx.compose.material3.MaterialTheme.colorScheme
                                 androidx.compose.material3.Surface(

@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -404,11 +406,39 @@ fun SessionDrawerRow(
 fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
     var search by remember { mutableStateOf("") }
-    val filtered = remember(search, state.models) {
-        if (search.isBlank()) state.models
-        else state.models.filter {
-            it.name.contains(search, true) || it.id.contains(search, true) || it.providerID.contains(search, true)
+    var selectedProvider by remember { mutableStateOf<String?>(null) }
+
+    val providerNames = remember(state.providers) {
+        state.providers.associate { it.id to it.name.ifBlank { it.id } }
+    }
+    fun friendlyProvider(id: String): String =
+        providerNames[id] ?: id.split("-", "_").joinToString(" ") { w ->
+            w.replaceFirstChar { it.uppercase() }
         }
+
+    val allProviderIds = remember(state.models) {
+        state.models.map { it.providerID }.distinct().sortedBy { friendlyProvider(it).lowercase() }
+    }
+
+    val activeModelId = state.activeModelInfo?.modelID ?: state.activeModelInfo?.id
+    val activeProviderId = state.activeModelInfo?.providerID
+
+    val groupedFiltered = remember(search, selectedProvider, state.models, providerNames) {
+        val q = search.trim()
+        val matched = state.models.filter { m ->
+            val provOk = selectedProvider == null || m.providerID == selectedProvider
+            if (!provOk) return@filter false
+            if (q.isEmpty()) return@filter true
+            val pName = friendlyProvider(m.providerID)
+            m.name.contains(q, ignoreCase = true) ||
+                m.id.contains(q, ignoreCase = true) ||
+                (m.modelID?.contains(q, ignoreCase = true) == true) ||
+                m.providerID.contains(q, ignoreCase = true) ||
+                pName.contains(q, ignoreCase = true)
+        }
+        matched.groupBy { it.providerID }
+            .toList()
+            .sortedBy { (pid, _) -> friendlyProvider(pid).lowercase() }
     }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -425,40 +455,162 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Select Model", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Select Model", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                Text(
+                    text = "${state.models.size} models",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Filter by model or provider...") },
+                placeholder = { Text("Search model or provider...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (filtered.isEmpty()) {
+
+            // Provider filter chips (All + each provider)
+            if (allProviderIds.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val allSelected = selectedProvider == null
+                    Surface(
+                        color = if (allSelected) colors.secondary else colors.surfaceVariant,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .border(1.dp, if (allSelected) colors.secondary else colors.outline, RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { selectedProvider = null },
+                    ) {
+                        Text(
+                            text = "All",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (allSelected) colors.onSecondary else colors.onSurface,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        )
+                    }
+
+                    allProviderIds.forEach { pid ->
+                        val isSel = selectedProvider == pid
+                        val count = state.models.count { it.providerID == pid }
+                        Surface(
+                            color = if (isSel) colors.secondary else colors.surfaceVariant,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .border(1.dp, if (isSel) colors.secondary else colors.outline, RoundedCornerShape(18.dp))
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable { selectedProvider = if (isSel) null else pid },
+                        ) {
+                            Text(
+                                text = "${friendlyProvider(pid)} ($count)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isSel) colors.onSecondary else colors.onSurface,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (groupedFiltered.isEmpty()) {
                 Text(
-                    text = "No models returned yet — connect a provider via /connect or wait a moment for server sync.",
+                    text = if (state.models.isEmpty()) {
+                        "No models returned yet — connect a provider via /connect or wait a moment for server sync."
+                    } else {
+                        "No matching models found."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 12.dp),
                 )
             } else {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 420.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.heightIn(max = 440.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(filtered, key = { "${it.providerID}/${it.id}" }) { m ->
-                        Surface(
-                            color = colors.surfaceVariant,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { vm.selectModel(m) },
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Text(m.name.ifBlank { m.id }, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
-                                Text("${m.providerID} · ${m.modelID ?: m.id}", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                    groupedFiltered.forEach { (pid, providerModels) ->
+                        item(key = "prov_hdr_$pid") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = friendlyProvider(pid),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.primary,
+                                )
+                                Text(
+                                    text = "${providerModels.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        }
+
+                        items(providerModels, key = { "${it.providerID}/${it.id}" }) { m ->
+                            val isActive = (m.modelID == activeModelId || m.id == activeModelId) &&
+                                (activeProviderId == null || m.providerID == activeProviderId)
+                            Surface(
+                                color = if (isActive) colors.primaryContainer else colors.surfaceVariant,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        width = if (isActive) 1.5.dp else 1.dp,
+                                        color = if (isActive) colors.primary else colors.outline,
+                                        shape = RoundedCornerShape(14.dp),
+                                    )
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { vm.selectModel(m) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = m.name.ifBlank { m.id },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = colors.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = m.modelID ?: m.id,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (isActive) {
+                                        Text(
+                                            text = "Active",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.primary,
+                                            modifier = Modifier.padding(start = 8.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
