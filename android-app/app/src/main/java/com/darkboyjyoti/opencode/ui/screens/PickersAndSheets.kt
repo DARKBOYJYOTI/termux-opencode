@@ -484,6 +484,68 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+fun VariantPickerSheet(state: AppUiState, vm: MainViewModel) {
+    val colors = MaterialTheme.colorScheme
+    val currentVariant = state.currentSession?.model?.variant?.takeIf { it.isNotBlank() } ?: "default"
+    val variants = remember(state.activeModelVariants) {
+        val list = mutableListOf("default")
+        state.activeModelVariants.forEach { v -> if (v !in list) list.add(v) }
+        list
+    }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = { vm.toggleVariantPicker(false) },
+        sheetState = sheetState,
+        containerColor = colors.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Reasoning Effort", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+            Text(
+                text = "Model: ${state.resolvedModelLabel}",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            variants.forEach { variant ->
+                val isSelected = variant.equals(currentVariant, ignoreCase = true)
+                Surface(
+                    color = if (isSelected) colors.primaryContainer else colors.surfaceVariant,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, if (isSelected) colors.primary else colors.outline, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { vm.selectVariant(if (variant == "default") null else variant) },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = variant.replaceFirstChar { it.uppercase() },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) colors.primary else colors.onSurface,
+                        )
+                        if (isSelected) {
+                            Text("Active", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun AgentPickerSheet(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
     ModalBottomSheet(

@@ -65,6 +65,7 @@ data class ModelInfo(
     val family: String? = null,
     val status: String? = null,
     val enabled: Boolean = true,
+    val variants: List<String> = emptyList(),
 )
 
 @Immutable

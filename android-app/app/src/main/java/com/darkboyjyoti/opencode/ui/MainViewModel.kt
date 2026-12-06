@@ -97,6 +97,7 @@ data class AppUiState(
     val showDiffSheet: Boolean = false,
     val showModelPicker: Boolean = false,
     val showAgentPicker: Boolean = false,
+    val showVariantPicker: Boolean = false,
     val setupStep: SetupStep = SetupStep.NONE,
     val openedChatFromAllSessions: Boolean = false,
     val rawConfigJson: String = "",
@@ -122,6 +123,21 @@ data class AppUiState(
             if (fromConfig != null) return fromConfig
             return models.firstOrNull()?.let { it.modelID?.ifBlank { it.id } ?: it.id } ?: "Model"
         }
+
+    val activeModelInfo: ModelInfo?
+        get() {
+            val curModelId = currentSession?.model?.id ?: resolvedModelLabel
+            return models.find { it.id == curModelId || it.modelID == curModelId }
+        }
+
+    val activeModelVariants: List<String>
+        get() {
+            val v = activeModelInfo?.variants.orEmpty()
+            return if (v.isNotEmpty()) v else listOf("low", "medium", "high", "xhigh")
+        }
+
+    val activeVariantLabel: String
+        get() = currentSession?.model?.variant?.takeIf { it.isNotBlank() && !it.equals("default", true) } ?: "effort"
 
     val allSlashCommands: List<CommandInfo>
         get() {
@@ -356,6 +372,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun toggleAgentPicker(show: Boolean) {
         _state.update { it.copy(showAgentPicker = show) }
+        if (show) refreshAgentsAndModels()
+    }
+    fun toggleVariantPicker(show: Boolean) {
+        _state.update { it.copy(showVariantPicker = show) }
         if (show) refreshAgentsAndModels()
     }
     fun toggleDiffSheet(show: Boolean) = _state.update { it.copy(showDiffSheet = show) }
@@ -1349,7 +1369,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         toggleModelPicker(false)
         viewModelScope.launch {
             val session = ensureActiveSession() ?: return@launch
-            val ref = ModelRef(id = model.modelID ?: model.id, providerID = model.providerID)
+            val currentVariant = _state.value.currentSession?.model?.variant
+            val keepVariant = if (currentVariant != null && currentVariant in model.variants) currentVariant else null
+            val ref = ModelRef(id = model.modelID ?: model.id, providerID = model.providerID, variant = keepVariant)
             runCatching { api.switchModel(session.id, ref) }
                 .onSuccess {
                     feedback.hapticTick(_state.value.settings.hapticFeedback)
@@ -1357,6 +1379,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     refreshSessionsOnly()
                 }
                 .onFailure { e -> _state.update { it.copy(errorMessage = e.message) } }
+        }
+    }
+
+    fun selectVariant(variant: String?) {
+        toggleVariantPicker(false)
+        viewModelScope.launch {
+            val session = ensureActiveSession() ?: return@launch
+            val st = _state.value
+            val curModel = st.currentSession?.model
+            val activeInfo = st.activeModelInfo
+            val modelId = curModel?.id ?: activeInfo?.modelID ?: activeInfo?.id ?: st.resolvedModelLabel
+            val providerId = curModel?.providerID ?: activeInfo?.providerID ?: "opencode"
+            val ref = ModelRef(id = modelId, providerID = providerId, variant = variant)
+            runCatching { api.switchModel(session.id, ref) }
+                .onSuccess {
+                    feedback.hapticTick(st.settings.hapticFeedback)
+                    val label = variant?.replaceFirstChar { it.uppercase() } ?: "Default"
+                    _state.update { it.copy(toastMessage = "Effort -> $label") }
+                    refreshSessionsOnly()
+                }
+                .onFailure { e -> _state.update { it.copy(errorMessage = "Effort switch failed: ${e.message}") } }
         }
     }
 

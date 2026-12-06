@@ -458,7 +458,7 @@ fun ChatScreen(
                     // Floating Slash Command Autocomplete Overlay (floats over chat, NEVER pushes messages up!)
                     val showSlashMenu = inputText.startsWith("/") && !inputText.contains(" ")
                     val slashQuery = if (showSlashMenu) inputText.removePrefix("/").lowercase() else ""
-                    val filteredCommands = remember(slashQuery, state.allSlashCommands) {
+                    val filteredCommands = remember(showSlashMenu, slashQuery, state.allSlashCommands) {
                         if (!showSlashMenu) emptyList()
                         else state.allSlashCommands.filter {
                             it.name.lowercase().contains(slashQuery) ||
@@ -689,6 +689,22 @@ fun ChatScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        )
+                                    }
+
+                                    Surface(
+                                        color = colors.secondaryContainer,
+                                        shape = RoundedCornerShape(20.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .clickable { vm.toggleVariantPicker(true) },
+                                    ) {
+                                        Text(
+                                            text = state.activeVariantLabel,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (state.activeVariantLabel != "effort") colors.primary else colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                                         )
                                     }
                                 }

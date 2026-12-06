@@ -59,6 +59,7 @@ import com.darkboyjyoti.opencode.ui.screens.SessionDrawerContent
 import com.darkboyjyoti.opencode.ui.screens.SessionsScreen
 import com.darkboyjyoti.opencode.ui.screens.SettingsScreen
 import com.darkboyjyoti.opencode.ui.screens.SkillsScreen
+import com.darkboyjyoti.opencode.ui.screens.VariantPickerSheet
 import com.darkboyjyoti.opencode.ui.theme.OpenCodeTheme
 import com.darkboyjyoti.opencode.ui.theme.resolveIsDarkTheme
 import kotlinx.coroutines.launch
@@ -272,6 +273,9 @@ class MainActivity : ComponentActivity() {
                 }
                 if (state.showAgentPicker) {
                     AgentPickerSheet(state = state, vm = vm)
+                }
+                if (state.showVariantPicker) {
+                    VariantPickerSheet(state = state, vm = vm)
                 }
                 if (state.showDiffSheet) {
                     DiffViewerSheet(state = state, vm = vm)
