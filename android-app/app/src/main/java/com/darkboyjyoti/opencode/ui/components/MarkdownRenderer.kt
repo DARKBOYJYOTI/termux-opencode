@@ -155,7 +155,7 @@ private fun formatInlineMarkdown(
     primaryColor: Color,
     codeBg: Color,
     codeColor: Color,
-    codeFontSize: Float = 14.5f,
+    codeFontSize: Float = 15.5f,
 ): AnnotatedString {
     return buildAnnotatedString {
         var i = 0
@@ -183,7 +183,7 @@ private fun formatInlineMarkdown(
                                 fontSize = codeFontSize.sp,
                             )
                         ) {
-                            append(" ${text.substring(i + 1, end)} ")
+                            append("\u2009${text.substring(i + 1, end)}\u2009")
                         }
                         i = end + 1
                     } else {

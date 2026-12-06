@@ -17,11 +17,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -94,11 +96,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Immediately close keyboard whenever the sidebar opens
+            // Immediately close keyboard and refresh sessions whenever the sidebar opens
             LaunchedEffect(drawerState.targetValue) {
                 if (drawerState.targetValue == DrawerValue.Open) {
                     keyboardController?.hide()
                     focusManager.clearFocus()
+                    vm.refreshSessionsOnly()
                 }
             }
 
@@ -176,7 +179,11 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                    ) {
                         val openDrawer = {
                             keyboardController?.hide()
                             focusManager.clearFocus()

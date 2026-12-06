@@ -588,6 +588,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (current != null) {
             loadMessages(current.id)
         }
+        if (sessions.isEmpty()) {
+            viewModelScope.launch {
+                delay(1500)
+                refreshSessionsOnly()
+            }
+        }
     }
 
     // ── SSE Event Loop + Live Fallback Poller ────────────────────────────────
@@ -847,7 +853,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun refreshSessionsOnly() {
+    fun refreshSessionsOnly() {
         viewModelScope.launch {
             val sessions = runCatching { api.listSessions() }.getOrNull() ?: return@launch
             _state.update { st ->

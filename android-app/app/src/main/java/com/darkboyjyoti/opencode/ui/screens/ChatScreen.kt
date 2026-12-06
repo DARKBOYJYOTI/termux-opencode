@@ -370,6 +370,18 @@ fun ChatScreen(
                                 items(state.messages, key = { it.id }) { msg ->
                                     MessageItem(msg = msg, showReasoning = state.settings.showReasoning)
                                 }
+                                val childSubagents = state.currentSession?.id?.let { curId ->
+                                    state.sessions.filter { it.parentID == curId }
+                                }.orEmpty()
+                                if (childSubagents.isNotEmpty()) {
+                                    item(key = "subagents_strip") {
+                                        SubagentsStrip(
+                                            subagents = childSubagents,
+                                            activeIds = state.activeSessionIds,
+                                            onOpenSubagent = { vm.selectSession(it) },
+                                        )
+                                    }
+                                }
                                 if (hasLiveItem) {
                                     item(key = "live_stream") {
                                         if (state.streamingText.isNotEmpty() || state.streamingReasoning.isNotEmpty()) {
@@ -875,24 +887,42 @@ private fun TypingIndicatorRow(
     modelId: String?,
 ) {
     val colors = MaterialTheme.colorScheme
-    val transition = rememberInfiniteTransition(label = "typing_dots")
-    val d1 by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(550), RepeatMode.Reverse),
-        label = "d1",
+    val transition = rememberInfiniteTransition(label = "typing_wave")
+    val y1 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -5f,
+        animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
+        label = "y1",
     )
-    val d2 by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(550, delayMillis = 170), RepeatMode.Reverse),
-        label = "d2",
+    val y2 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -5f,
+        animationSpec = infiniteRepeatable(tween(420, delayMillis = 130), RepeatMode.Reverse),
+        label = "y2",
     )
-    val d3 by transition.animateFloat(
-        initialValue = 0.25f,
+    val y3 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -5f,
+        animationSpec = infiniteRepeatable(tween(420, delayMillis = 260), RepeatMode.Reverse),
+        label = "y3",
+    )
+    val a1 by transition.animateFloat(
+        initialValue = 0.35f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(550, delayMillis = 340), RepeatMode.Reverse),
-        label = "d3",
+        animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
+        label = "a1",
+    )
+    val a2 by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(420, delayMillis = 130), RepeatMode.Reverse),
+        label = "a2",
+    )
+    val a3 by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(420, delayMillis = 260), RepeatMode.Reverse),
+        label = "a3",
     )
 
     Column(
@@ -924,23 +954,18 @@ private fun TypingIndicatorRow(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(top = 2.dp),
+            modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
         ) {
-            listOf(d1, d2, d3).forEach { alphaVal ->
+            listOf(y1 to a1, y2 to a2, y3 to a3).forEach { (dy, alphaVal) ->
                 Box(
                     modifier = Modifier
+                        .offset(y = dy.dp)
                         .size(8.dp)
                         .alpha(alphaVal)
                         .clip(CircleShape)
                         .background(colors.primary)
                 )
             }
-            Spacer(Modifier.width(4.dp))
-            Text(
-                text = "Thinking...",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
         }
     }
 }
@@ -1419,11 +1444,98 @@ private fun ReasoningBlock(text: String) {
     }
 }
 
+private fun extractToolPreview(name: String, inputSummary: String): String? {
+    if (inputSummary.isBlank()) return null
+    val lower = name.lowercase()
+    val keys = when {
+        "bash" in lower || "shell" in lower || "exec" in lower -> listOf("command", "cmd", "description")
+        "task" in lower || "agent" in lower || "subagent" in lower -> listOf("description", "prompt", "subagent_type")
+        "read" in lower || "write" in lower || "edit" in lower -> listOf("filePath", "path", "file")
+        "search" in lower || "grep" in lower || "glob" in lower -> listOf("query", "pattern", "path")
+        else -> listOf("description", "command", "query", "path")
+    }
+    for (k in keys) {
+        val m = Regex("\"$k\"\\s*:\\s*\"([^\"]{1,120})\"").find(inputSummary)
+        if (m != null) {
+            val v = m.groupValues[1].replace("\\n", " ").trim()
+            if (v.isNotBlank()) return if ("bash" in lower || "shell" in lower) "$ $v" else v
+        }
+    }
+    return null
+}
+
+@Composable
+private fun SubagentsStrip(
+    subagents: List<com.darkboyjyoti.opencode.data.SessionInfo>,
+    activeIds: Set<String>,
+    onOpenSubagent: (com.darkboyjyoti.opencode.data.SessionInfo) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surfaceVariant)
+            .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Rounded.AutoAwesome, null, tint = VioletSkill, modifier = Modifier.size(16.dp))
+            Text(
+                text = "Subagents (${subagents.size})",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurface,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        subagents.forEach { sub ->
+            val running = sub.id in activeIds
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.background)
+                    .clickable { onOpenSubagent(sub) }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (running) {
+                    CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = EmeraldOk)
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(EmeraldOk)
+                    )
+                }
+                Text(
+                    text = sub.title?.ifBlank { sub.agent ?: "Subagent" } ?: (sub.agent ?: "Subagent"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = if (running) "running" else "done",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (running) AmberWarn else EmeraldOk,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun ToolCallCard(tool: ChatPart.ToolCall) {
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val chevronDeg by animateFloatAsState(targetValue = if (expanded) 180f else 0f, animationSpec = tween(200), label = "tool_chev")
+    val isRunning = tool.status == "running" || tool.status == "streaming"
+    val preview = remember(tool.name, tool.inputSummary) { extractToolPreview(tool.name, tool.inputSummary) }
     val statusColor = when (tool.status) {
         "completed" -> EmeraldOk
         "error" -> CoralError
@@ -1434,7 +1546,7 @@ private fun ToolCallCard(tool: ChatPart.ToolCall) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(colors.surfaceVariant)
-            .border(1.dp, colors.outline, RoundedCornerShape(12.dp)),
+            .border(1.dp, if (isRunning) AmberWarn.copy(alpha = 0.55f) else colors.outline, RoundedCornerShape(12.dp)),
     ) {
         Row(
             modifier = Modifier
@@ -1444,18 +1556,38 @@ private fun ToolCallCard(tool: ChatPart.ToolCall) {
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = when (tool.status) {
-                    "completed" -> Icons.Rounded.CheckCircle
-                    "error" -> Icons.Rounded.Error
-                    else -> Icons.Rounded.Build
-                },
-                contentDescription = null,
-                tint = statusColor,
-                modifier = Modifier.size(16.dp),
-            )
+            if (isRunning) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(15.dp),
+                    strokeWidth = 2.dp,
+                    color = AmberWarn,
+                )
+            } else {
+                Icon(
+                    imageVector = when (tool.status) {
+                        "completed" -> Icons.Rounded.CheckCircle
+                        "error" -> Icons.Rounded.Error
+                        else -> if ("bash" in tool.name.lowercase() || "shell" in tool.name.lowercase()) Icons.Rounded.Terminal else Icons.Rounded.Build
+                    },
+                    contentDescription = null,
+                    tint = statusColor,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
             Spacer(Modifier.width(8.dp))
-            Text(tool.name, style = MaterialTheme.typography.labelMedium, color = colors.onSurface, modifier = Modifier.weight(1f))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(tool.name, style = MaterialTheme.typography.labelMedium, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!preview.isNullOrBlank()) {
+                    Text(
+                        text = preview,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.width(6.dp))
             Text(tool.status, style = MaterialTheme.typography.labelSmall, color = statusColor)
             Icon(
                 Icons.Rounded.ExpandMore,
