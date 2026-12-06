@@ -407,7 +407,7 @@ fun ChatScreen(
 
                             // Claude-style Floating Scroll-to-Bottom Button (↓)
                             androidx.compose.animation.AnimatedVisibility(
-                                visible = !isAnchorVisible && state.messages.isNotEmpty(),
+                                visible = !isAnchorVisible && state.messages.isNotEmpty() && !inputText.startsWith("/"),
                                 enter = fadeIn() + scaleIn(initialScale = 0.85f),
                                 exit = fadeOut() + scaleOut(targetScale = 0.85f),
                                 modifier = Modifier
@@ -441,68 +441,75 @@ fun ChatScreen(
                             }
                         }
                     }
-                }
 
-                // Slash Command Autocomplete Popup
-                val showSlashMenu = inputText.startsWith("/") && !inputText.contains(" ")
-                val slashQuery = if (showSlashMenu) inputText.removePrefix("/").lowercase() else ""
-                val filteredCommands = remember(slashQuery, state.allSlashCommands) {
-                    if (!showSlashMenu) emptyList()
-                    else state.allSlashCommands.filter {
-                        it.name.lowercase().contains(slashQuery) ||
-                            (it.description?.lowercase()?.contains(slashQuery) == true)
+                    // Floating Slash Command Autocomplete Overlay (floats over chat, NEVER pushes messages up!)
+                    val showSlashMenu = inputText.startsWith("/") && !inputText.contains(" ")
+                    val slashQuery = if (showSlashMenu) inputText.removePrefix("/").lowercase() else ""
+                    val filteredCommands = remember(slashQuery, state.allSlashCommands) {
+                        if (!showSlashMenu) emptyList()
+                        else state.allSlashCommands.filter {
+                            it.name.lowercase().contains(slashQuery) ||
+                                (it.description?.lowercase()?.contains(slashQuery) == true)
+                        }
                     }
-                }
 
-                AnimatedVisibility(visible = showSlashMenu && filteredCommands.isNotEmpty()) {
-                    Surface(
-                        color = colors.surfaceVariant,
-                        shape = RoundedCornerShape(18.dp),
-                        shadowElevation = 3.dp,
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showSlashMenu && filteredCommands.isNotEmpty(),
+                        enter = fadeIn(tween(130)) + expandVertically(tween(160), expandFrom = Alignment.Bottom),
+                        exit = fadeOut(tween(100)) + shrinkVertically(tween(130), shrinkTowards = Alignment.Bottom),
                         modifier = Modifier
+                            .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 4.dp)
-                            .border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
                     ) {
-                        LazyColumn(
-                            modifier = Modifier.heightIn(max = 220.dp),
-                            contentPadding = PaddingValues(vertical = 6.dp),
+                        Surface(
+                            color = colors.surfaceVariant,
+                            shape = RoundedCornerShape(18.dp),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
                         ) {
-                            items(filteredCommands, key = { it.name }) { cmd ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            if (cmd.name in setOf("shell", "skill")) {
-                                                inputText = "/${cmd.name} "
-                                            } else {
-                                                inputText = ""
-                                                vm.submitInput("/${cmd.name}")
+                            LazyColumn(
+                                modifier = Modifier.heightIn(max = 240.dp),
+                                contentPadding = PaddingValues(vertical = 6.dp),
+                            ) {
+                                items(filteredCommands, key = { it.name }) { cmd ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                if (cmd.name in setOf("shell", "skill")) {
+                                                    inputText = "/${cmd.name} "
+                                                } else {
+                                                    inputText = ""
+                                                    vm.submitInput("/${cmd.name}")
+                                                }
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "/${cmd.name}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.primary,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            if (!cmd.description.isNullOrBlank()) {
+                                                Text(
+                                                    text = cmd.description,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
                                             }
                                         }
-                                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "/${cmd.name}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = colors.primary,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        if (!cmd.description.isNullOrBlank()) {
-                                            Text(
-                                                text = cmd.description,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = colors.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                        if (!cmd.isBuiltIn) {
+                                            Text("server", style = MaterialTheme.typography.labelSmall, color = VioletSkill)
                                         }
-                                    }
-                                    if (!cmd.isBuiltIn) {
-                                        Text("server", style = MaterialTheme.typography.labelSmall, color = VioletSkill)
                                     }
                                 }
                             }
@@ -683,7 +690,7 @@ fun ChatScreen(
                                 AnimatedStopButton(onClick = { vm.interruptCurrentSession() })
                             } else {
                                 Surface(
-                                    color = if (canSend) colors.secondary else colors.secondaryContainer,
+                                    color = if (canSend) colors.primary else colors.secondaryContainer,
                                     shape = CircleShape,
                                     modifier = Modifier
                                         .size(40.dp)
@@ -699,7 +706,7 @@ fun ChatScreen(
                                         Icon(
                                             Icons.Rounded.ArrowUpward,
                                             contentDescription = "Send",
-                                            tint = if (canSend) colors.onSecondary else colors.onSurfaceVariant,
+                                            tint = if (canSend) colors.onPrimary else colors.onSurfaceVariant,
                                             modifier = Modifier.size(20.dp),
                                         )
                                     }

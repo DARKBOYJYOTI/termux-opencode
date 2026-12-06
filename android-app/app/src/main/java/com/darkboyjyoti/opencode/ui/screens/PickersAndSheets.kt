@@ -105,12 +105,25 @@ fun SessionDrawerContent(
                 .padding(horizontal = 20.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "OpenCode",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = colors.onSurface,
-            )
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "OpenCode",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onSurface,
+                )
+                state.serverInfo?.version?.takeIf { it.isNotBlank() }?.let { ver ->
+                    Text(
+                        text = "(v$ver)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 5.dp),
+                    )
+                }
+            }
 
             OutlinedTextField(
                 value = query,
@@ -256,7 +269,7 @@ fun SessionDrawerContent(
 
                 val canNewChat = !state.isBlankChat || state.screen != AppScreen.CHAT
                 Surface(
-                    color = if (canNewChat) colors.secondary else colors.secondaryContainer,
+                    color = if (canNewChat) colors.primary else colors.secondaryContainer,
                     shape = CircleShape,
                     modifier = Modifier
                         .size(46.dp)
@@ -270,7 +283,7 @@ fun SessionDrawerContent(
                         Icon(
                             Icons.Rounded.EditNote,
                             "New chat",
-                            tint = if (canNewChat) colors.onSecondary else colors.onSurfaceVariant,
+                            tint = if (canNewChat) colors.onPrimary else colors.onSurfaceVariant.copy(alpha = 0.55f),
                             modifier = Modifier.size(23.dp),
                         )
                     }
