@@ -479,6 +479,11 @@ fun TerminalScreen(
                         setBackgroundColor(android.graphics.Color.parseColor("#0B0D10"))
                         isFocusable = true
                         isFocusableInTouchMode = true
+                        isLongClickable = true
+                        setOnLongClickListener {
+                            post { selectMode = true }
+                            true
+                        }
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.allowFileAccess = true

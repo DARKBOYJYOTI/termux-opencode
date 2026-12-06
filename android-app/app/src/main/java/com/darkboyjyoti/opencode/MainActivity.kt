@@ -231,6 +231,7 @@ class MainActivity : ComponentActivity() {
                 Box(modifier = Modifier.fillMaxSize()) {
                     ModalNavigationDrawer(
                         drawerState = drawerState,
+                        gesturesEnabled = (state.screen == AppScreen.CHAT) || drawerState.isOpen,
                         drawerContent = {
                             SessionDrawerContent(
                                 state = state,

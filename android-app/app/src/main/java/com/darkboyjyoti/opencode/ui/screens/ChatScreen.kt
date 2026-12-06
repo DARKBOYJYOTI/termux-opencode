@@ -1571,7 +1571,68 @@ private fun MessageItem(
             if (!msg.errorText.isNullOrBlank()) {
                 InlineErrorBanner("Compaction failed: ${msg.errorText}")
             } else {
-                InlineWarningBanner(msg.text.ifBlank { "Context compacted" })
+                var expanded by remember(msg.id) { mutableStateOf(false) }
+                val summary = msg.warningText.orEmpty()
+                val hasSummary = summary.isNotBlank()
+                val chevDeg by animateFloatAsState(if (expanded) 90f else 0f, tween(160), label = "compact_chev")
+                Surface(
+                    color = AmberWarn.copy(alpha = 0.11f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, AmberWarn.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(16.dp))
+                        .then(if (hasSummary) Modifier.clickable { expanded = !expanded } else Modifier),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.Warning, null, tint = AmberWarn, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = msg.text.ifBlank { "Context compacted" },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = AmberWarn,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (hasSummary) {
+                                Text(
+                                    text = if (expanded) "Hide" else "Summary",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AmberWarn.copy(alpha = 0.85f),
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = if (expanded) "Collapse" else "Expand",
+                                    tint = AmberWarn,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .rotate(chevDeg),
+                                )
+                            }
+                        }
+                        AnimatedVisibility(
+                            visible = expanded && hasSummary,
+                            enter = fadeIn(tween(140)) + expandVertically(tween(180)),
+                            exit = fadeOut(tween(100)) + shrinkVertically(tween(150)),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                            ) {
+                                HorizontalDivider(color = AmberWarn.copy(alpha = 0.25f))
+                                Spacer(Modifier.height(8.dp))
+                                MarkdownText(markdown = summary)
+                            }
+                        }
+                    }
+                }
             }
         }
         "user" -> {

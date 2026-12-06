@@ -644,6 +644,7 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .statusBarsPadding()
                 .imePadding()
                 .navigationBarsPadding()
                 .padding(start = 16.dp, end = 16.dp, top = 4.dp),
@@ -878,41 +879,66 @@ fun VariantPickerSheet(state: AppUiState, vm: MainViewModel) {
 @Composable
 fun AgentPickerSheet(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = { vm.toggleAgentPicker(false) },
+        sheetState = sheetState,
         containerColor = colors.surface,
+        contentWindowInsets = { WindowInsets(0) },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Switch Agent", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-            state.agents.forEach { agent ->
-                val isSelected = agent.id == (state.currentSession?.agent ?: "build")
-                Surface(
-                    color = if (isSelected) colors.primaryContainer else colors.surfaceVariant,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, if (isSelected) colors.primary else colors.outline, RoundedCornerShape(14.dp))
-                        .clickable { vm.selectAgent(agent) },
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            "@${agent.name}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (isSelected) colors.primary else colors.onSurface,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        if (!agent.description.isNullOrBlank()) {
-                            Text(agent.description, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Switch Agent", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                Text(
+                    text = "${state.agents.size} agents",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 500.dp)
+                    .nestedScroll(rememberConsumeVerticalScroll()),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(state.agents, key = { it.id }) { agent ->
+                    val isSelected = agent.id == (state.currentSession?.agent ?: "build")
+                    Surface(
+                        color = if (isSelected) colors.primaryContainer else colors.surfaceVariant,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, if (isSelected) colors.primary else colors.outline, RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { vm.selectAgent(agent) },
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                "@${agent.name}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isSelected) colors.primary else colors.onSurface,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            if (!agent.description.isNullOrBlank()) {
+                                Text(agent.description, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            }
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
         }
     }
 }

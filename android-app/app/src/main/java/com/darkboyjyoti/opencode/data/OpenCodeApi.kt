@@ -1205,12 +1205,20 @@ class OpenCodeApi(
             )
             "compaction" -> {
                 val status = obj["status"]?.jsonPrimitive?.contentOrNull
+                val reason = obj["reason"]?.jsonPrimitive?.contentOrNull
+                val summary = obj["summary"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val err = extractStructuredError(obj["error"])
+                val title = when (status) {
+                    "failed" -> "Compaction failed"
+                    "running" -> "Compacting conversation..."
+                    else -> if (!reason.isNullOrBlank()) "Context compacted ($reason)" else "Context compacted"
+                }
                 ChatMessage(
                     id = id,
                     type = "compaction",
                     createdMs = created,
-                    text = if (status == "failed") "Compaction failed" else "Context compacted",
+                    text = title,
+                    warningText = summary.takeIf { it.isNotBlank() },
                     errorText = err,
                 )
             }
