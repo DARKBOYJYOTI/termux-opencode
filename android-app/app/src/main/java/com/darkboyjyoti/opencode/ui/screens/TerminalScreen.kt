@@ -347,12 +347,18 @@ fun TerminalScreen(
                     .background(TermBg),
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        layoutParams = android.view.ViewGroup.LayoutParams(
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
                         setBackgroundColor(android.graphics.Color.parseColor("#0B0D10"))
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.allowFileAccess = true
                         settings.allowFileAccessFromFileURLs = true
                         settings.allowUniversalAccessFromFileURLs = true
+                        settings.useWideViewPort = false
+                        settings.loadWithOverviewMode = false
                         isVerticalScrollBarEnabled = false
                         isHorizontalScrollBarEnabled = false
                         webViewClient = object : WebViewClient() {

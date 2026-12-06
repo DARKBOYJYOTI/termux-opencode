@@ -75,17 +75,29 @@ class OpenCodeApi(
     }
 
     private suspend fun executeJson(request: Request): JsonElement? = withContext(Dispatchers.IO) {
-        client.newCall(request).execute().use { resp ->
-            val bodyStr = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                val msg = runCatching {
-                    json.parseToJsonElement(bodyStr).jsonObject["message"]?.jsonPrimitive?.contentOrNull
-                }.getOrNull()
-                throw IOException("HTTP ${resp.code}: ${msg ?: bodyStr.take(200)}")
-            }
-            if (resp.code == 204 || bodyStr.isBlank()) return@withContext null
-            json.parseToJsonElement(bodyStr)
+        fun runOnce(req: Request): Pair<Int, String> =
+            client.newCall(req).execute().use { resp -> resp.code to resp.body?.string().orEmpty() }
+
+        var (code, bodyStr) = runOnce(request)
+        // If connected to a remote/PC server where the saved Termux/local directory doesn't exist,
+        // automatically retry without location[directory] so the server uses its own default location!
+        if ((code == 404 || code == 400) && request.url.queryParameter("location[directory]") != null) {
+            val cleanUrl = request.url.newBuilder()
+                .removeAllQueryParameters("location[directory]")
+                .build()
+            val retryReq = request.newBuilder().url(cleanUrl).build()
+            val retry = runOnce(retryReq)
+            code = retry.first
+            bodyStr = retry.second
         }
+        if (code !in 200..299) {
+            val msg = runCatching {
+                json.parseToJsonElement(bodyStr).jsonObject["message"]?.jsonPrimitive?.contentOrNull
+            }.getOrNull()
+            throw IOException("HTTP $code: ${msg ?: bodyStr.take(200)}")
+        }
+        if (code == 204 || bodyStr.isBlank()) return@withContext null
+        json.parseToJsonElement(bodyStr)
     }
 
     private fun locQuery(directory: String?): Map<String, String> {

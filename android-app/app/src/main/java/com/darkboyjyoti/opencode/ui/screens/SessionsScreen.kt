@@ -68,9 +68,11 @@ fun SessionsScreen(
     }
     fun folderLabelFor(session: SessionInfo): Pair<String, String?> {
         val proj = session.projectID?.let { projectById[it] }
-        val dir = proj?.worktree?.takeIf { it.isNotBlank() }
+        val dir = session.location?.directory?.takeIf { it.isNotBlank() }
+            ?: proj?.canonical?.takeIf { it.isNotBlank() }
+            ?: proj?.worktree?.takeIf { it.isNotBlank() }
         val name = proj?.name?.takeIf { it.isNotBlank() }
-            ?: dir?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: dir?.trimEnd('/', '\\')?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotBlank() }
             ?: "General"
         return name to dir
     }

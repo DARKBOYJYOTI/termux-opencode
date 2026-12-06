@@ -720,8 +720,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 skills = skillsDef.await(),
                 pendingPermissions = permsDef.await(),
                 pendingForms = formsDef.await(),
-                projects = projectsDef.await(),
-                activeWorkingDir = it.activeWorkingDir.ifBlank { it.settings.workingDirectory },
+                projects = projectsDef.await().also { /* resolved below */ },
+                activeWorkingDir = run {
+                    val projs = projectsDef.await()
+                    val urlLower = it.settings.serverUrl.lowercase()
+                    val isLocal = "127.0.0.1" in urlLower || "localhost" in urlLower
+                    val candidate = it.activeWorkingDir.ifBlank { it.settings.workingDirectory }
+                    if (!isLocal && candidate.startsWith("/data/data/com.termux")) {
+                        projs.firstOrNull()?.let { p -> p.canonical ?: p.worktree }.orEmpty()
+                    } else {
+                        candidate
+                    }
+                },
             )
         }
 
@@ -1845,14 +1855,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startNewChatInFolder(folderPath: String) {
         val clean = folderPath.trim()
         if (clean.isBlank()) return
-        val folderName = clean.trimEnd('/').substringAfterLast('/').ifBlank { clean }
+        val folderName = clean.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { clean }
         fallbackPollJob?.cancel()
         refreshJob?.cancel()
         loadMessagesJob?.cancel()
         feedback.hapticTick(_state.value.settings.hapticFeedback)
+        viewModelScope.launch { prefs.setWorkingDirectory(clean) }
         _state.update {
             it.copy(
                 activeWorkingDir = clean,
+                folderBrowsePath = clean,
                 showFolderPicker = false,
                 currentSession = null,
                 openedChatFromAllSessions = false,

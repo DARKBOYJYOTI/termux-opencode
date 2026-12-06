@@ -30,6 +30,11 @@ data class SessionTime(
     val archived: Double? = null,
 )
 
+@Serializable
+data class SessionLocation(
+    val directory: String? = null,
+)
+
 @Immutable
 @Serializable
 data class SessionInfo(
@@ -40,6 +45,7 @@ data class SessionInfo(
     val model: ModelRef? = null,
     val title: String? = null,
     val subpath: String? = null,
+    val location: SessionLocation? = null,
     val outcome: String? = null,
     val time: SessionTime = SessionTime(),
 )

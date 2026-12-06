@@ -210,13 +210,23 @@ fun SessionDrawerContent(
             }
 
             val projectById = remember(state.projects) { state.projects.associateBy { it.id } }
-            val normActiveDir = activeDir.trimEnd('/')
+            val normActiveDir = activeDir.trim().trimEnd('/', '\\')
+            fun resolveSessionDir(s: SessionInfo): String? {
+                val direct = s.location?.directory?.trim()?.trimEnd('/', '\\')
+                if (!direct.isNullOrBlank()) return direct
+                val proj = s.projectID?.let { projectById[it] }
+                val base = (proj?.canonical?.takeIf { it.isNotBlank() } ?: proj?.worktree)
+                    ?.trim()?.trimEnd('/', '\\') ?: return null
+                val sub = s.subpath?.trim('/', '\\')?.takeIf { it.isNotBlank() }
+                return if (sub != null) "$base/$sub" else base
+            }
             fun matchesActiveFolder(s: SessionInfo): Boolean {
                 if (normActiveDir.isBlank()) return true
-                val worktree = s.projectID?.let { projectById[it]?.worktree }?.trimEnd('/') ?: return false
-                val sub = s.subpath?.trim('/')?.takeIf { it.isNotBlank() }
-                val fullDir = if (sub != null) "$worktree/$sub" else worktree
-                return fullDir == normActiveDir || worktree == normActiveDir
+                val dir = resolveSessionDir(s) ?: return false
+                if (dir.equals(normActiveDir, ignoreCase = true)) return true
+                val projBase = s.projectID?.let { projectById[it] }?.let { it.canonical ?: it.worktree }
+                    ?.trim()?.trimEnd('/', '\\')
+                return projBase != null && projBase.equals(normActiveDir, ignoreCase = true)
             }
             val folderSessions = remember(recentSessions, normActiveDir, projectById) {
                 recentSessions.filter { matchesActiveFolder(it) }
@@ -1134,9 +1144,11 @@ fun FolderPickerSheet(state: AppUiState, vm: MainViewModel) {
                 Text("Recent Projects", style = MaterialTheme.typography.labelMedium, color = colors.primary)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     state.projects.take(6).forEach { proj ->
-                        val dir = proj.worktree ?: return@forEach
-                        val pName = proj.name?.ifBlank { dir.trimEnd('/').substringAfterLast('/') }
-                            ?: dir.trimEnd('/').substringAfterLast('/')
+                        val dir = proj.canonical?.takeIf { it.isNotBlank() }
+                            ?: proj.worktree?.takeIf { it.isNotBlank() }
+                            ?: return@forEach
+                        val pName = proj.name?.ifBlank { dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\') }
+                            ?: dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
                         val isActive = dir == state.activeWorkingDir
                         Surface(
                             color = if (isActive) colors.primaryContainer else colors.surfaceVariant,

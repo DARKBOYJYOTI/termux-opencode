@@ -98,6 +98,13 @@ class AppPrefs(private val context: Context) {
         }
     }
 
+    suspend fun setWorkingDirectory(dir: String) {
+        val clean = dir.trim()
+        if (clean.isNotBlank()) {
+            context.dataStore.edit { it[Keys.WORKING_DIR] = clean }
+        }
+    }
+
     suspend fun setAutoStart(enabled: Boolean) = context.dataStore.edit { it[Keys.AUTO_START] = enabled }
     suspend fun setThemeMode(mode: ThemeMode) = context.dataStore.edit { it[Keys.THEME_MODE] = mode.name }
     suspend fun setColorTheme(theme: ColorTheme) = context.dataStore.edit { it[Keys.COLOR_THEME] = theme.name }
