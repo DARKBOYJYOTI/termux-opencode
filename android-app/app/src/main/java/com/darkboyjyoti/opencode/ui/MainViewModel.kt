@@ -57,7 +57,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 
-enum class AppScreen { CHAT, MCPS, SKILLS, TERMINAL, SETTINGS, CONNECT, SESSIONS, FOLDERS }
+enum class AppScreen { CHAT, MCPS, SKILLS, TERMINAL, SETTINGS, CONNECT, SESSIONS, FOLDERS, DIFF }
 enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED }
 enum class SetupStep {
     NONE,
@@ -103,6 +103,8 @@ data class AppUiState(
     val pendingPermissions: List<PermissionRequest> = emptyList(),
     val pendingForms: List<PendingForm> = emptyList(),
     val sessionDiffs: List<FileDiffInfo> = emptyList(),
+    val vcsDiffs: List<FileDiffInfo> = emptyList(),
+    val isLoadingDiffs: Boolean = false,
     val showDiffSheet: Boolean = false,
     val showModelPicker: Boolean = false,
     val showAgentPicker: Boolean = false,
@@ -415,6 +417,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             AppScreen.CONNECT -> if (st.connection == ConnectionState.CONNECTED && st.integrations.isEmpty()) refreshOpenCodeSettings()
             AppScreen.SESSIONS -> if (st.sessions.isEmpty()) refreshSessionsOnly()
             AppScreen.FOLDERS -> Unit
+            AppScreen.DIFF -> Unit
             AppScreen.CHAT -> Unit
         }
     }
@@ -1286,10 +1289,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSessionDiff() {
-        val sid = _state.value.currentSession?.id ?: return
+        _state.update { it.copy(screen = AppScreen.DIFF, showDiffSheet = false) }
+        refreshDiffs()
+    }
+
+    fun refreshDiffs() {
         viewModelScope.launch {
-            val diffs = runCatching { api.getSessionDiff(sid) }.getOrDefault(emptyList())
-            _state.update { it.copy(sessionDiffs = diffs, showDiffSheet = true) }
+            _state.update { it.copy(isLoadingDiffs = true) }
+            try {
+                val sid = _state.value.currentSession?.id
+                val dir = effectiveDir()
+                val sessionDiffDef = async {
+                    if (sid == null) return@async emptyList()
+                    val userMsgs = _state.value.messages.filter { it.type == "user" && !it.id.startsWith("local_") }
+                    val firstId = userMsgs.firstOrNull()?.id
+                    val lastId = userMsgs.lastOrNull()?.id
+                    // Fetch full session diff from first user turn -> latest user turn (instead of only the very last turn!)
+                    val full = if (firstId != null) {
+                        runCatching { api.getSessionDiff(sid, fromMessageId = firstId, toMessageId = lastId) }
+                            .getOrDefault(emptyList())
+                    } else emptyList()
+                    full.ifEmpty {
+                        runCatching { api.getSessionDiff(sid) }.getOrDefault(emptyList())
+                    }
+                }
+                val vcsDiffDef = async {
+                    runCatching { api.getVcsDiff(directory = dir, mode = "git") }.getOrDefault(emptyList())
+                }
+                _state.update {
+                    it.copy(
+                        sessionDiffs = sessionDiffDef.await(),
+                        vcsDiffs = vcsDiffDef.await(),
+                    )
+                }
+            } finally {
+                _state.update { it.copy(isLoadingDiffs = false) }
+            }
         }
     }
 
@@ -1885,9 +1920,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val shellTabCwds = mutableMapOf<String, String>()
     private val shellTabHistory = mutableMapOf<String, MutableList<String>>()
     private val shellTabHistIdx = mutableMapOf<String, Int>()
+    private val shellTabInputBuf = mutableMapOf<String, StringBuilder>()
     private val activeShellRunIds = mutableMapOf<String, String>()
     private var ptyUnsupportedOnServer = false
     private var terminalInitJob: Job? = null
+
+    private fun shellPromptFor(tabId: String): String {
+        val dir = shellTabCwds[tabId].orEmpty().ifBlank { effectiveDir() }
+        val shortDir = dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "~" }
+        return "\u001B[32m$shortDir $\u001B[0m "
+    }
 
     fun ensureTerminalReady() {
         if (_state.value.connection != ConnectionState.CONNECTED) return
@@ -1918,8 +1960,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         shellTabCwds[tabId] = resolvedDir
         shellTabHistory[tabId] = mutableListOf()
         shellTabHistIdx[tabId] = -1
-        val displayDir = resolvedDir.ifBlank { "~" }
-        val welcome = "\u001B[32m● Shell #$idx ready\u001B[0m \u001B[90m($displayDir)\u001B[0m\r\n"
+        shellTabInputBuf[tabId] = StringBuilder()
+        val welcome = shellPromptFor(tabId)
         val session = PtyInfo(
             id = tabId,
             title = "sh-$idx",
@@ -2037,29 +2079,84 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleShellTabInput(tabId: String, data: String) {
-        // Handle CTRL+C (\u0003) -> kill running shell process
+        val buf = shellTabInputBuf.getOrPut(tabId) { StringBuilder() }
+
+        // CTRL+C (\u0003) -> kill running process or cancel current typed line
         if (data == "\u0003") {
             val runningId = activeShellRunIds.remove(tabId)
-            appendPtyChunk(tabId, "^C\n")
+            buf.clear()
+            appendPtyChunk(tabId, "^C\r\n${shellPromptFor(tabId)}")
             if (runningId != null) {
                 viewModelScope.launch { api.killShell(runningId, effectiveDir()) }
             }
             return
         }
-        // Handle CTRL+L (\u000C) -> clear screen
+        // CTRL+L (\u000C) -> clear screen and show prompt
         if (data == "\u000C") {
-            clearActivePtyOutput()
+            val curTyped = buf.toString()
+            _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (tabId to "${shellPromptFor(tabId)}$curTyped")) }
             return
         }
-        // Handle CTRL+D (\u0004) -> close tab
+        // CTRL+U (\u0015) -> erase current line
+        if (data == "\u0015") {
+            buf.clear()
+            appendPtyChunk(tabId, "\r\u001B[K${shellPromptFor(tabId)}")
+            return
+        }
+        // CTRL+D (\u0004) -> close tab if line empty
         if (data == "\u0004") {
-            closePtySession(tabId)
+            if (buf.isEmpty()) closePtySession(tabId)
             return
         }
-        val cmd = data.trimEnd('\r', '\n').trim()
-        if (cmd.isEmpty()) return
-        if (cmd == "clear") {
-            clearActivePtyOutput()
+        // Up / Down arrow -> recall command history right on the prompt line
+        if (data == "\u001B[A" || data == "\u001B[B") {
+            val recalled = navigateShellHistory(up = (data == "\u001B[A")) ?: return
+            buf.clear()
+            buf.append(recalled)
+            appendPtyChunk(tabId, "\r\u001B[K${shellPromptFor(tabId)}$recalled")
+            return
+        }
+        // Ignore other escape sequences (Left/Right/Home/End/PgUp/PgDn) in fallback line editor
+        if (data.startsWith("\u001B")) return
+
+        // Process character-by-character so direct keyboard typing, Backspace, Enter, and multi-char Paste all work smoothly!
+        val echoOut = StringBuilder()
+        var pendingCommand: String? = null
+        for (ch in data) {
+            when (ch) {
+                '\u007F', '\b' -> {
+                    if (buf.isNotEmpty()) {
+                        buf.deleteCharAt(buf.length - 1)
+                        echoOut.append("\b \b")
+                    }
+                }
+                '\r', '\n' -> {
+                    echoOut.append("\r\n")
+                    pendingCommand = buf.toString().trim()
+                    buf.clear()
+                }
+                '\t' -> {
+                    buf.append("  ")
+                    echoOut.append("  ")
+                }
+                else -> {
+                    if (ch >= ' ') {
+                        buf.append(ch)
+                        echoOut.append(ch)
+                    }
+                }
+            }
+        }
+        if (echoOut.isNotEmpty()) {
+            appendPtyChunk(tabId, echoOut.toString())
+        }
+        val cmd = pendingCommand ?: return
+        if (cmd.isEmpty()) {
+            appendPtyChunk(tabId, shellPromptFor(tabId))
+            return
+        }
+        if (cmd == "clear" || cmd == "cls") {
+            _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (tabId to shellPromptFor(tabId))) }
             return
         }
         if (cmd == "exit") {
@@ -2072,8 +2169,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         shellTabHistIdx[tabId] = -1
 
         val curDir = shellTabCwds[tabId].orEmpty().ifBlank { effectiveDir() }
-        val shortDir = curDir.substringAfterLast('/').ifBlank { "~" }
-        appendPtyChunk(tabId, "\u001B[32m$shortDir $\u001B[0m $cmd\r\n")
 
         viewModelScope.launch {
             val pwdMarker = "__OC_PWD_MARKER__"
@@ -2126,7 +2221,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         if (statusInfo?.exitCode != null && statusInfo.exitCode != 0) {
                             appendPtyChunk(tabId, "\r\n\u001B[31m[exit ${statusInfo.exitCode}]\u001B[0m\r\n")
-                        } else if (!rawBuf.endsWith("\n")) {
+                        } else if (rawBuf.isNotEmpty() && !rawBuf.endsWith("\n")) {
                             appendPtyChunk(tabId, "\r\n")
                         }
                         break
@@ -2142,15 +2237,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ?.trim()
                 if (!newPwd.isNullOrBlank()) {
                     shellTabCwds[tabId] = newPwd
-                    val folderTag = newPwd.trimEnd('/').substringAfterLast('/').ifBlank { "sh" }
+                    val folderTag = newPwd.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "sh" }
                     _state.update { st ->
                         st.copy(ptySessions = st.ptySessions.map {
                             if (it.id == tabId) it.copy(cwd = newPwd, title = folderTag) else it
                         })
                     }
                 }
+                appendPtyChunk(tabId, shellPromptFor(tabId))
             }.onFailure { e ->
-                appendPtyChunk(tabId, "\u001B[31mError: ${e.message}\u001B[0m\r\n")
+                appendPtyChunk(tabId, "\u001B[31mError: ${e.message}\u001B[0m\r\n${shellPromptFor(tabId)}")
             }
         }
     }

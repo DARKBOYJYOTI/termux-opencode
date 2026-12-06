@@ -67,11 +67,11 @@ import com.darkboyjyoti.opencode.ui.screens.AgentPickerSheet
 import com.darkboyjyoti.opencode.ui.screens.ChatScreen
 import com.darkboyjyoti.opencode.ui.screens.ClaudeBottomNavBar
 import com.darkboyjyoti.opencode.ui.screens.ConnectScreen
-import com.darkboyjyoti.opencode.ui.screens.DiffViewerSheet
 import com.darkboyjyoti.opencode.ui.screens.FolderPickerScreen
 import com.darkboyjyoti.opencode.ui.screens.McpScreen
 import com.darkboyjyoti.opencode.ui.screens.ModelPickerSheet
 import com.darkboyjyoti.opencode.ui.screens.PermissionSheet
+import com.darkboyjyoti.opencode.ui.screens.SessionDiffScreen
 import com.darkboyjyoti.opencode.ui.screens.SessionDrawerContent
 import com.darkboyjyoti.opencode.ui.screens.SessionsScreen
 import com.darkboyjyoti.opencode.ui.screens.SettingsScreen
@@ -93,6 +93,7 @@ private fun AppScreen.tabOrder(): Int = when (this) {
     AppScreen.SESSIONS -> 5
     AppScreen.CONNECT -> 6
     AppScreen.FOLDERS -> 7
+    AppScreen.DIFF -> 8
 }
 
 class MainActivity : ComponentActivity() {
@@ -322,6 +323,10 @@ class MainActivity : ComponentActivity() {
                                             state = state,
                                             vm = vm,
                                         )
+                                        AppScreen.DIFF -> SessionDiffScreen(
+                                            state = state,
+                                            vm = vm,
+                                        )
                                     }
                                 }
 
@@ -379,9 +384,6 @@ class MainActivity : ComponentActivity() {
                 }
                 if (state.showVariantPicker) {
                     VariantPickerSheet(state = state, vm = vm)
-                }
-                if (state.showDiffSheet) {
-                    DiffViewerSheet(state = state, vm = vm)
                 }
                 if (state.showUndoPicker) {
                     UndoPickerSheet(state = state, vm = vm)

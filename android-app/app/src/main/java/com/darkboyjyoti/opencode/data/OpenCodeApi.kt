@@ -321,8 +321,29 @@ class OpenCodeApi(
         return arr.mapNotNull { parseMessage(it.jsonObject) }.reversed()
     }
 
-    suspend fun getSessionDiff(sessionId: String): List<FileDiffInfo> {
-        val el = executeJson(buildRequest("/api/session/$sessionId/diff").get().build()) ?: return emptyList()
+    suspend fun getSessionDiff(
+        sessionId: String,
+        fromMessageId: String? = null,
+        toMessageId: String? = null,
+        contextLines: Int = 3,
+    ): List<FileDiffInfo> {
+        val q = mutableMapOf("context" to contextLines.toString())
+        if (!fromMessageId.isNullOrBlank()) q["from"] = fromMessageId
+        if (!toMessageId.isNullOrBlank()) q["to"] = toMessageId
+        val el = executeJson(buildRequest("/api/session/$sessionId/diff", q).get().build()) ?: return emptyList()
+        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<FileDiffInfo>(it) }.getOrNull() }
+    }
+
+    suspend fun getVcsDiff(
+        directory: String? = null,
+        mode: String = "git",
+        contextLines: Int = 3,
+    ): List<FileDiffInfo> {
+        val q = locQuery(directory).toMutableMap()
+        q["mode"] = mode
+        q["context"] = contextLines.toString()
+        val el = executeJson(buildRequest("/api/vcs/diff", q).get().build()) ?: return emptyList()
         val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
         return arr.mapNotNull { runCatching { json.decodeFromJsonElement<FileDiffInfo>(it) }.getOrNull() }
     }

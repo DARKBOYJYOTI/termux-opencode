@@ -145,6 +145,7 @@ data class PermissionRequest(
 data class FileDiffInfo(
     val file: String = "",
     val path: String = "",
+    val status: String? = null,
     val before: String? = null,
     val after: String? = null,
     val patch: String? = null,

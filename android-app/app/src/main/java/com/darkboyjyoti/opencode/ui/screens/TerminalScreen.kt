@@ -31,16 +31,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -58,10 +58,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -76,6 +75,8 @@ private val TermBg = Color(0xFF0B0D10)
 private val TermBarBg = Color(0xFF12151A)
 private val TermKeyBg = Color(0xFF1A1E26)
 private val TermTextDefault = Color(0xFFE6EDF3)
+
+private val ANSI_STRIP_REGEX = Regex("\u001B\\[[0-9;?]*[A-Za-z]|\u001B\\][^\u0007\u001B]*(\u0007|\u001B\\\\)|\u0007")
 
 private enum class ModKeyState { OFF, LATCHED, LOCKED }
 
@@ -121,10 +122,10 @@ fun TerminalScreen(
 ) {
     val colors = MaterialTheme.colorScheme
     val clipboard = LocalClipboardManager.current
-    var commandInput by remember { mutableStateOf("") }
     var ctrlState by remember { mutableStateOf(ModKeyState.OFF) }
     var altState by remember { mutableStateOf(ModKeyState.OFF) }
     var shiftState by remember { mutableStateOf(ModKeyState.OFF) }
+    var selectMode by remember { mutableStateOf(false) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var xtermReady by remember { mutableStateOf(false) }
@@ -132,7 +133,6 @@ fun TerminalScreen(
     var renderedLength by remember { mutableIntStateOf(0) }
 
     val activePtyId = state.activePtyId
-    val isShellMode = activePtyId?.startsWith("shell_") == true
     val rawOutput = activePtyId?.let { state.ptyOutputs[it] }.orEmpty()
 
     LaunchedEffect(Unit) {
@@ -140,7 +140,8 @@ fun TerminalScreen(
     }
 
     // Stream incremental chunks or full reset into xterm.js WebView
-    LaunchedEffect(xtermReady, activePtyId, rawOutput) {
+    LaunchedEffect(xtermReady, activePtyId, rawOutput, selectMode) {
+        if (selectMode) return@LaunchedEffect
         val wv = webViewRef ?: return@LaunchedEffect
         if (!xtermReady || activePtyId == null) return@LaunchedEffect
         if (renderedPtyId != activePtyId || rawOutput.length < renderedLength) {
@@ -171,12 +172,6 @@ fun TerminalScreen(
     }
 
     fun sendArrow(code: Char) {
-        if (isShellMode && (code == 'A' || code == 'B') && ctrlState == ModKeyState.OFF && altState == ModKeyState.OFF) {
-            val recalled = vm.navigateShellHistory(up = (code == 'A'))
-            if (recalled != null) commandInput = recalled
-            consumeLatchedModifiers()
-            return
-        }
         val mod = xtermModCode()
         val seq = if (mod > 1) "\u001B[1;${mod}$code" else "\u001B[$code"
         consumeLatchedModifiers()
@@ -202,12 +197,6 @@ fun TerminalScreen(
         vm.sendPtyInput(out)
     }
 
-    val activeModLabel = buildString {
-        if (ctrlState != ModKeyState.OFF) append(if (ctrlState == ModKeyState.LOCKED) "CTRL●+" else "CTRL+")
-        if (altState != ModKeyState.OFF) append(if (altState == ModKeyState.LOCKED) "ALT●+" else "ALT+")
-        if (shiftState != ModKeyState.OFF) append(if (shiftState == ModKeyState.LOCKED) "SHIFT●+" else "SHIFT+")
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -215,24 +204,24 @@ fun TerminalScreen(
             .statusBarsPadding()
             .imePadding(),
     ) {
-        // Top Header + Multi-Session Tabs ([1], [2], +)
+        // Top Header + Multi-Session Tabs ([1], [2], +) + Select / Paste / Clear
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(TermBarBg)
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(34.dp)
                     .clip(CircleShape)
                     .background(TermKeyBg)
                     .clickable(onClick = onOpenDrawer),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Menu, "Menu", tint = TermTextDefault, modifier = Modifier.size(19.dp))
+                Icon(Icons.Rounded.Menu, "Menu", tint = TermTextDefault, modifier = Modifier.size(18.dp))
             }
 
             Row(
@@ -253,7 +242,10 @@ fun TerminalScreen(
                                 color = if (isActive) colors.primary else Color(0xFF282E38),
                                 shape = RoundedCornerShape(10.dp),
                             )
-                            .clickable { vm.selectPtySession(pty.id) }
+                            .clickable {
+                                selectMode = false
+                                vm.selectPtySession(pty.id)
+                            }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -284,36 +276,61 @@ fun TerminalScreen(
 
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(30.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(TermKeyBg)
                         .border(1.dp, Color(0xFF282E38), RoundedCornerShape(10.dp))
-                        .clickable { vm.createPtySession() },
+                        .clickable {
+                            selectMode = false
+                            vm.createPtySession()
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Add, "New Terminal Session", tint = TermTextDefault, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Add, "New Terminal Session", tint = TermTextDefault, modifier = Modifier.size(17.dp))
                 }
+            }
+
+            // Native Android Text Selection / Copy Mode toggle
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(if (selectMode) colors.primary else TermKeyBg)
+                    .clickable {
+                        selectMode = !selectMode
+                        if (!selectMode) {
+                            renderedLength = 0
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SelectAll,
+                    contentDescription = "Select text",
+                    tint = if (selectMode) Color.White else Color(0xFFB1BAC4),
+                    modifier = Modifier.size(16.dp),
+                )
             }
 
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(32.dp)
                     .clip(CircleShape)
                     .background(TermKeyBg)
                     .clickable {
                         val pasted = clipboard.getText()?.text
                         if (!pasted.isNullOrEmpty()) {
-                            if (isShellMode) commandInput += pasted else vm.sendPtyInput(pasted)
+                            vm.sendPtyInput(pasted)
                         }
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.ContentPaste, "Paste", tint = Color(0xFFB1BAC4), modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.ContentPaste, "Paste", tint = Color(0xFFB1BAC4), modifier = Modifier.size(15.dp))
             }
 
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(32.dp)
                     .clip(CircleShape)
                     .background(TermKeyBg)
                     .clickable {
@@ -323,11 +340,11 @@ fun TerminalScreen(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.DeleteSweep, "Clear", tint = Color(0xFFB1BAC4), modifier = Modifier.size(17.dp))
+                Icon(Icons.Rounded.DeleteSweep, "Clear", tint = Color(0xFFB1BAC4), modifier = Modifier.size(16.dp))
             }
         }
 
-        // Real xterm.js Terminal Viewport (JetBrains Mono + FitAddon + Full VT100/ANSI)
+        // Pure Full-Screen xterm.js Terminal Viewport OR Native Text-Selection Overlay
         if (state.ptySessions.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -355,6 +372,95 @@ fun TerminalScreen(
                         Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("New Terminal Session")
+                    }
+                }
+            }
+        } else if (selectMode) {
+            val cleanTranscript = remember(rawOutput) {
+                rawOutput
+                    .replace("\r\n", "\n")
+                    .replace("\r", "\n")
+                    .replace(ANSI_STRIP_REGEX, "")
+            }
+            val selScroll = rememberScrollState()
+            LaunchedEffect(cleanTranscript.length) {
+                selScroll.scrollTo(selScroll.maxValue)
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(TermBg),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF161B22))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Select text · Long-press & drag handles",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.primary,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            color = TermKeyBg,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    clipboard.setText(AnnotatedString(cleanTranscript))
+                                    vm.showToast("Terminal output copied")
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, null, tint = TermTextDefault, modifier = Modifier.size(13.dp))
+                                Text("Copy All", style = MaterialTheme.typography.labelSmall, color = TermTextDefault)
+                            }
+                        }
+                        Surface(
+                            color = colors.primary,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    selectMode = false
+                                    renderedLength = 0
+                                },
+                        ) {
+                            Text(
+                                text = "Done",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(selScroll)
+                        .padding(10.dp),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = cleanTranscript.ifBlank { "(empty)" },
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = MonoFontFamily,
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.5.sp,
+                            ),
+                            color = TermTextDefault,
+                        )
                     }
                 }
             }
@@ -393,12 +499,10 @@ fun TerminalScreen(
                                 onReady = { post { xtermReady = true } },
                                 onData = { data ->
                                     post {
-                                        if (!isShellMode) {
-                                            if (ctrlState != ModKeyState.OFF || altState != ModKeyState.OFF || shiftState != ModKeyState.OFF) {
-                                                sendKey(data)
-                                            } else {
-                                                vm.sendPtyInput(data)
-                                            }
+                                        if (ctrlState != ModKeyState.OFF || altState != ModKeyState.OFF || shiftState != ModKeyState.OFF) {
+                                            sendKey(data)
+                                        } else {
+                                            vm.sendPtyInput(data)
                                         }
                                     }
                                 },
@@ -418,84 +522,7 @@ fun TerminalScreen(
             )
         }
 
-        // Direct command input row (shown only in non-interactive /api/shell fallback mode;
-        // real PTY mode types directly inside xterm.js like Termux!)
-        if (isShellMode) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(TermBarBg)
-                .border(1.dp, Color(0xFF21262D))
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = activeModLabel.ifEmpty { "$" },
-                style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily),
-                color = if (activeModLabel.isNotEmpty()) AmberWarn else EmeraldOk,
-                fontWeight = FontWeight.Bold,
-            )
-            BasicTextField(
-                value = commandInput,
-                onValueChange = { next ->
-                    val ctrlOrAlt = ctrlState != ModKeyState.OFF || altState != ModKeyState.OFF
-                    if (ctrlOrAlt && next.length == 1) {
-                        sendKey(next)
-                        commandInput = ""
-                    } else if (shiftState != ModKeyState.OFF && next.length > commandInput.length) {
-                        val added = next.substring(commandInput.length)
-                        commandInput += added.uppercase()
-                        if (shiftState == ModKeyState.LATCHED) shiftState = ModKeyState.OFF
-                    } else {
-                        commandInput = next
-                    }
-                },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = MonoFontFamily,
-                    fontSize = 14.sp,
-                    color = TermTextDefault,
-                ),
-                cursorBrush = SolidColor(EmeraldOk),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(
-                    onSend = {
-                        vm.sendPtyInput("$commandInput\r")
-                        commandInput = ""
-                    },
-                ),
-                modifier = Modifier.weight(1f),
-                decorationBox = { inner ->
-                    if (commandInput.isEmpty()) {
-                        Text(
-                            text = if (ctrlState != ModKeyState.OFF) "Tap key (c, d, l, z) · Long-press locks" else "Type command & press Enter...",
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                            color = Color(0xFF6E7681),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    inner()
-                },
-            )
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(colors.primary)
-                    .clickable {
-                        vm.sendPtyInput("$commandInput\r")
-                        commandInput = ""
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.Send, "Run", tint = Color.White, modifier = Modifier.size(16.dp))
-            }
-        }
-        }
-
-        // Authentic 2-Row Extra Keys Bar (with SHIFT + Tap=Latch / LongPress=Lock)
+        // Authentic 2-Row Termux Extra Keys Bar (with SHIFT + Tap=Latch / LongPress=Lock)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -508,12 +535,8 @@ fun TerminalScreen(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 TermExtraKey("ESC", Modifier.weight(1f)) { sendKey("\u001B") }
-                TermExtraKey("/", Modifier.weight(1f)) {
-                    if (isShellMode) commandInput += "/" else sendKey("/")
-                }
-                TermExtraKey("-", Modifier.weight(1f)) {
-                    if (isShellMode) commandInput += "-" else sendKey("-")
-                }
+                TermExtraKey("/", Modifier.weight(1f)) { sendKey("/") }
+                TermExtraKey("-", Modifier.weight(1f)) { sendKey("-") }
                 TermExtraKey("HOME", Modifier.weight(1f)) { sendKey("\u001B[H") }
                 TermExtraKey("↑", Modifier.weight(1f)) { sendArrow('A') }
                 TermExtraKey("END", Modifier.weight(1f)) { sendKey("\u001B[F") }

@@ -1218,10 +1218,9 @@ private fun TypingIndicatorRow(
                 modifier = Modifier.weight(1f, fill = false),
             )
         }
-        Spacer(Modifier.weight(1f))
         CircularProgressIndicator(
-            modifier = Modifier.size(14.dp),
-            strokeWidth = 1.8.dp,
+            modifier = Modifier.size(13.dp),
+            strokeWidth = 1.6.dp,
             color = colors.primary,
         )
     }
@@ -1836,10 +1835,9 @@ private fun MessageItem(
                         )
                     }
                     if (msg.isStreaming) {
-                        Spacer(Modifier.weight(1f))
                         CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 1.8.dp,
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 1.6.dp,
                             color = colors.primary,
                         )
                     }
