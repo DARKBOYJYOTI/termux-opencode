@@ -222,16 +222,19 @@ fun ChatScreen(
     }
 
     // Guaranteed scroll to absolute bottom when opening a session or receiving new messages
-    LaunchedEffect(state.currentSession?.id, state.isLoadingMessages, state.messages.size) {
-        if (!state.isLoadingMessages && userPinnedToBottom && state.messages.isNotEmpty()) {
+    LaunchedEffect(state.currentSession?.id, state.isLoadingMessages, state.messages.size, hasLiveItem) {
+        if (!state.isLoadingMessages && userPinnedToBottom && (state.messages.isNotEmpty() || hasLiveItem)) {
             delay(35)
-            listState.scrollToItem(bottomAnchorIndex)
+            if (userPinnedToBottom && !listState.isScrollInProgress) {
+                listState.scrollToItem(bottomAnchorIndex)
+            }
         }
     }
 
-    LaunchedEffect(state.streamingText.length, state.streamingReasoning.length) {
-        if (userPinnedToBottom && !listState.isScrollInProgress && (state.streamingText.isNotEmpty() || state.streamingReasoning.isNotEmpty())) {
-            delay(80)
+    // Only follow visible text streaming (not collapsed reasoning deltas) so the viewport stays rock-steady
+    LaunchedEffect(state.streamingText.length) {
+        if (userPinnedToBottom && !listState.isScrollInProgress && state.streamingText.isNotEmpty()) {
+            delay(100)
             if (userPinnedToBottom && !listState.isScrollInProgress) {
                 listState.scrollToItem(bottomAnchorIndex)
             }
@@ -364,9 +367,7 @@ fun ChatScreen(
                                     .nestedScroll(nestedScrollConnection),
                             ) {
                                 items(state.messages, key = { it.id }) { msg ->
-                                    Box(modifier = Modifier.animateItem()) {
-                                        MessageItem(msg = msg, showReasoning = state.settings.showReasoning)
-                                    }
+                                    MessageItem(msg = msg, showReasoning = state.settings.showReasoning)
                                 }
                                 if (hasLiveItem) {
                                     item(key = "live_stream") {

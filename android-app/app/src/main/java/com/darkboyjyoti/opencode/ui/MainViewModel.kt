@@ -517,15 +517,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun startActivePollingFallback(sessionId: String) {
         fallbackPollJob?.cancel()
         fallbackPollJob = viewModelScope.launch {
-            // Give SSE a moment to deliver real-time deltas first
-            delay(1500)
+            // Give SSE plenty of room to stream cleanly without mid-stream list replacements
+            delay(3000)
             var idleChecks = 0
             while (isActive && _state.value.currentSession?.id == sessionId) {
                 val active = runCatching { api.getActiveSessionIds() }.getOrDefault(emptySet())
                 val isStillActive = sessionId in active
-                val sseQuiet = System.currentTimeMillis() - lastSseEventMs > 1800L
+                val sseQuiet = System.currentTimeMillis() - lastSseEventMs > 4500L
 
-                if (sseQuiet || !isStillActive) {
+                if (!isStillActive || sseQuiet) {
                     loadMessages(sessionId)
                 }
 
@@ -545,7 +545,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     idleChecks = 0
                 }
-                delay(1200)
+                delay(1500)
             }
         }
     }
