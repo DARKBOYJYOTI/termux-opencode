@@ -1225,86 +1225,41 @@ private fun TypingIndicatorRow(
     modelId: String?,
 ) {
     val colors = MaterialTheme.colorScheme
-    val transition = rememberInfiniteTransition(label = "typing_wave")
-    val y1 by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = -5f,
-        animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
-        label = "y1",
-    )
-    val y2 by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = -5f,
-        animationSpec = infiniteRepeatable(tween(420, delayMillis = 130), RepeatMode.Reverse),
-        label = "y2",
-    )
-    val y3 by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = -5f,
-        animationSpec = infiniteRepeatable(tween(420, delayMillis = 260), RepeatMode.Reverse),
-        label = "y3",
-    )
-    val a1 by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
-        label = "a1",
-    )
-    val a2 by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(420, delayMillis = 130), RepeatMode.Reverse),
-        label = "a2",
-    )
-    val a3 by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(420, delayMillis = 260), RepeatMode.Reverse),
-        label = "a3",
-    )
-
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 2.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(colors.primary)
-            )
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(colors.primary)
+        )
+        Text(
+            text = agent,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.primary,
+            fontWeight = FontWeight.SemiBold,
+        )
+        modelId?.let {
             Text(
-                text = agent,
+                text = "· $it",
                 style = MaterialTheme.typography.labelSmall,
-                color = colors.primary,
-                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
-            modelId?.let {
-                Text("· $it", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-            }
         }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
-        ) {
-            listOf(y1 to a1, y2 to a2, y3 to a3).forEach { (dy, alphaVal) ->
-                Box(
-                    modifier = Modifier
-                        .offset(y = dy.dp)
-                        .size(8.dp)
-                        .alpha(alphaVal)
-                        .clip(CircleShape)
-                        .background(colors.primary)
-                )
-            }
-        }
+        Spacer(Modifier.weight(1f))
+        CircularProgressIndicator(
+            modifier = Modifier.size(14.dp),
+            strokeWidth = 1.8.dp,
+            color = colors.primary,
+        )
     }
 }
 
@@ -1824,8 +1779,12 @@ private fun MessageItem(
                         )
                     }
                     if (msg.isStreaming) {
-                        Spacer(Modifier.width(4.dp))
-                        OCWaveIndicator(active = true)
+                        Spacer(Modifier.weight(1f))
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 1.8.dp,
+                            color = colors.primary,
+                        )
                     }
                 }
 
@@ -1920,57 +1879,34 @@ private fun formatTokenCount(tokens: Int): String = when {
 }
 
 @Composable
-private fun OCWaveIndicator(active: Boolean) {
+private fun DotsWaveIndicator() {
     val colors = MaterialTheme.colorScheme
-    if (!active) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(1.5.dp),
-        ) {
-            Text(
-                text = "OC",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = MonoFontFamily,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                ),
-                color = colors.primary.copy(alpha = 0.85f),
-            )
-        }
-        return
-    }
-    // Smooth wave across "O" · · · "C" dots
-    val transition = rememberInfiniteTransition(label = "oc_wave")
+    val transition = rememberInfiniteTransition(label = "dots_wave")
     val phase by transition.animateFloat(
         initialValue = 0f,
-        targetValue = 6f,
+        targetValue = 5f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            animation = tween(durationMillis = 1050, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "oc_phase",
+        label = "dots_phase",
     )
-    val glyphs = listOf("O", "•", "•", "•", "C")
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        glyphs.forEachIndexed { idx, ch ->
-            val dist = kotlin.math.abs(((phase - idx) % 6f + 6f) % 6f)
-            val closeness = (1f - (dist.coerceAtMost(6f - dist) / 1.8f)).coerceIn(0f, 1f)
-            val dy = -3.2f * closeness
-            val alphaVal = 0.35f + 0.65f * closeness
-            Text(
-                text = ch,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = MonoFontFamily,
-                    fontSize = if (ch == "•") 10.sp else 11.sp,
-                    fontWeight = FontWeight.Bold,
-                ),
-                color = colors.primary,
+        for (idx in 0 until 5) {
+            val dist = kotlin.math.abs(((phase - idx) % 5f + 5f) % 5f)
+            val closeness = (1f - (dist.coerceAtMost(5f - dist) / 1.6f)).coerceIn(0f, 1f)
+            val dy = -3.0f * closeness
+            val alphaVal = 0.3f + 0.7f * closeness
+            Box(
                 modifier = Modifier
                     .offset(y = dy.dp)
-                    .alpha(alphaVal),
+                    .size(4.5.dp)
+                    .alpha(alphaVal)
+                    .clip(CircleShape)
+                    .background(colors.primary),
             )
         }
     }
@@ -2039,11 +1975,9 @@ private fun GroupedStepsAccordion(
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             if (isActive) {
-                OCWaveIndicator(active = true)
+                DotsWaveIndicator()
             } else if (hasError) {
                 Icon(Icons.Rounded.Error, null, tint = CoralError, modifier = Modifier.size(15.dp))
-            } else {
-                OCWaveIndicator(active = false)
             }
 
             Text(
