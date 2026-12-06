@@ -68,18 +68,11 @@ val InterFontFamily = FontFamily(
     ),
 )
 
-@OptIn(ExperimentalTextApi::class)
 val MonoFontFamily = FontFamily(
-    Font(
-        resId = R.font.jetbrains_mono_variable,
-        weight = FontWeight.Normal,
-        variationSettings = FontVariation.Settings(FontVariation.weight(400)),
-    ),
-    Font(
-        resId = R.font.jetbrains_mono_variable,
-        weight = FontWeight.Medium,
-        variationSettings = FontVariation.Settings(FontVariation.weight(500)),
-    ),
+    Font(resId = R.font.jetbrains_mono_regular, weight = FontWeight.Normal),
+    Font(resId = R.font.jetbrains_mono_medium, weight = FontWeight.Medium),
+    Font(resId = R.font.jetbrains_mono_semibold, weight = FontWeight.SemiBold),
+    Font(resId = R.font.jetbrains_mono_bold, weight = FontWeight.Bold),
 )
 
 private val ClaudeDarkScheme = darkColorScheme(

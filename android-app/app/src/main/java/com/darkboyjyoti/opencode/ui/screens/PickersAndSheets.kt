@@ -209,11 +209,22 @@ fun SessionDrawerContent(
                 }
             }
 
-            // Fixed non-scrolling header: always stays pinned above the scrollable sessions list
+            val normActiveDir = activeDir.trimEnd('/')
+            val folderSessions = remember(recentSessions, normActiveDir) {
+                if (normActiveDir.isBlank()) recentSessions
+                else recentSessions.filter { it.directory?.trimEnd('/') == normActiveDir }
+            }
+            val otherFolderSessions = remember(recentSessions, normActiveDir) {
+                if (normActiveDir.isBlank()) emptyList()
+                else recentSessions.filter { it.directory?.trimEnd('/') != normActiveDir }
+            }
+
+            // Fixed non-scrolling header: highlights active folder chats first
             Text(
-                text = "Recents",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
+                text = if (normActiveDir.isNotBlank()) "In $folderDisplay (${folderSessions.size})" else "Recents",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.primary,
                 modifier = Modifier.padding(top = 2.dp, start = 4.dp),
             )
 
@@ -249,32 +260,86 @@ fun SessionDrawerContent(
                     )
                 }
 
-                items(recentSessions.take(25), key = { it.id }) { session ->
-                    SessionDrawerRow(
-                        session = session,
-                        selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
-                        active = session.id in state.activeSessionIds,
-                        pinned = false,
-                        menuExpanded = menuSessionId == session.id,
-                        onSelect = {
-                            vm.selectSession(session)
-                            onCloseDrawer()
-                        },
-                        onLongClick = { menuSessionId = session.id },
-                        onDismissMenu = { menuSessionId = null },
-                        onTogglePin = {
-                            menuSessionId = null
-                            vm.togglePinSession(session.id)
-                        },
-                        onRename = {
-                            menuSessionId = null
-                            renameTarget = session
-                        },
-                        onDelete = {
-                            menuSessionId = null
-                            vm.deleteSession(session.id)
-                        },
-                    )
+                if (folderSessions.isEmpty() && normActiveDir.isNotBlank()) {
+                    item(key = "empty_folder_hint") {
+                        Text(
+                            text = "No chats in $folderDisplay yet",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                        )
+                    }
+                } else {
+                    items(folderSessions.take(25), key = { "fld_${it.id}" }) { session ->
+                        SessionDrawerRow(
+                            session = session,
+                            selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
+                            active = session.id in state.activeSessionIds,
+                            pinned = false,
+                            menuExpanded = menuSessionId == session.id,
+                            onSelect = {
+                                vm.selectSession(session)
+                                onCloseDrawer()
+                            },
+                            onLongClick = { menuSessionId = session.id },
+                            onDismissMenu = { menuSessionId = null },
+                            onTogglePin = {
+                                menuSessionId = null
+                                vm.togglePinSession(session.id)
+                            },
+                            onRename = {
+                                menuSessionId = null
+                                renameTarget = session
+                            },
+                            onDelete = {
+                                menuSessionId = null
+                                vm.deleteSession(session.id)
+                            },
+                        )
+                    }
+                }
+
+                if (otherFolderSessions.isNotEmpty()) {
+                    item(key = "other_folders_header") {
+                        Column(modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)) {
+                            HorizontalDivider(color = colors.outline.copy(alpha = 0.7f))
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Other folders (${otherFolderSessions.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 4.dp),
+                            )
+                        }
+                    }
+                    items(otherFolderSessions.take(20), key = { "oth_${it.id}" }) { session ->
+                        SessionDrawerRow(
+                            session = session,
+                            selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
+                            active = session.id in state.activeSessionIds,
+                            pinned = false,
+                            menuExpanded = menuSessionId == session.id,
+                            onSelect = {
+                                vm.selectSession(session)
+                                onCloseDrawer()
+                            },
+                            onLongClick = { menuSessionId = session.id },
+                            onDismissMenu = { menuSessionId = null },
+                            onTogglePin = {
+                                menuSessionId = null
+                                vm.togglePinSession(session.id)
+                            },
+                            onRename = {
+                                menuSessionId = null
+                                renameTarget = session
+                            },
+                            onDelete = {
+                                menuSessionId = null
+                                vm.deleteSession(session.id)
+                            },
+                        )
+                    }
                 }
             }
 

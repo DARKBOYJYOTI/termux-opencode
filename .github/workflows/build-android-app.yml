@@ -31,9 +31,15 @@ jobs:
           mkdir -p android-app/app/src/main/assets/xterm
           curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf" \
             -o android-app/app/src/main/res/font/inter_variable.ttf
-          curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf" \
-            -o android-app/app/src/main/res/font/jetbrains_mono_variable.ttf
-          cp android-app/app/src/main/res/font/jetbrains_mono_variable.ttf \
+          curl -fsSL "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/fonts/ttf/JetBrainsMono-Regular.ttf" \
+            -o android-app/app/src/main/res/font/jetbrains_mono_regular.ttf
+          curl -fsSL "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/fonts/ttf/JetBrainsMono-Medium.ttf" \
+            -o android-app/app/src/main/res/font/jetbrains_mono_medium.ttf
+          curl -fsSL "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/fonts/ttf/JetBrainsMono-SemiBold.ttf" \
+            -o android-app/app/src/main/res/font/jetbrains_mono_semibold.ttf
+          curl -fsSL "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/fonts/ttf/JetBrainsMono-Bold.ttf" \
+            -o android-app/app/src/main/res/font/jetbrains_mono_bold.ttf
+          cp android-app/app/src/main/res/font/jetbrains_mono_regular.ttf \
             android-app/app/src/main/assets/fonts/JetBrainsMono.ttf
           curl -fsSL "https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js" \
             -o android-app/app/src/main/assets/xterm/xterm.min.js

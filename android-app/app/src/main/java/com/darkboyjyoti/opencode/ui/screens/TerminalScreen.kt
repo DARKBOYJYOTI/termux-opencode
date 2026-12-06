@@ -78,6 +78,21 @@ private enum class ModKeyState { OFF, LATCHED, LOCKED }
 private fun encodeB64(text: String): String =
     Base64.encodeToString(text.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
 
+class TerminalJsBridge(
+    private val onReady: () -> Unit,
+    private val onData: (String) -> Unit,
+    private val onResize: (Int, Int) -> Unit,
+) {
+    @JavascriptInterface
+    fun onTerminalReady() = onReady()
+
+    @JavascriptInterface
+    fun onTerminalData(data: String) = onData(data)
+
+    @JavascriptInterface
+    fun onTerminalResize(cols: Int, rows: Int) = onResize(cols, rows)
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun TerminalScreen(
@@ -340,28 +355,26 @@ fun TerminalScreen(
                         settings.allowUniversalAccessFromFileURLs = true
                         isVerticalScrollBarEnabled = false
                         isHorizontalScrollBarEnabled = false
-                        webViewClient = WebViewClient()
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                post { xtermReady = true }
+                            }
+                        }
                         addJavascriptInterface(
-                            object {
-                                @JavascriptInterface
-                                fun onTerminalReady() {
-                                    post { xtermReady = true }
-                                }
-
-                                @JavascriptInterface
-                                fun onTerminalData(data: String) {
+                            TerminalJsBridge(
+                                onReady = { post { xtermReady = true } },
+                                onData = { data ->
                                     post {
                                         if (!isShellMode) {
                                             vm.sendPtyInput(data)
                                         }
                                     }
-                                }
-
-                                @JavascriptInterface
-                                fun onTerminalResize(cols: Int, rows: Int) {
+                                },
+                                onResize = { cols, rows ->
                                     post { vm.resizeActivePty(cols, rows) }
-                                }
-                            },
+                                },
+                            ),
                             "AndroidBridge",
                         )
                         loadUrl("file:///android_asset/terminal.html")
