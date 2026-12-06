@@ -209,14 +209,21 @@ fun SessionDrawerContent(
                 }
             }
 
+            val projectById = remember(state.projects) { state.projects.associateBy { it.id } }
             val normActiveDir = activeDir.trimEnd('/')
-            val folderSessions = remember(recentSessions, normActiveDir) {
-                if (normActiveDir.isBlank()) recentSessions
-                else recentSessions.filter { it.directory?.trimEnd('/') == normActiveDir }
+            fun matchesActiveFolder(s: SessionInfo): Boolean {
+                if (normActiveDir.isBlank()) return true
+                val worktree = s.projectID?.let { projectById[it]?.worktree }?.trimEnd('/') ?: return false
+                val sub = s.subpath?.trim('/')?.takeIf { it.isNotBlank() }
+                val fullDir = if (sub != null) "$worktree/$sub" else worktree
+                return fullDir == normActiveDir || worktree == normActiveDir
             }
-            val otherFolderSessions = remember(recentSessions, normActiveDir) {
+            val folderSessions = remember(recentSessions, normActiveDir, projectById) {
+                recentSessions.filter { matchesActiveFolder(it) }
+            }
+            val otherFolderSessions = remember(recentSessions, normActiveDir, projectById) {
                 if (normActiveDir.isBlank()) emptyList()
-                else recentSessions.filter { it.directory?.trimEnd('/') != normActiveDir }
+                else recentSessions.filterNot { matchesActiveFolder(it) }
             }
 
             // Fixed non-scrolling header: highlights active folder chats first
