@@ -1571,6 +1571,7 @@ private fun mergeConsecutiveAssistantTurns(messages: List<ChatMessage>): List<Ch
     return out
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageItem(
     msg: ChatMessage,
