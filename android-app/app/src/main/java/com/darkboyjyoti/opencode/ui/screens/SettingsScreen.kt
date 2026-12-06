@@ -110,7 +110,7 @@ fun SettingsScreen(
                 .fillMaxWidth(),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                if (state.isRefreshingSettings) {
+                if (state.isRefreshingSettings && state.connection == com.darkboyjyoti.opencode.ui.ConnectionState.CONNECTED) {
                     com.darkboyjyoti.opencode.ui.components.SkeletonCardList(count = 4, modifier = Modifier.weight(1f))
                 } else {
                 Column(

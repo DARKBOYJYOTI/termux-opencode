@@ -1218,7 +1218,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
-                    items(state.projects.take(10), key = { "proj_${it.id}" }) { proj ->
+                    items(state.projects.take(5), key = { "proj_${it.id}" }) { proj ->
                         val dir = proj.canonical?.takeIf { it.isNotBlank() }
                             ?: proj.worktree?.takeIf { it.isNotBlank() }
                             ?: return@items

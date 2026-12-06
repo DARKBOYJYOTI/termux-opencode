@@ -411,8 +411,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             AppScreen.MCPS -> if (st.mcpServers.isEmpty()) refreshMcps()
             AppScreen.SKILLS -> if (st.skills.isEmpty()) refreshSkillsAndCommands()
             AppScreen.TERMINAL -> ensureTerminalReady()
-            AppScreen.SETTINGS -> if (st.rawConfigJson.isBlank()) refreshOpenCodeSettings()
-            AppScreen.CONNECT -> if (st.integrations.isEmpty()) refreshOpenCodeSettings()
+            AppScreen.SETTINGS -> if (st.connection == ConnectionState.CONNECTED && st.rawConfigJson.isBlank()) refreshOpenCodeSettings()
+            AppScreen.CONNECT -> if (st.connection == ConnectionState.CONNECTED && st.integrations.isEmpty()) refreshOpenCodeSettings()
             AppScreen.SESSIONS -> if (st.sessions.isEmpty()) refreshSessionsOnly()
             AppScreen.FOLDERS -> Unit
             AppScreen.CHAT -> Unit

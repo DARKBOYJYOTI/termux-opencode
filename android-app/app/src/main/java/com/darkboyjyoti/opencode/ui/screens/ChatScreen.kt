@@ -1164,51 +1164,21 @@ fun ChatScreen(
 @Composable
 private fun AnimatedStopButton(onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val transition = rememberInfiniteTransition(label = "stop_ring")
-    val angle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1050, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "stop_angle",
-    )
-
-    Box(
+    Surface(
+        color = colors.secondaryContainer,
+        shape = CircleShape,
         modifier = Modifier
-            .size(44.dp)
+            .size(38.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.fillMaxSize().padding(2.dp)) {
-            val strokePx = 2.5.dp.toPx()
-            drawCircle(
-                color = colors.outline,
-                style = Stroke(width = strokePx),
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Rounded.Stop,
+                contentDescription = "Stop",
+                tint = colors.onSurface,
+                modifier = Modifier.size(18.dp),
             )
-            drawArc(
-                color = colors.primary,
-                startAngle = angle,
-                sweepAngle = 105f,
-                useCenter = false,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round),
-            )
-        }
-        Surface(
-            color = colors.secondaryContainer,
-            shape = CircleShape,
-            modifier = Modifier.size(32.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Stop,
-                    contentDescription = "Stop",
-                    tint = colors.onSurface,
-                    modifier = Modifier.size(17.dp),
-                )
-            }
         }
     }
 }
@@ -1971,9 +1941,9 @@ private fun DotsWaveIndicator() {
     val transition = rememberInfiniteTransition(label = "dots_wave")
     val phase by transition.animateFloat(
         initialValue = 0f,
-        targetValue = 5f,
+        targetValue = 3f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1050, easing = LinearEasing),
+            animation = tween(durationMillis = 850, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "dots_phase",
@@ -1982,10 +1952,10 @@ private fun DotsWaveIndicator() {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        for (idx in 0 until 5) {
-            val dist = kotlin.math.abs(((phase - idx) % 5f + 5f) % 5f)
-            val closeness = (1f - (dist.coerceAtMost(5f - dist) / 1.6f)).coerceIn(0f, 1f)
-            val dy = -3.0f * closeness
+        for (idx in 0 until 3) {
+            val dist = kotlin.math.abs(((phase - idx) % 3f + 3f) % 3f)
+            val closeness = (1f - (dist.coerceAtMost(3f - dist) / 1.25f)).coerceIn(0f, 1f)
+            val dy = -2.8f * closeness
             val alphaVal = 0.3f + 0.7f * closeness
             Box(
                 modifier = Modifier

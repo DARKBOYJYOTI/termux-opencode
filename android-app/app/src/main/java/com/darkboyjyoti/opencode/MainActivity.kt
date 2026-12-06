@@ -257,14 +257,27 @@ class MainActivity : ComponentActivity() {
                                         .weight(1f)
                                         .fillMaxWidth(),
                                     transitionSpec = {
-                                        val forward = targetState.tabOrder() > initialState.tabOrder()
+                                        val primaryTabs = setOf(
+                                            AppScreen.CHAT,
+                                            AppScreen.MCPS,
+                                            AppScreen.SKILLS,
+                                            AppScreen.TERMINAL,
+                                            AppScreen.SETTINGS,
+                                        )
+                                        val bothPrimary = targetState in primaryTabs && initialState in primaryTabs
                                         val easing = FastOutSlowInEasing
-                                        if (forward) {
-                                            (slideInHorizontally(tween(190, easing = easing)) { it / 12 } + fadeIn(tween(170, easing = easing))) togetherWith
-                                                (slideOutHorizontally(tween(150, easing = easing)) { -it / 12 } + fadeOut(tween(120, easing = easing)))
+                                        if (!bothPrimary) {
+                                            fadeIn(tween(150, easing = easing)) togetherWith
+                                                fadeOut(tween(100, easing = easing))
                                         } else {
-                                            (slideInHorizontally(tween(190, easing = easing)) { -it / 12 } + fadeIn(tween(170, easing = easing))) togetherWith
-                                                (slideOutHorizontally(tween(150, easing = easing)) { it / 12 } + fadeOut(tween(120, easing = easing)))
+                                            val forward = targetState.tabOrder() > initialState.tabOrder()
+                                            if (forward) {
+                                                (slideInHorizontally(tween(180, easing = easing)) { it / 14 } + fadeIn(tween(160, easing = easing))) togetherWith
+                                                    (slideOutHorizontally(tween(140, easing = easing)) { -it / 14 } + fadeOut(tween(110, easing = easing)))
+                                            } else {
+                                                (slideInHorizontally(tween(180, easing = easing)) { -it / 14 } + fadeIn(tween(160, easing = easing))) togetherWith
+                                                    (slideOutHorizontally(tween(140, easing = easing)) { it / 14 } + fadeOut(tween(110, easing = easing)))
+                                            }
                                         }.using(SizeTransform(clip = false))
                                     },
                                     label = "screen_transition",
@@ -312,12 +325,8 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
 
-                                // Single stationary bottom nav bar: zero slide/jitter during tab transitions
-                                AnimatedVisibility(
-                                    visible = isPrimaryTab && !isKeyboardOpen,
-                                    enter = fadeIn(tween(140)) + expandVertically(tween(160)),
-                                    exit = fadeOut(tween(90)) + shrinkVertically(tween(120)),
-                                ) {
+                                // Stationary bottom nav bar (no vertical expand/shrink animation so returning from secondary pages never jumps Chat!)
+                                if (isPrimaryTab && !isKeyboardOpen) {
                                     ClaudeBottomNavBar(
                                         current = state.screen,
                                         mcpCount = state.mcpServers.size,

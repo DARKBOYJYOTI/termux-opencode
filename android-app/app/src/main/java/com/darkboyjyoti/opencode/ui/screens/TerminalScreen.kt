@@ -1,7 +1,11 @@
 package com.darkboyjyoti.opencode.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.text.InputType
 import android.util.Base64
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -77,6 +81,21 @@ private enum class ModKeyState { OFF, LATCHED, LOCKED }
 
 private fun encodeB64(text: String): String =
     Base64.encodeToString(text.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+
+private class TerminalWebView(context: Context) : WebView(context) {
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        val ic = super.onCreateInputConnection(outAttrs)
+        // Termux TerminalView pattern: disable Gboard word composition & suggestions so every keystroke
+        // (letters, Backspace, Enter, Space) is delivered raw and immediately to xterm.js!
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        outAttrs.imeOptions = (outAttrs.imeOptions and EditorInfo.IME_MASK_ACTION.inv()) or
+            EditorInfo.IME_FLAG_NO_FULLSCREEN or
+            EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        return ic
+    }
+}
 
 class TerminalJsBridge(
     private val onReady: () -> Unit,
@@ -346,7 +365,7 @@ fun TerminalScreen(
                     .fillMaxWidth()
                     .background(TermBg),
                 factory = { ctx ->
-                    WebView(ctx).apply {
+                    TerminalWebView(ctx).apply {
                         layoutParams = android.view.ViewGroup.LayoutParams(
                             android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                             android.view.ViewGroup.LayoutParams.MATCH_PARENT,

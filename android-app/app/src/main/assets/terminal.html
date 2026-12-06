@@ -92,6 +92,13 @@
     var fitAddon = FitCtor ? new FitCtor() : null;
     if (fitAddon) term.loadAddon(fitAddon);
     term.open(container);
+    var helperTa = container.querySelector('.xterm-helper-textarea');
+    if (helperTa) {
+      helperTa.setAttribute('autocomplete', 'off');
+      helperTa.setAttribute('autocorrect', 'off');
+      helperTa.setAttribute('autocapitalize', 'off');
+      helperTa.setAttribute('spellcheck', 'false');
+    }
     container.addEventListener('click', function () {
       try { term.focus(); } catch (e) {}
     });
