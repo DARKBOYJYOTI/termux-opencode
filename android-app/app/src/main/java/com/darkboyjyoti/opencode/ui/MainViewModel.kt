@@ -57,7 +57,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 
-enum class AppScreen { CHAT, MCPS, SKILLS, TERMINAL, SETTINGS, CONNECT, SESSIONS }
+enum class AppScreen { CHAT, MCPS, SKILLS, TERMINAL, SETTINGS, CONNECT, SESSIONS, FOLDERS }
 enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED }
 enum class SetupStep {
     NONE,
@@ -112,7 +112,7 @@ data class AppUiState(
     val stagedRevertMessageId: String? = null,
     val projects: List<ProjectInfo> = emptyList(),
     val activeWorkingDir: String = "",
-    val folderBrowsePath: String = "/data/data/com.termux/files/home",
+    val folderBrowsePath: String = "",
     val folderBrowseEntries: List<FsEntry> = emptyList(),
     val isRefreshingMcps: Boolean = false,
     val isRefreshingSkills: Boolean = false,
@@ -414,6 +414,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             AppScreen.SETTINGS -> if (st.rawConfigJson.isBlank()) refreshOpenCodeSettings()
             AppScreen.CONNECT -> if (st.integrations.isEmpty()) refreshOpenCodeSettings()
             AppScreen.SESSIONS -> if (st.sessions.isEmpty()) refreshSessionsOnly()
+            AppScreen.FOLDERS -> Unit
             AppScreen.CHAT -> Unit
         }
     }
@@ -1831,7 +1832,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openFolderPicker() {
         val startPath = effectiveDir()
-        _state.update { it.copy(showFolderPicker = true, folderBrowsePath = startPath) }
+        _state.update { it.copy(screen = AppScreen.FOLDERS, showFolderPicker = false, folderBrowsePath = startPath) }
         browseFolder(startPath)
         viewModelScope.launch {
             val projs = runCatching { api.listProjects() }.getOrDefault(emptyList())
@@ -1840,7 +1841,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeFolderPicker() {
-        _state.update { it.copy(showFolderPicker = false) }
+        _state.update { it.copy(showFolderPicker = false, screen = AppScreen.CHAT) }
     }
 
     fun browseFolder(path: String) {
@@ -1886,6 +1887,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val shellTabHistIdx = mutableMapOf<String, Int>()
     private val activeShellRunIds = mutableMapOf<String, String>()
     private var ptyUnsupportedOnServer = false
+    private var terminalInitJob: Job? = null
 
     fun ensureTerminalReady() {
         if (_state.value.connection != ConnectionState.CONNECTED) return
@@ -1894,7 +1896,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!active.startsWith("shell_")) connectPtyIfNeeded(active)
             return
         }
-        viewModelScope.launch {
+        if (terminalInitJob?.isActive == true) return
+        terminalInitJob = viewModelScope.launch {
             val existing = if (ptyUnsupportedOnServer) emptyList()
             else runCatching { api.listPtys(effectiveDir()) }.getOrDefault(emptyList())
             if (existing.isNotEmpty()) {
@@ -1902,7 +1905,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ?: existing.first().id
                 _state.update { it.copy(ptySessions = existing, activePtyId = targetId) }
                 connectPtyIfNeeded(targetId)
-            } else {
+            } else if (_state.value.ptySessions.isEmpty()) {
                 createPtySession()
             }
         }
@@ -2074,10 +2077,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             val pwdMarker = "__OC_PWD_MARKER__"
-            // Run via interactive bash (-i) when available so ~/.bashrc aliases, functions, and PATH work on any server or Termux!
-            val innerScript = "$cmd\n__oc_ec=\$?\nprintf '\\n$pwdMarker%s\\n' \"\$PWD\"\nexit \$__oc_ec"
-            val escapedInner = innerScript.replace("'", "'\"'\"'")
-            val wrapped = "if command -v bash >/dev/null 2>&1; then bash -ic '$escapedInner' </dev/null; else $cmd; __oc_ec=\$?; printf '\\n$pwdMarker%s\\n' \"\$PWD\"; exit \$__oc_ec; fi"
+            val isWindowsDir = curDir.contains("\\") || (curDir.length >= 2 && curDir[1] == ':')
+            val wrapped = if (isWindowsDir) {
+                cmd
+            } else {
+                // Run via interactive bash (-i) on POSIX so ~/.bashrc aliases, functions, and PATH work!
+                val innerScript = "$cmd\n__oc_ec=\$?\nprintf '\\n$pwdMarker%s\\n' \"\$PWD\"\nexit \$__oc_ec"
+                val escapedInner = innerScript.replace("'", "'\"'\"'")
+                "if command -v bash >/dev/null 2>&1; then bash -ic '$escapedInner' </dev/null; else $cmd; __oc_ec=\$?; printf '\\n$pwdMarker%s\\n' \"\$PWD\"; exit \$__oc_ec; fi"
+            }
             val dirParam = curDir.ifBlank { null }
             runCatching {
                 api.createShellCommand(command = wrapped, cwd = dirParam, directory = dirParam)
@@ -2217,10 +2225,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveSettings(url: String, port: Int, password: String, workDir: String) {
         viewModelScope.launch {
-            prefs.updateServer(url, port, password, workDir)
-            api.baseUrl = url.trim().trimEnd('/')
-            api.password = password.trim()
-            _state.update { it.copy(toastMessage = "Settings saved") }
+            val cleanUrl = url.trim().trimEnd('/')
+            val cleanPass = password.trim()
+            val cleanDir = workDir.trim()
+            prefs.updateServer(cleanUrl, port, cleanPass, cleanDir)
+            api.baseUrl = cleanUrl
+            api.password = cleanPass
+
+            // Full clean reset across the whole app whenever server settings change
+            sseJob?.cancel()
+            fallbackPollJob?.cancel()
+            refreshJob?.cancel()
+            loadMessagesJob?.cancel()
+            terminalInitJob?.cancel()
+            ptySockets.values.forEach { runCatching { it.close(1000, "server_changed") } }
+            ptySockets.clear()
+            shellTabCwds.clear()
+            shellTabHistory.clear()
+            shellTabHistIdx.clear()
+            activeShellRunIds.clear()
+            ptyUnsupportedOnServer = false
+
+            _state.update {
+                it.copy(
+                    connection = ConnectionState.CONNECTING,
+                    serverInfo = null,
+                    sessions = emptyList(),
+                    currentSession = null,
+                    messages = emptyList(),
+                    streamingText = "",
+                    streamingReasoning = "",
+                    activeSessionIds = emptySet(),
+                    models = emptyList(),
+                    defaultModel = null,
+                    defaultModelId = null,
+                    agents = emptyList(),
+                    providers = emptyList(),
+                    integrations = emptyList(),
+                    savedPermissions = emptyList(),
+                    mcpServers = emptyList(),
+                    mcpResources = emptyList(),
+                    serverCommands = emptyList(),
+                    skills = emptyList(),
+                    pendingPermissions = emptyList(),
+                    pendingForms = emptyList(),
+                    projects = emptyList(),
+                    activeWorkingDir = cleanDir,
+                    folderBrowsePath = cleanDir,
+                    folderBrowseEntries = emptyList(),
+                    ptySessions = emptyList(),
+                    activePtyId = null,
+                    ptyOutputs = emptyMap(),
+                    rawConfigJson = "",
+                    toastMessage = "Reconnecting to new server...",
+                )
+            }
             connectAndLoad(autoStartIfDown = false)
         }
     }

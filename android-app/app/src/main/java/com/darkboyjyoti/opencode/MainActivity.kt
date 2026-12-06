@@ -68,7 +68,7 @@ import com.darkboyjyoti.opencode.ui.screens.ChatScreen
 import com.darkboyjyoti.opencode.ui.screens.ClaudeBottomNavBar
 import com.darkboyjyoti.opencode.ui.screens.ConnectScreen
 import com.darkboyjyoti.opencode.ui.screens.DiffViewerSheet
-import com.darkboyjyoti.opencode.ui.screens.FolderPickerSheet
+import com.darkboyjyoti.opencode.ui.screens.FolderPickerScreen
 import com.darkboyjyoti.opencode.ui.screens.McpScreen
 import com.darkboyjyoti.opencode.ui.screens.ModelPickerSheet
 import com.darkboyjyoti.opencode.ui.screens.PermissionSheet
@@ -92,6 +92,7 @@ private fun AppScreen.tabOrder(): Int = when (this) {
     AppScreen.SETTINGS -> 4
     AppScreen.SESSIONS -> 5
     AppScreen.CONNECT -> 6
+    AppScreen.FOLDERS -> 7
 }
 
 class MainActivity : ComponentActivity() {
@@ -304,6 +305,10 @@ class MainActivity : ComponentActivity() {
                                             state = state,
                                             vm = vm,
                                         )
+                                        AppScreen.FOLDERS -> FolderPickerScreen(
+                                            state = state,
+                                            vm = vm,
+                                        )
                                     }
                                 }
 
@@ -368,9 +373,6 @@ class MainActivity : ComponentActivity() {
                 }
                 if (state.showDiffSheet) {
                     DiffViewerSheet(state = state, vm = vm)
-                }
-                if (state.showFolderPicker) {
-                    FolderPickerSheet(state = state, vm = vm)
                 }
                 if (state.showUndoPicker) {
                     UndoPickerSheet(state = state, vm = vm)

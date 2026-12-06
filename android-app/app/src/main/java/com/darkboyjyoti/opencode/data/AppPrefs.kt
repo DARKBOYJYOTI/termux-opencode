@@ -21,7 +21,7 @@ data class UserSettings(
     val serverUrl: String = "http://127.0.0.1:4096",
     val serverPort: Int = 4096,
     val serverPassword: String = "",
-    val workingDirectory: String = "/data/data/com.termux/files/home",
+    val workingDirectory: String = "",
     val autoStartTermux: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val colorTheme: ColorTheme = ColorTheme.CLAUDE,
@@ -68,7 +68,7 @@ class AppPrefs(private val context: Context) {
             serverUrl = p[Keys.SERVER_URL] ?: "http://127.0.0.1:$port",
             serverPort = port,
             serverPassword = pass,
-            workingDirectory = p[Keys.WORKING_DIR] ?: "/data/data/com.termux/files/home",
+            workingDirectory = p[Keys.WORKING_DIR] ?: "",
             autoStartTermux = p[Keys.AUTO_START] ?: true,
             themeMode = resolvedTheme,
             colorTheme = resolvedColor,
@@ -93,7 +93,7 @@ class AppPrefs(private val context: Context) {
             it[Keys.SERVER_URL] = url.trim().trimEnd('/')
             it[Keys.SERVER_PORT] = port
             it[Keys.SERVER_PASSWORD] = password.trim()
-            it[Keys.WORKING_DIR] = workDir.trim().ifBlank { "/data/data/com.termux/files/home" }
+            it[Keys.WORKING_DIR] = workDir.trim()
             it[Keys.ONBOARDING_DONE] = true
         }
     }

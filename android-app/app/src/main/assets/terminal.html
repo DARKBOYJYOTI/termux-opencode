@@ -92,6 +92,9 @@
     var fitAddon = FitCtor ? new FitCtor() : null;
     if (fitAddon) term.loadAddon(fitAddon);
     term.open(container);
+    container.addEventListener('click', function () {
+      try { term.focus(); } catch (e) {}
+    });
 
     function doFit() {
       if (!fitAddon) return;

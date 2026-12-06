@@ -352,6 +352,8 @@ fun TerminalScreen(
                             android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                         )
                         setBackgroundColor(android.graphics.Color.parseColor("#0B0D10"))
+                        isFocusable = true
+                        isFocusableInTouchMode = true
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.allowFileAccess = true
@@ -373,7 +375,11 @@ fun TerminalScreen(
                                 onData = { data ->
                                     post {
                                         if (!isShellMode) {
-                                            vm.sendPtyInput(data)
+                                            if (ctrlState != ModKeyState.OFF || altState != ModKeyState.OFF || shiftState != ModKeyState.OFF) {
+                                                sendKey(data)
+                                            } else {
+                                                vm.sendPtyInput(data)
+                                            }
                                         }
                                     }
                                 },
@@ -393,7 +399,9 @@ fun TerminalScreen(
             )
         }
 
-        // Direct interactive command/key input row
+        // Direct command input row (shown only in non-interactive /api/shell fallback mode;
+        // real PTY mode types directly inside xterm.js like Termux!)
+        if (isShellMode) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -465,6 +473,7 @@ fun TerminalScreen(
             ) {
                 Icon(Icons.Rounded.Send, "Run", tint = Color.White, modifier = Modifier.size(16.dp))
             }
+        }
         }
 
         // Authentic 2-Row Extra Keys Bar (with SHIFT + Tap=Latch / LongPress=Lock)

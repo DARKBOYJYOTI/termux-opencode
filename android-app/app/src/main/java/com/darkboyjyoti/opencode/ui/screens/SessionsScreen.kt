@@ -61,7 +61,10 @@ fun SessionsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var menuSessionId by remember { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<SessionInfo?>(null) }
-    var collapsedFolders by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val activeDirNorm = state.activeWorkingDir.trim().trimEnd('/', '\\').lowercase()
+    var expandedFolders by remember(activeDirNorm) {
+        mutableStateOf(if (activeDirNorm.isNotBlank()) setOf(activeDirNorm) else emptySet())
+    }
 
     val projectById = remember(state.projects) {
         state.projects.associateBy { it.id }
@@ -229,24 +232,33 @@ fun SessionsScreen(
                             }
                         }
 
-                        groupedFolders.forEach { (folderPair, folderSessions) ->
+                        groupedFolders
+                            .sortedByDescending { (pair, _) ->
+                                val k = (pair.second ?: pair.first).trim().trimEnd('/', '\\').lowercase()
+                                if (activeDirNorm.isNotBlank() && k == activeDirNorm) 1 else 0
+                            }
+                            .forEach { (folderPair, folderSessions) ->
                             val (folderName, folderDir) = folderPair
-                            val folderKey = folderDir ?: folderName
-                            val isCollapsed = searchQuery.isBlank() && folderKey in collapsedFolders
+                            val folderKey = (folderDir ?: folderName).trim().trimEnd('/', '\\').lowercase()
+                            val isCollapsed = searchQuery.isBlank() && folderKey !in expandedFolders
 
                             item(key = "folder_hdr_$folderKey") {
                                 Surface(
-                                    color = colors.secondaryContainer.copy(alpha = 0.65f),
+                                    color = if (activeDirNorm.isNotBlank() && folderKey == activeDirNorm) {
+                                        colors.primaryContainer.copy(alpha = 0.65f)
+                                    } else {
+                                        colors.secondaryContainer.copy(alpha = 0.65f)
+                                    },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(top = 4.dp)
                                         .clip(RoundedCornerShape(14.dp))
                                         .clickable {
-                                            collapsedFolders = if (folderKey in collapsedFolders) {
-                                                collapsedFolders - folderKey
+                                            expandedFolders = if (folderKey in expandedFolders) {
+                                                expandedFolders - folderKey
                                             } else {
-                                                collapsedFolders + folderKey
+                                                expandedFolders + folderKey
                                             }
                                         },
                                 ) {
