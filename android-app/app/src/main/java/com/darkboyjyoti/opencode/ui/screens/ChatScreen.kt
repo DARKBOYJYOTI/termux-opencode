@@ -1,6 +1,10 @@
 package com.darkboyjyoti.opencode.ui.screens
 
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.speech.RecognizerIntent
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -21,10 +25,16 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +62,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -63,6 +76,7 @@ import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.EditNote
@@ -78,6 +92,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
@@ -100,6 +115,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -132,6 +148,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.darkboyjyoti.opencode.data.ChatMessage
 import com.darkboyjyoti.opencode.data.ChatPart
 import com.darkboyjyoti.opencode.data.PromptAttachment
@@ -142,6 +159,7 @@ import com.darkboyjyoti.opencode.ui.ConnectionState
 import com.darkboyjyoti.opencode.ui.MainViewModel
 import com.darkboyjyoti.opencode.ui.SetupStep
 import com.darkboyjyoti.opencode.ui.components.MarkdownText
+import com.darkboyjyoti.opencode.ui.components.VoiceInputController
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
 import com.darkboyjyoti.opencode.ui.theme.ClaudeAccent
 import com.darkboyjyoti.opencode.ui.theme.CoralError
@@ -153,6 +171,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(
     state: AppUiState,
@@ -160,13 +179,17 @@ fun ChatScreen(
     onOpenDrawer: () -> Unit,
     onRequestTermuxPermission: () -> Unit,
 ) {
-    var inputText by remember { mutableStateOf("") }
+    val textFieldState = rememberTextFieldState()
+    val inputText = textFieldState.text.toString()
     var showAttachMenu by remember { mutableStateOf(false) }
     var showUrlDialog by remember { mutableStateOf(false) }
     var showFileDialog by remember { mutableStateOf(false) }
+    var isVoiceListening by remember { mutableStateOf(false) }
+    var voiceBaseText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val density = LocalDensity.current
     val rawKeyboardOpen = WindowInsets.ime.getBottom(density) > 0
@@ -181,6 +204,15 @@ fun ChatScreen(
         }
     }
 
+    // Consume @skill inserts triggered from the Skills screen
+    LaunchedEffect(state.pendingComposerInsert) {
+        val insert = state.pendingComposerInsert ?: return@LaunchedEffect
+        val cur = textFieldState.text.toString()
+        val sep = if (cur.isNotEmpty() && !cur.endsWith(" ") && !cur.endsWith("\n")) " " else ""
+        textFieldState.setTextAndPlaceCursorAtEnd("$cur$sep$insert")
+        vm.consumeComposerInsert()
+    }
+
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -189,23 +221,115 @@ fun ChatScreen(
         }
     }
 
-    val hasLiveItem = state.streamingText.isNotEmpty() || state.streamingReasoning.isNotEmpty() || state.isCurrentSessionBusy
-    // +1 for the "bottom_anchor" sentinel item so scrolling always reaches the absolute bottom of tall messages
-    val bottomAnchorIndex = state.messages.size + (if (hasLiveItem) 1 else 0)
+    val textFilePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        uris.forEach { uri -> vm.attachTextDocumentUri(uri) }
+    }
 
-    // Smart Claude-style sticky-bottom scroll: instantly yields when user scrolls up!
-    var userPinnedToBottom by remember(state.currentSession?.id) { mutableStateOf(true) }
-
-    val isAnchorVisible by remember {
-        derivedStateOf {
-            val visible = listState.layoutInfo.visibleItemsInfo
-            visible.isEmpty() || visible.any { it.key == "bottom_anchor" }
+    // Fallback system voice dialog if on-device SpeechRecognizer service isn't available
+    val voiceIntentFallback = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+            if (!spoken.isNullOrEmpty()) {
+                val cur = textFieldState.text.toString().trimEnd()
+                val combined = if (cur.isEmpty()) spoken else "$cur $spoken"
+                textFieldState.setTextAndPlaceCursorAtEnd(combined)
+            }
         }
     }
 
-    // Re-pin if user manually scrolls all the way back down to the anchor
-    LaunchedEffect(isAnchorVisible, listState.isScrollInProgress) {
-        if (isAnchorVisible && !listState.isScrollInProgress) {
+    val voiceController = remember(context) {
+        VoiceInputController(
+            context = context,
+            onListeningChanged = { listening -> isVoiceListening = listening },
+            onPartialText = { partial ->
+                val base = voiceBaseText.trimEnd()
+                val combined = if (base.isEmpty()) partial else "$base $partial"
+                textFieldState.setTextAndPlaceCursorAtEnd(combined)
+            },
+            onFinalText = { finalText ->
+                val base = voiceBaseText.trimEnd()
+                val combined = if (base.isEmpty()) finalText else "$base $finalText"
+                textFieldState.setTextAndPlaceCursorAtEnd(combined)
+                voiceBaseText = combined
+            },
+            onError = { msg -> vm.showToast(msg) },
+        )
+    }
+
+    DisposableEffect(voiceController) {
+        onDispose { voiceController.destroy() }
+    }
+
+    val startVoiceCapture: () -> Unit = {
+        voiceBaseText = textFieldState.text.toString()
+        if (voiceController.isAvailable()) {
+            voiceController.start()
+        } else {
+            runCatching { voiceIntentFallback.launch(voiceController.buildRecognizerIntent()) }
+                .onFailure { vm.showToast("Voice input not available on this device") }
+        }
+    }
+
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startVoiceCapture()
+        } else {
+            vm.showToast("Microphone permission is needed for voice typing")
+        }
+    }
+
+    // Native Android / Gboard clipboard image paste listener
+    val receiveContentListener = remember {
+        ReceiveContentListener { transferableContent ->
+            if (transferableContent.hasMediaType(MediaType.Image)) {
+                transferableContent.consume { item ->
+                    val uri = item.uri
+                    if (uri != null) {
+                        vm.attachContentUri(uri, "pasted_${System.currentTimeMillis() % 10000}.png")
+                        true
+                    } else {
+                        false
+                    }
+                }
+            } else {
+                transferableContent
+            }
+        }
+    }
+
+    val hasLiveItem = state.streamingText.isNotEmpty() || state.streamingReasoning.isNotEmpty() || state.isCurrentSessionBusy
+
+    // Smart Claude-style sticky-bottom scroll:
+    // - Always keeps the latest content pinned to the absolute bottom while streaming or receiving replies
+    // - Instantly yields the moment the user manually drags UP so it NEVER fights manual reading
+    var userPinnedToBottom by remember(state.currentSession?.id) { mutableStateOf(true) }
+
+    val isAtBottom by remember {
+        derivedStateOf {
+            !listState.canScrollForward
+        }
+    }
+
+    suspend fun scrollToAbsoluteBottom(animate: Boolean = false) {
+        val total = listState.layoutInfo.totalItemsCount
+        if (total <= 0) return
+        val lastIdx = total - 1
+        if (animate) {
+            listState.animateScrollToItem(lastIdx, scrollOffset = Int.MAX_VALUE / 2)
+        } else {
+            listState.scrollToItem(lastIdx, scrollOffset = Int.MAX_VALUE / 2)
+        }
+    }
+
+    // Re-pin automatically when the user manually scrolls back down to the bottom
+    LaunchedEffect(isAtBottom, listState.isScrollInProgress) {
+        if (isAtBottom && !listState.isScrollInProgress) {
             userPinnedToBottom = true
         }
     }
@@ -213,8 +337,8 @@ fun ChatScreen(
     val nestedScrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                // Positive Y drag = user scrolling UP toward older messages -> immediately stop auto-scroll!
-                if (source == NestedScrollSource.UserInput && available.y > 4f) {
+                // Positive Y drag = user scrolling UP toward older messages -> immediately yield!
+                if (source == NestedScrollSource.UserInput && available.y > 6f) {
                     userPinnedToBottom = false
                 }
                 return Offset.Zero
@@ -222,22 +346,44 @@ fun ChatScreen(
         }
     }
 
-    // Guaranteed scroll to absolute bottom when opening a session or receiving new messages
-    LaunchedEffect(state.currentSession?.id, state.isLoadingMessages, state.messages.size, hasLiveItem) {
+    val lastMsgSignature = remember(state.messages) {
+        val last = state.messages.lastOrNull()
+        "${last?.id}:${last?.text?.length ?: 0}:${last?.parts?.size ?: 0}"
+    }
+
+    // Guaranteed scroll to absolute bottom when opening a session, receiving messages, or when final message updates
+    LaunchedEffect(
+        state.currentSession?.id,
+        state.isLoadingMessages,
+        state.messages.size,
+        lastMsgSignature,
+        hasLiveItem,
+        listState.layoutInfo.totalItemsCount,
+    ) {
         if (!state.isLoadingMessages && userPinnedToBottom && (state.messages.isNotEmpty() || hasLiveItem)) {
-            delay(35)
+            delay(25)
             if (userPinnedToBottom && !listState.isScrollInProgress) {
-                listState.scrollToItem(bottomAnchorIndex)
+                scrollToAbsoluteBottom(animate = false)
             }
         }
     }
 
-    // Only follow visible text streaming (not collapsed reasoning deltas) so the viewport stays rock-steady
+    // Smoothly follow visible text streaming without fighting manual scroll
     LaunchedEffect(state.streamingText.length) {
         if (userPinnedToBottom && !listState.isScrollInProgress && state.streamingText.isNotEmpty()) {
-            delay(100)
+            delay(55)
             if (userPinnedToBottom && !listState.isScrollInProgress) {
-                listState.scrollToItem(bottomAnchorIndex)
+                scrollToAbsoluteBottom(animate = false)
+            }
+        }
+    }
+
+    // Keep latest message visible when soft keyboard opens
+    LaunchedEffect(isKeyboardOpen) {
+        if (isKeyboardOpen && userPinnedToBottom && state.messages.isNotEmpty()) {
+            delay(80)
+            if (userPinnedToBottom && !listState.isScrollInProgress) {
+                scrollToAbsoluteBottom(animate = false)
             }
         }
     }
@@ -419,8 +565,10 @@ fun ChatScreen(
                             }
 
                             // Claude-style Floating Scroll-to-Bottom Button (↓)
+                            val showSlashCheck = inputText.startsWith("/") && !inputText.contains(" ")
+                            val showSkillCheck = Regex("(?:^|\\s)@([^\\s@]*)$").containsMatchIn(inputText)
                             androidx.compose.animation.AnimatedVisibility(
-                                visible = !isAnchorVisible && state.messages.isNotEmpty() && !inputText.startsWith("/"),
+                                visible = !isAtBottom && state.messages.isNotEmpty() && !showSlashCheck && !showSkillCheck,
                                 enter = fadeIn() + scaleIn(initialScale = 0.85f),
                                 exit = fadeOut() + scaleOut(targetScale = 0.85f),
                                 modifier = Modifier
@@ -438,7 +586,7 @@ fun ChatScreen(
                                         .clickable {
                                             userPinnedToBottom = true
                                             scope.launch {
-                                                listState.animateScrollToItem(bottomAnchorIndex)
+                                                scrollToAbsoluteBottom(animate = true)
                                             }
                                         },
                                 ) {
@@ -463,6 +611,28 @@ fun ChatScreen(
                         else state.allSlashCommands.filter {
                             it.name.lowercase().contains(slashQuery) ||
                                 (it.description?.lowercase()?.contains(slashQuery) == true)
+                        }
+                    }
+
+                    // Floating @ Skill Mention Autocomplete Overlay (just like / commands!)
+                    val skillMentionMatch = remember(inputText, showSlashMenu) {
+                        if (showSlashMenu) null
+                        else Regex("(?:^|\\s)@([^\\s@]*)$").find(inputText)
+                    }
+                    val showSkillMenu = skillMentionMatch != null
+                    val skillQuery = skillMentionMatch?.groupValues?.getOrNull(1)?.lowercase().orEmpty()
+
+                    LaunchedEffect(showSkillMenu) {
+                        if (showSkillMenu && state.skills.isEmpty() && state.connection == ConnectionState.CONNECTED) {
+                            vm.refreshSkillsAndCommands()
+                        }
+                    }
+
+                    val filteredSkills = remember(showSkillMenu, skillQuery, state.skills) {
+                        if (!showSkillMenu) emptyList()
+                        else state.skills.filter {
+                            it.name.lowercase().contains(skillQuery) ||
+                                (it.description?.lowercase()?.contains(skillQuery) == true)
                         }
                     }
 
@@ -492,10 +662,10 @@ fun ChatScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable {
-                                                if (cmd.name in setOf("shell", "skill")) {
-                                                    inputText = "/${cmd.name} "
+                                                if (cmd.name == "shell") {
+                                                    textFieldState.setTextAndPlaceCursorAtEnd("/${cmd.name} ")
                                                 } else {
-                                                    inputText = ""
+                                                    textFieldState.setTextAndPlaceCursorAtEnd("")
                                                     vm.submitInput("/${cmd.name}")
                                                 }
                                             }
@@ -528,9 +698,70 @@ fun ChatScreen(
                             }
                         }
                     }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showSkillMenu && filteredSkills.isNotEmpty(),
+                        enter = fadeIn(tween(130)) + expandVertically(tween(160), expandFrom = Alignment.Bottom),
+                        exit = fadeOut(tween(100)) + shrinkVertically(tween(130), shrinkTowards = Alignment.Bottom),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                    ) {
+                        Surface(
+                            color = colors.surfaceVariant,
+                            shape = RoundedCornerShape(18.dp),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
+                        ) {
+                            LazyColumn(
+                                modifier = Modifier.heightIn(max = 240.dp),
+                                contentPadding = PaddingValues(vertical = 6.dp),
+                            ) {
+                                items(filteredSkills, key = { it.id }) { skill ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                val match = skillMentionMatch
+                                                if (match != null) {
+                                                    val atIdx = inputText.lastIndexOf('@')
+                                                    val prefix = if (atIdx >= 0) inputText.substring(0, atIdx) else inputText
+                                                    textFieldState.setTextAndPlaceCursorAtEnd("$prefix@${skill.name} ")
+                                                }
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "@${skill.name}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.primary,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            if (!skill.description.isNullOrBlank()) {
+                                                Text(
+                                                    text = skill.description,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        Text("skill", style = MaterialTheme.typography.labelSmall, color = VioletSkill)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
-                // Claude-Style Unified 2-Row Rounded Composer Card (with inline Image Thumbnail Previews above text!)
+                // Claude-Style Unified 2-Row Rounded Composer Card (with inline Image Paste + File Previews!)
                 Surface(
                     color = colors.surfaceVariant,
                     shape = RoundedCornerShape(26.dp),
@@ -574,28 +805,31 @@ fun ChatScreen(
                         }
 
                         BasicTextField(
-                            value = inputText,
-                            onValueChange = { inputText = it },
+                            state = textFieldState,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                             cursorBrush = SolidColor(colors.primary),
-                            maxLines = 6,
-                            modifier = Modifier.fillMaxWidth(),
-                            decorationBox = { inner ->
-                                if (inputText.isEmpty()) {
-                                    Text(
-                                        text = "Ask anything or type /...",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = colors.onSurfaceVariant,
-                                    )
+                            lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .contentReceiver(receiveContentListener),
+                            decorator = { inner ->
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    if (inputText.isEmpty()) {
+                                        Text(
+                                            text = if (isVoiceListening) "Listening..." else "Ask anything, type / or @...",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = if (isVoiceListening) colors.primary else colors.onSurfaceVariant,
+                                        )
+                                    }
+                                    inner()
                                 }
-                                inner()
                             },
                         )
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Box {
                                 Surface(
@@ -625,6 +859,23 @@ fun ChatScreen(
                                         },
                                     )
                                     DropdownMenuItem(
+                                        text = { Text("Text / Code File") },
+                                        leadingIcon = { Icon(Icons.Rounded.Description, null, tint = colors.primary) },
+                                        onClick = {
+                                            showAttachMenu = false
+                                            textFilePicker.launch(
+                                                arrayOf(
+                                                    "text/*",
+                                                    "application/json",
+                                                    "application/xml",
+                                                    "application/javascript",
+                                                    "application/x-yaml",
+                                                    "application/octet-stream",
+                                                )
+                                            )
+                                        },
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("Image URL / Paste Link") },
                                         leadingIcon = { Icon(Icons.Rounded.Link, null, tint = colors.primary) },
                                         onClick = {
@@ -638,7 +889,7 @@ fun ChatScreen(
                                         },
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Attach File Path") },
+                                        text = { Text("Server File Path") },
                                         leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, tint = colors.primary) },
                                         onClick = {
                                             showAttachMenu = false
@@ -702,7 +953,7 @@ fun ChatScreen(
                                         Text(
                                             text = state.activeVariantLabel,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = if (state.activeVariantLabel != "effort") colors.primary else colors.onSurfaceVariant,
+                                            color = if (state.activeVariantLabel != "Default") colors.primary else colors.onSurfaceVariant,
                                             maxLines = 1,
                                             modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                                         )
@@ -710,6 +961,39 @@ fun ChatScreen(
                                 }
                             } else {
                                 Spacer(Modifier.weight(1f))
+                            }
+
+                            // Native Android Voice Typing button (auto language detection)
+                            Surface(
+                                color = if (isVoiceListening) CoralError else colors.secondaryContainer,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        if (isVoiceListening) {
+                                            voiceController.stop()
+                                        } else {
+                                            val hasAudio = ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.RECORD_AUDIO,
+                                            ) == PackageManager.PERMISSION_GRANTED
+                                            if (hasAudio) {
+                                                startVoiceCapture()
+                                            } else {
+                                                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            }
+                                        }
+                                    },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isVoiceListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                                        contentDescription = if (isVoiceListening) "Stop voice input" else "Voice typing",
+                                        tint = if (isVoiceListening) Color.White else colors.onSurface,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
                             }
 
                             val canSend = (inputText.isNotBlank() || state.pendingAttachments.isNotEmpty()) &&
@@ -725,8 +1009,10 @@ fun ChatScreen(
                                         .size(40.dp)
                                         .clip(CircleShape)
                                         .clickable(enabled = canSend) {
-                                            val toSend = inputText
-                                            inputText = ""
+                                            if (isVoiceListening) voiceController.stop()
+                                            val toSend = textFieldState.text.toString()
+                                            textFieldState.setTextAndPlaceCursorAtEnd("")
+                                            voiceBaseText = ""
                                             userPinnedToBottom = true
                                             vm.submitInput(toSend)
                                         },
@@ -743,20 +1029,6 @@ fun ChatScreen(
                             }
                         }
                     }
-                }
-
-                // Smoothly hide bottom nav bar when keyboard is open (eliminates blink/jump!)
-                AnimatedVisibility(
-                    visible = !isKeyboardOpen,
-                    enter = fadeIn(tween(150)) + expandVertically(tween(180)),
-                    exit = fadeOut(tween(100)) + shrinkVertically(tween(140)),
-                ) {
-                    ClaudeBottomNavBar(
-                        current = state.screen,
-                        mcpCount = state.mcpServers.size,
-                        skillsCount = state.skills.size,
-                        onNavigate = { vm.navigate(it) },
-                    )
                 }
             }
         }
@@ -1155,6 +1427,7 @@ private fun AttachmentPreviewTile(
                     imageVector = when (attachment.kind) {
                         "image" -> Icons.Rounded.Image
                         "url" -> Icons.Rounded.Link
+                        "text" -> Icons.Rounded.Description
                         else -> Icons.Rounded.AttachFile
                     },
                     contentDescription = null,

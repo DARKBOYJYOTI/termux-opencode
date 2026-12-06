@@ -228,13 +228,6 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(12.dp))
                 }
-
-                ClaudeBottomNavBar(
-                    current = state.screen,
-                    mcpCount = state.mcpServers.size,
-                    skillsCount = state.skills.size,
-                    onNavigate = { vm.navigate(it) },
-                )
             }
         }
     }

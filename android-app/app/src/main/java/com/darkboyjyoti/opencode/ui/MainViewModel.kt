@@ -2,6 +2,7 @@ package com.darkboyjyoti.opencode.ui
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
@@ -100,6 +101,7 @@ data class AppUiState(
     val showVariantPicker: Boolean = false,
     val setupStep: SetupStep = SetupStep.NONE,
     val openedChatFromAllSessions: Boolean = false,
+    val pendingComposerInsert: String? = null,
     val rawConfigJson: String = "",
     val toastMessage: String? = null,
     val errorMessage: String? = null,
@@ -137,7 +139,10 @@ data class AppUiState(
         }
 
     val activeVariantLabel: String
-        get() = currentSession?.model?.variant?.takeIf { it.isNotBlank() && !it.equals("default", true) } ?: "effort"
+        get() = currentSession?.model?.variant
+            ?.takeIf { it.isNotBlank() && !it.equals("default", true) }
+            ?.replaceFirstChar { it.uppercase() }
+            ?: "Default"
 
     val allSlashCommands: List<CommandInfo>
         get() {
@@ -152,9 +157,8 @@ data class AppUiState(
                 CommandInfo("fork", "Fork current session into a child branch", true),
                 CommandInfo("diff", "View file diffs changed in this session", true),
                 CommandInfo("shell", "Run a shell command: /shell <cmd>", true),
-                CommandInfo("skill", "Activate a skill: /skill <name>", true),
                 CommandInfo("mcp", "Open MCP servers manager", true),
-                CommandInfo("skills", "Open Skills & Commands browser", true),
+                CommandInfo("skills", "Open Skills browser", true),
                 CommandInfo("settings", "Open Settings & OpenCode config", true),
                 CommandInfo("reload", "Reload OpenCode server configuration", true),
                 CommandInfo("help", "Show all available / commands", true),
@@ -366,6 +370,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissToast() = _state.update { it.copy(toastMessage = null) }
     fun dismissError() = _state.update { it.copy(errorMessage = null) }
+    fun showToast(message: String) = _state.update { it.copy(toastMessage = message) }
+    fun consumeComposerInsert() = _state.update { it.copy(pendingComposerInsert = null) }
+
+    fun insertSkillIntoComposer(skill: SkillInfo) {
+        feedback.hapticTick(_state.value.settings.hapticFeedback)
+        _state.update {
+            it.copy(
+                screen = AppScreen.CHAT,
+                pendingComposerInsert = "@${skill.name} ",
+            )
+        }
+    }
     fun toggleModelPicker(show: Boolean) {
         _state.update { it.copy(showModelPicker = show) }
         if (show) refreshAgentsAndModels()
@@ -414,6 +430,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         uri = "data:$mime;base64,$b64",
                         name = displayName,
                         kind = "image",
+                    )
+                }
+            }.onSuccess { att ->
+                feedback.hapticTick(_state.value.settings.hapticFeedback)
+                _state.update { it.copy(pendingAttachments = it.pendingAttachments + att, toastMessage = "Attached ${att.name}") }
+            }.onFailure { e ->
+                _state.update { it.copy(errorMessage = "Attach failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun attachTextDocumentUri(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val cr = getApplication<Application>().contentResolver
+                    var displayName = "file.txt"
+                    cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) {
+                                cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                            }
+                        }
+                    }
+                    val rawMime = cr.getType(uri).orEmpty()
+                    val isImage = rawMime.startsWith("image/")
+                    val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("Could not read selected file")
+                    val maxBytes = if (isImage) 15 * 1024 * 1024 else 2 * 1024 * 1024
+                    if (bytes.size > maxBytes) {
+                        throw IllegalStateException(if (isImage) "Image exceeds 15 MB limit" else "Text file exceeds 2 MB limit")
+                    }
+                    val mime = when {
+                        rawMime.isNotBlank() && rawMime != "application/octet-stream" -> rawMime
+                        isImage -> "image/png"
+                        else -> "text/plain"
+                    }
+                    val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    PromptAttachment(
+                        id = UUID.randomUUID().toString(),
+                        uri = "data:$mime;base64,$b64",
+                        name = displayName,
+                        kind = if (isImage) "image" else "text",
                     )
                 }
             }.onSuccess { att ->
@@ -1163,17 +1223,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         .onFailure { e -> _state.update { it.copy(errorMessage = e.message) } }
                 }
-            }
-            "skill" -> {
-                if (arg.isBlank()) {
-                    navigate(AppScreen.SKILLS)
-                    return
-                }
-                val match = _state.value.skills.find {
-                    it.name.equals(arg, ignoreCase = true) || it.id.equals(arg, ignoreCase = true)
-                }
-                if (match != null) activateSkill(match)
-                else _state.update { it.copy(errorMessage = "Skill not found: $arg") }
             }
             "help" -> {
                 val helpText = _state.value.allSlashCommands.joinToString("\n") {

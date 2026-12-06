@@ -128,64 +128,53 @@ fun SessionDrawerContent(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Search recents...", color = colors.onSurfaceVariant) },
+                placeholder = { Text("Search recents...", color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
+            )
+
+            // Fixed non-scrolling header: always stays pinned above the scrollable sessions list
+            Text(
+                text = "Recents",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp, start = 4.dp),
             )
 
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                if (pinnedSessions.isNotEmpty()) {
-                    item(key = "hdr_pinned") {
-                        Text(
-                            text = "Pinned",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp, start = 4.dp),
-                        )
-                    }
-                    items(pinnedSessions, key = { "pin_${it.id}" }) { session ->
-                        SessionDrawerRow(
-                            session = session,
-                            selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
-                            active = session.id in state.activeSessionIds,
-                            pinned = true,
-                            menuExpanded = menuSessionId == session.id,
-                            onSelect = {
-                                vm.selectSession(session)
-                                onCloseDrawer()
-                            },
-                            onLongClick = { menuSessionId = session.id },
-                            onDismissMenu = { menuSessionId = null },
-                            onTogglePin = {
-                                menuSessionId = null
-                                vm.togglePinSession(session.id)
-                            },
-                            onRename = {
-                                menuSessionId = null
-                                renameTarget = session
-                            },
-                            onDelete = {
-                                menuSessionId = null
-                                vm.deleteSession(session.id)
-                            },
-                        )
-                    }
-                }
-
-                item(key = "hdr_recents") {
-                    Text(
-                        text = "Recents",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.padding(top = if (pinnedSessions.isNotEmpty()) 12.dp else 4.dp, bottom = 6.dp, start = 4.dp),
+                items(pinnedSessions, key = { "pin_${it.id}" }) { session ->
+                    SessionDrawerRow(
+                        session = session,
+                        selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
+                        active = session.id in state.activeSessionIds,
+                        pinned = true,
+                        menuExpanded = menuSessionId == session.id,
+                        onSelect = {
+                            vm.selectSession(session)
+                            onCloseDrawer()
+                        },
+                        onLongClick = { menuSessionId = session.id },
+                        onDismissMenu = { menuSessionId = null },
+                        onTogglePin = {
+                            menuSessionId = null
+                            vm.togglePinSession(session.id)
+                        },
+                        onRename = {
+                            menuSessionId = null
+                            renameTarget = session
+                        },
+                        onDelete = {
+                            menuSessionId = null
+                            vm.deleteSession(session.id)
+                        },
                     )
                 }
 
-                items(recentSessions.take(15), key = { it.id }) { session ->
+                items(recentSessions.take(25), key = { it.id }) { session ->
                     SessionDrawerRow(
                         session = session,
                         selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
@@ -212,34 +201,32 @@ fun SessionDrawerContent(
                         },
                     )
                 }
+            }
 
-                item(key = "view_all_sessions") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                vm.navigate(AppScreen.SESSIONS)
-                                onCloseDrawer()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "View all (${state.sessions.size})",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurfaceVariant,
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = "All sessions",
-                            tint = colors.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
+            // Fixed non-scrolling footer: View all (N) always stays visible above the divider
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        vm.navigate(AppScreen.SESSIONS)
+                        onCloseDrawer()
                     }
-                }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "View all (${state.sessions.size})",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "All sessions",
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
             }
 
             HorizontalDivider(color = colors.outline)

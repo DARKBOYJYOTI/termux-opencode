@@ -11,16 +11,25 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
@@ -32,14 +41,18 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -48,8 +61,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.darkboyjyoti.opencode.data.TermuxBridge
 import com.darkboyjyoti.opencode.ui.AppScreen
 import com.darkboyjyoti.opencode.ui.MainViewModel
+import com.darkboyjyoti.opencode.ui.components.LaunchSplashOverlay
 import com.darkboyjyoti.opencode.ui.screens.AgentPickerSheet
 import com.darkboyjyoti.opencode.ui.screens.ChatScreen
+import com.darkboyjyoti.opencode.ui.screens.ClaudeBottomNavBar
 import com.darkboyjyoti.opencode.ui.screens.ConnectScreen
 import com.darkboyjyoti.opencode.ui.screens.DiffViewerSheet
 import com.darkboyjyoti.opencode.ui.screens.McpScreen
@@ -62,10 +77,21 @@ import com.darkboyjyoti.opencode.ui.screens.SkillsScreen
 import com.darkboyjyoti.opencode.ui.screens.VariantPickerSheet
 import com.darkboyjyoti.opencode.ui.theme.OpenCodeTheme
 import com.darkboyjyoti.opencode.ui.theme.resolveIsDarkTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private fun AppScreen.tabOrder(): Int = when (this) {
+    AppScreen.CHAT -> 0
+    AppScreen.MCPS -> 1
+    AppScreen.SKILLS -> 2
+    AppScreen.SETTINGS -> 3
+    AppScreen.SESSIONS -> 4
+    AppScreen.CONNECT -> 5
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
@@ -170,101 +196,147 @@ class MainActivity : ComponentActivity() {
             }
 
             OpenCodeTheme(themeMode = state.settings.themeMode) {
-                ModalNavigationDrawer(
-                    drawerState = drawerState,
-                    drawerContent = {
-                        SessionDrawerContent(
-                            state = state,
-                            vm = vm,
-                            onCloseDrawer = { scope.launch { drawerState.close() } },
-                        )
-                    },
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.background)
-                    ) {
-                        val openDrawer = {
-                            keyboardController?.hide()
-                            focusManager.clearFocus()
-                            scope.launch { drawerState.open() }
-                            Unit
-                        }
-                        AnimatedContent(
-                            targetState = state.screen,
-                            transitionSpec = {
-                                val goingBackToChat = targetState == AppScreen.CHAT
-                                if (goingBackToChat) {
-                                    (slideInHorizontally(tween(220)) { -it / 10 } + fadeIn(tween(200))) togetherWith
-                                        (slideOutHorizontally(tween(180)) { it / 10 } + fadeOut(tween(150)))
-                                } else {
-                                    (slideInHorizontally(tween(220)) { it / 10 } + fadeIn(tween(200))) togetherWith
-                                        (slideOutHorizontally(tween(180)) { -it / 10 } + fadeOut(tween(150)))
-                                }
-                            },
-                            label = "screen_transition",
-                        ) { targetScreen ->
-                            when (targetScreen) {
-                                AppScreen.CHAT -> ChatScreen(
-                                    state = state,
-                                    vm = vm,
-                                    onOpenDrawer = openDrawer,
-                                    onRequestTermuxPermission = requestTermuxPermission,
-                                )
-                                AppScreen.MCPS -> McpScreen(
-                                    state = state,
-                                    vm = vm,
-                                    onOpenDrawer = openDrawer,
-                                )
-                                AppScreen.SKILLS -> SkillsScreen(
-                                    state = state,
-                                    vm = vm,
-                                    onOpenDrawer = openDrawer,
-                                )
-                                AppScreen.SETTINGS -> SettingsScreen(
-                                    state = state,
-                                    vm = vm,
-                                    onOpenDrawer = openDrawer,
-                                    onRequestTermuxPermission = requestTermuxPermission,
-                                )
-                                AppScreen.CONNECT -> ConnectScreen(
-                                    state = state,
-                                    vm = vm,
-                                )
-                                AppScreen.SESSIONS -> SessionsScreen(
-                                    state = state,
-                                    vm = vm,
-                                )
-                            }
-                        }
+                var showLaunchSplash by rememberSaveable { mutableStateOf(true) }
+                val density = LocalDensity.current
+                val rawKeyboardOpen = WindowInsets.ime.getBottom(density) > 0
+                var isKeyboardOpen by remember { mutableStateOf(rawKeyboardOpen) }
+                LaunchedEffect(rawKeyboardOpen) {
+                    if (rawKeyboardOpen) {
+                        isKeyboardOpen = true
+                    } else {
+                        delay(110)
+                        isKeyboardOpen = false
+                    }
+                }
+                val isPrimaryTab = state.screen in setOf(
+                    AppScreen.CHAT,
+                    AppScreen.MCPS,
+                    AppScreen.SKILLS,
+                    AppScreen.SETTINGS,
+                )
 
-                        SnackbarHost(
-                            hostState = snackbarHostState,
+                Box(modifier = Modifier.fillMaxSize()) {
+                    ModalNavigationDrawer(
+                        drawerState = drawerState,
+                        drawerContent = {
+                            SessionDrawerContent(
+                                state = state,
+                                vm = vm,
+                                onCloseDrawer = { scope.launch { drawerState.close() } },
+                            )
+                        },
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 224.dp, start = 20.dp, end = 20.dp),
-                        ) { data ->
-                            val colors = androidx.compose.material3.MaterialTheme.colorScheme
-                            androidx.compose.material3.Surface(
-                                color = colors.surfaceVariant,
-                                contentColor = colors.onSurface,
-                                shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
-                                shadowElevation = 6.dp,
-                                modifier = Modifier.border(
-                                    1.dp,
-                                    colors.outline,
-                                    androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
-                                ),
-                            ) {
-                                androidx.compose.material3.Text(
-                                    text = data.visuals.message,
-                                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurface,
-                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
-                                )
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                        ) {
+                            val openDrawer = {
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                                scope.launch { drawerState.open() }
+                                Unit
+                            }
+
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                AnimatedContent(
+                                    targetState = state.screen,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth(),
+                                    transitionSpec = {
+                                        val forward = targetState.tabOrder() > initialState.tabOrder()
+                                        val easing = FastOutSlowInEasing
+                                        if (forward) {
+                                            (slideInHorizontally(tween(190, easing = easing)) { it / 12 } + fadeIn(tween(170, easing = easing))) togetherWith
+                                                (slideOutHorizontally(tween(150, easing = easing)) { -it / 12 } + fadeOut(tween(120, easing = easing)))
+                                        } else {
+                                            (slideInHorizontally(tween(190, easing = easing)) { -it / 12 } + fadeIn(tween(170, easing = easing))) togetherWith
+                                                (slideOutHorizontally(tween(150, easing = easing)) { it / 12 } + fadeOut(tween(120, easing = easing)))
+                                        }.using(SizeTransform(clip = false))
+                                    },
+                                    label = "screen_transition",
+                                ) { targetScreen ->
+                                    when (targetScreen) {
+                                        AppScreen.CHAT -> ChatScreen(
+                                            state = state,
+                                            vm = vm,
+                                            onOpenDrawer = openDrawer,
+                                            onRequestTermuxPermission = requestTermuxPermission,
+                                        )
+                                        AppScreen.MCPS -> McpScreen(
+                                            state = state,
+                                            vm = vm,
+                                            onOpenDrawer = openDrawer,
+                                        )
+                                        AppScreen.SKILLS -> SkillsScreen(
+                                            state = state,
+                                            vm = vm,
+                                            onOpenDrawer = openDrawer,
+                                        )
+                                        AppScreen.SETTINGS -> SettingsScreen(
+                                            state = state,
+                                            vm = vm,
+                                            onOpenDrawer = openDrawer,
+                                            onRequestTermuxPermission = requestTermuxPermission,
+                                        )
+                                        AppScreen.CONNECT -> ConnectScreen(
+                                            state = state,
+                                            vm = vm,
+                                        )
+                                        AppScreen.SESSIONS -> SessionsScreen(
+                                            state = state,
+                                            vm = vm,
+                                        )
+                                    }
+                                }
+
+                                // Single stationary bottom nav bar: zero slide/jitter during tab transitions
+                                AnimatedVisibility(
+                                    visible = isPrimaryTab && !isKeyboardOpen,
+                                    enter = fadeIn(tween(140)) + expandVertically(tween(160)),
+                                    exit = fadeOut(tween(90)) + shrinkVertically(tween(120)),
+                                ) {
+                                    ClaudeBottomNavBar(
+                                        current = state.screen,
+                                        mcpCount = state.mcpServers.size,
+                                        skillsCount = state.skills.size,
+                                        onNavigate = { vm.navigate(it) },
+                                    )
+                                }
+                            }
+
+                            SnackbarHost(
+                                hostState = snackbarHostState,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 224.dp, start = 20.dp, end = 20.dp),
+                            ) { data ->
+                                val colors = androidx.compose.material3.MaterialTheme.colorScheme
+                                androidx.compose.material3.Surface(
+                                    color = colors.surfaceVariant,
+                                    contentColor = colors.onSurface,
+                                    shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                                    shadowElevation = 6.dp,
+                                    modifier = Modifier.border(
+                                        1.dp,
+                                        colors.outline,
+                                        androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                                    ),
+                                ) {
+                                    androidx.compose.material3.Text(
+                                        text = data.visuals.message,
+                                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurface,
+                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                                    )
+                                }
                             }
                         }
+                    }
+
+                    if (showLaunchSplash) {
+                        LaunchSplashOverlay(onFinished = { showLaunchSplash = false })
                     }
                 }
 

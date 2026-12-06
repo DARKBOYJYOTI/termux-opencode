@@ -151,7 +151,7 @@ fun SkillsScreen(
                                             }
                                         }
                                         Button(
-                                            onClick = { vm.activateSkill(skill) },
+                                            onClick = { vm.insertSkillIntoComposer(skill) },
                                             colors = ButtonDefaults.buttonColors(
                                                 containerColor = colors.secondary,
                                                 contentColor = colors.onSecondary,
@@ -176,13 +176,6 @@ fun SkillsScreen(
                         }
                     }
                 }
-
-                ClaudeBottomNavBar(
-                    current = state.screen,
-                    mcpCount = state.mcpServers.size,
-                    skillsCount = state.skills.size,
-                    onNavigate = { vm.navigate(it) },
-                )
             }
         }
     }

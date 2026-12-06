@@ -164,13 +164,6 @@ fun McpScreen(
                         Icon(Icons.Rounded.Add, "Add MCP")
                     }
                 }
-
-                ClaudeBottomNavBar(
-                    current = state.screen,
-                    mcpCount = state.mcpServers.size,
-                    skillsCount = state.skills.size,
-                    onNavigate = { vm.navigate(it) },
-                )
             }
         }
     }
