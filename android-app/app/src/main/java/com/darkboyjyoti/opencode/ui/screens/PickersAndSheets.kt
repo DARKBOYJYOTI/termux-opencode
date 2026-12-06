@@ -108,22 +108,46 @@ fun SessionDrawerContent(
                 .padding(horizontal = 20.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "OpenCode",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.onSurface,
-                )
-                state.serverInfo?.version?.takeIf { it.isNotBlank() }?.let { ver ->
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(
-                        text = "(v$ver)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 5.dp),
+                        text = "OpenCode",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onSurface,
+                    )
+                    state.serverInfo?.version?.takeIf { it.isNotBlank() }?.let { ver ->
+                        Text(
+                            text = "(v$ver)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 5.dp),
+                        )
+                    }
+                }
+                val (statusDotColor, statusLabel) = when (state.connection) {
+                    com.darkboyjyoti.opencode.ui.ConnectionState.CONNECTED -> EmeraldOk to "Connected"
+                    com.darkboyjyoti.opencode.ui.ConnectionState.CONNECTING -> AmberWarn to "Connecting..."
+                    com.darkboyjyoti.opencode.ui.ConnectionState.DISCONNECTED -> CoralError to "Disconnected"
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor)
+                    )
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusDotColor,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
             }
@@ -1098,16 +1122,21 @@ fun FolderPickerSheet(state: AppUiState, vm: MainViewModel) {
             val subdirs = remember(state.folderBrowseEntries) {
                 state.folderBrowseEntries
                     .filter { it.type == "directory" || it.type == "dir" }
-                    .sortedBy { it.name.lowercase() }
+                    .sortedBy { it.name.ifBlank { it.path }.lowercase() }
             }
             if (subdirs.isNotEmpty()) {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 200.dp),
+                    modifier = Modifier.heightIn(max = 220.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     items(subdirs, key = { it.path.ifBlank { it.name } }) { entry ->
-                        val full = if (entry.path.startsWith("/")) entry.path
-                        else "${state.folderBrowsePath.trimEnd('/')}/${entry.name}"
+                        val label = entry.name.ifBlank {
+                            entry.path.trimEnd('/').substringAfterLast('/').ifBlank { entry.path }
+                        }
+                        val full = when {
+                            entry.path.startsWith("/") -> entry.path
+                            else -> "${state.folderBrowsePath.trimEnd('/')}/$label"
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1119,7 +1148,7 @@ fun FolderPickerSheet(state: AppUiState, vm: MainViewModel) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = entry.name,
+                                text = label,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurface,
                                 maxLines = 1,
@@ -1132,6 +1161,167 @@ fun FolderPickerSheet(state: AppUiState, vm: MainViewModel) {
                 }
             }
             Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun UndoPickerSheet(state: AppUiState, vm: MainViewModel) {
+    val colors = MaterialTheme.colorScheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var revertFiles by remember { mutableStateOf(true) }
+    val userMessages = remember(state.messages) {
+        state.messages.filter { it.type == "user" }.reversed()
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { vm.closeUndoPicker() },
+        sheetState = sheetState,
+        containerColor = colors.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Undo / Revert", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+            Text(
+                text = "Choose a message to undo back to (reverts that message and everything after it).",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+
+            // If a revert is already staged, offer immediate /redo (Restore) or Keep
+            if (state.stagedRevertMessageId != null) {
+                Surface(
+                    color = colors.primaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, colors.primary.copy(alpha = 0.45f), RoundedCornerShape(14.dp)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Undo staged",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onPrimaryContainer,
+                            )
+                            Text(
+                                text = "Tap Redo to restore reverted messages & files.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onPrimaryContainer.copy(alpha = 0.85f),
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = { vm.redoRevert() },
+                                shape = RoundedCornerShape(10.dp),
+                            ) { Text("Redo") }
+                            Button(
+                                onClick = { vm.commitStagedUndo() },
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                                shape = RoundedCornerShape(10.dp),
+                            ) { Text("Keep") }
+                        }
+                    }
+                }
+            }
+
+            // Toggle: also revert file changes
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceVariant)
+                    .clickable { revertFiles = !revertFiles }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Revert file changes too", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = colors.onSurface)
+                    Text("Restores workspace files to before the selected turn", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                }
+                androidx.compose.material3.Switch(
+                    checked = revertFiles,
+                    onCheckedChange = { revertFiles = it },
+                )
+            }
+
+            if (userMessages.isEmpty()) {
+                Text(
+                    text = "No user messages to undo in this chat.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 16.dp),
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(userMessages.size, key = { userMessages[it].id }) { idx ->
+                        val msg = userMessages[idx]
+                        val turnNumber = userMessages.size - idx
+                        val preview = msg.text.trim().ifBlank {
+                            msg.parts.filterIsInstance<com.darkboyjyoti.opencode.data.ChatPart.Text>()
+                                .joinToString(" ") { it.text }.trim().ifBlank { "(attachment)" }
+                        }
+                        Surface(
+                            color = colors.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { vm.undoToMessage(msg.id, preview, revertFiles) },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = if (idx == 0) "Turn #$turnNumber · Latest" else "Turn #$turnNumber",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (idx == 0) colors.primary else colors.onSurfaceVariant,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = preview,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    text = "Undo",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(start = 10.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
         }
     }
 }

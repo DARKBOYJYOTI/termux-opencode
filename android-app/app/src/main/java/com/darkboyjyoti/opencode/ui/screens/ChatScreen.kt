@@ -439,20 +439,8 @@ fun ChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
-                val dotColor = when (state.connection) {
-                    ConnectionState.CONNECTED -> EmeraldOk
-                    ConnectionState.CONNECTING -> AmberWarn
-                    ConnectionState.DISCONNECTED -> CoralError
-                }
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
-                )
-                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = state.currentSession?.title?.ifBlank { "OpenCode" } ?: "OpenCode",
+                    text = state.currentSession?.title?.ifBlank { "New Chat" } ?: "New Chat",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.onBackground,
                     maxLines = 1,
@@ -1201,7 +1189,7 @@ private fun AnimatedStopButton(onClick: () -> Unit) {
                 style = Stroke(width = strokePx),
             )
             drawArc(
-                color = ClaudeAccent,
+                color = colors.primary,
                 startAngle = angle,
                 sweepAngle = 105f,
                 useCenter = false,
@@ -2510,7 +2498,7 @@ private fun EmptyChatHero(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(Icons.Rounded.AutoAwesome, null, tint = ClaudeAccent, modifier = Modifier.size(44.dp))
+        Icon(Icons.Rounded.AutoAwesome, null, tint = colors.primary, modifier = Modifier.size(44.dp))
         Spacer(Modifier.height(14.dp))
         Text("What shall we build?", style = MaterialTheme.typography.headlineMedium, color = colors.onSurface)
         if (serverVersion.isNotBlank()) {

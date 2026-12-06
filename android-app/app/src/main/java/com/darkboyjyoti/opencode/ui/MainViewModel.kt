@@ -108,6 +108,8 @@ data class AppUiState(
     val showAgentPicker: Boolean = false,
     val showVariantPicker: Boolean = false,
     val showFolderPicker: Boolean = false,
+    val showUndoPicker: Boolean = false,
+    val stagedRevertMessageId: String? = null,
     val projects: List<ProjectInfo> = emptyList(),
     val activeWorkingDir: String = "",
     val folderBrowsePath: String = "/data/data/com.termux/files/home",
@@ -189,7 +191,8 @@ data class AppUiState(
         get() {
             val builtIns = listOf(
                 CommandInfo("new", "Start a brand new session", true),
-                CommandInfo("undo", "Undo last message & revert file changes", true),
+                CommandInfo("undo", "Choose a message to undo & revert file changes", true),
+                CommandInfo("redo", "Restore the last undone / staged revert", true),
                 CommandInfo("connect", "Connect AI providers (OAuth / API key)", true),
                 CommandInfo("models", "Open the model picker", true),
                 CommandInfo("agents", "Switch active agent (build/plan/...)", true),
@@ -1157,27 +1160,90 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun undoLastMessage() {
-        val sid = _state.value.currentSession?.id ?: run {
+    fun openUndoPicker() {
+        val sid = _state.value.currentSession?.id
+        if (sid == null) {
             _state.update { it.copy(toastMessage = "Nothing to undo in this chat") }
             return
         }
         viewModelScope.launch {
+            loadMessages(sid)
+            _state.update { it.copy(showUndoPicker = true) }
+        }
+    }
+
+    fun closeUndoPicker() {
+        _state.update { it.copy(showUndoPicker = false) }
+    }
+
+    fun undoToMessage(messageId: String, messageText: String = "", revertFiles: Boolean = true) {
+        val sid = _state.value.currentSession?.id ?: return
+        viewModelScope.launch {
             runCatching {
-                val serverMsgs = api.getSessionMessages(sid)
-                val lastUser = serverMsgs.lastOrNull { it.type == "user" }
-                    ?: throw IllegalStateException("No message to undo")
-                api.stageRevert(sid, lastUser.id, files = true)
-                api.commitRevert(sid)
+                api.stageRevert(sid, messageId, files = revertFiles)
             }.onSuccess {
                 feedback.hapticConfirm(_state.value.settings.hapticFeedback)
                 loadMessages(sid)
-                _state.update { it.copy(toastMessage = "Undone last message & reverted changes") }
+                _state.update {
+                    it.copy(
+                        showUndoPicker = false,
+                        stagedRevertMessageId = messageId,
+                        pendingComposerInsert = messageText.takeIf { t -> t.isNotBlank() && t != "(attachment)" },
+                        toastMessage = "Undo staged · Type /redo to restore",
+                    )
+                }
             }.onFailure { e ->
                 _state.update { it.copy(errorMessage = "Undo failed: ${e.message}") }
             }
         }
     }
+
+    fun redoRevert() {
+        val sid = _state.value.currentSession?.id ?: run {
+            _state.update { it.copy(toastMessage = "Nothing to redo in this chat") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                api.clearRevert(sid)
+            }.onSuccess {
+                feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                loadMessages(sid)
+                _state.update {
+                    it.copy(
+                        showUndoPicker = false,
+                        stagedRevertMessageId = null,
+                        toastMessage = "Restored (redo complete)",
+                    )
+                }
+            }.onFailure { e ->
+                _state.update { it.copy(errorMessage = "Redo failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun commitStagedUndo() {
+        val sid = _state.value.currentSession?.id ?: return
+        viewModelScope.launch {
+            runCatching {
+                api.commitRevert(sid)
+            }.onSuccess {
+                feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                loadMessages(sid)
+                _state.update {
+                    it.copy(
+                        showUndoPicker = false,
+                        stagedRevertMessageId = null,
+                        toastMessage = "Undo committed",
+                    )
+                }
+            }.onFailure { e ->
+                _state.update { it.copy(errorMessage = "Commit failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun undoLastMessage() = openUndoPicker()
 
     fun forkCurrentSession() {
         val sid = _state.value.currentSession?.id ?: return
@@ -1283,7 +1349,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         when (cmd) {
             "new" -> createNewSession(arg.ifBlank { null })
-            "undo", "revert" -> undoLastMessage()
+            "undo", "revert" -> openUndoPicker()
+            "redo" -> redoRevert()
             "connect", "auth", "login" -> navigate(AppScreen.CONNECT)
             "models", "model" -> toggleModelPicker(true)
             "agents", "agent" -> toggleAgentPicker(true)
@@ -1799,12 +1866,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ── Interactive Multi-Session PTY Terminal ───────────────────────────────
+    // ── Interactive Multi-Session PTY Terminal (with automatic /api/shell fallback for Termux) ──
+
+    private val shellTabCwds = mutableMapOf<String, String>()
+    private val shellTabHistory = mutableMapOf<String, MutableList<String>>()
+    private val shellTabHistIdx = mutableMapOf<String, Int>()
+    private val activeShellRunIds = mutableMapOf<String, String>()
+    private var ptyUnsupportedOnServer = false
 
     fun ensureTerminalReady() {
         if (_state.value.connection != ConnectionState.CONNECTED) return
+        if (_state.value.ptySessions.isNotEmpty()) {
+            val active = _state.value.activePtyId ?: _state.value.ptySessions.first().id
+            if (!active.startsWith("shell_")) connectPtyIfNeeded(active)
+            return
+        }
         viewModelScope.launch {
-            val existing = runCatching { api.listPtys(effectiveDir()) }.getOrDefault(emptyList())
+            val existing = if (ptyUnsupportedOnServer) emptyList()
+            else runCatching { api.listPtys(effectiveDir()) }.getOrDefault(emptyList())
             if (existing.isNotEmpty()) {
                 val targetId = _state.value.activePtyId?.takeIf { id -> existing.any { it.id == id } }
                     ?: existing.first().id
@@ -1816,10 +1895,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun createVirtualShellTab(dir: String): PtyInfo {
+        val idx = _state.value.ptySessions.size + 1
+        val tabId = "shell_${System.currentTimeMillis()}_$idx"
+        val resolvedDir = dir.ifBlank { "/data/data/com.termux/files/home" }
+        shellTabCwds[tabId] = resolvedDir
+        shellTabHistory[tabId] = mutableListOf()
+        shellTabHistIdx[tabId] = -1
+        val shortDir = resolvedDir.replace("/data/data/com.termux/files/home", "~")
+        val welcome = "\u001B[32m● Termux Shell #$idx ready\u001B[0m \u001B[90m($shortDir)\u001B[0m\n"
+        val session = PtyInfo(
+            id = tabId,
+            title = "sh-$idx",
+            command = "bash",
+            cwd = resolvedDir,
+            status = "running",
+            pid = 0,
+        )
+        _state.update { st ->
+            st.copy(
+                ptySessions = st.ptySessions + session,
+                activePtyId = tabId,
+                ptyOutputs = st.ptyOutputs + (tabId to welcome),
+            )
+        }
+        return session
+    }
+
     fun createPtySession() {
         viewModelScope.launch {
             val dir = effectiveDir()
             val idx = _state.value.ptySessions.size + 1
+            if (ptyUnsupportedOnServer) {
+                feedback.hapticTick(_state.value.settings.hapticFeedback)
+                createVirtualShellTab(dir)
+                return@launch
+            }
             runCatching { api.createPty(cwd = dir, title = "term-$idx", directory = dir) }
                 .onSuccess { created ->
                     feedback.hapticTick(_state.value.settings.hapticFeedback)
@@ -1832,21 +1943,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     connectPtyIfNeeded(created.id)
                 }
-                .onFailure { e ->
-                    _state.update { it.copy(errorMessage = "Terminal failed: ${e.message}") }
+                .onFailure {
+                    // OpenCode v2 Termux native binary returns HTTP 500 on /api/pty (musl librust_pty dlopen on bionic).
+                    // Automatically fall back to OpenCode v2's native /api/shell engine with zero error!
+                    ptyUnsupportedOnServer = true
+                    feedback.hapticTick(_state.value.settings.hapticFeedback)
+                    createVirtualShellTab(dir)
                 }
         }
     }
 
     fun selectPtySession(ptyId: String) {
         _state.update { it.copy(activePtyId = ptyId) }
-        connectPtyIfNeeded(ptyId)
+        if (!ptyId.startsWith("shell_")) {
+            connectPtyIfNeeded(ptyId)
+        }
     }
 
     fun closePtySession(ptyId: String) {
         ptySockets.remove(ptyId)?.close(1000, "closed")
+        val runningShell = activeShellRunIds.remove(ptyId)
+        shellTabCwds.remove(ptyId)
+        shellTabHistory.remove(ptyId)
+        shellTabHistIdx.remove(ptyId)
         viewModelScope.launch {
-            api.deletePty(ptyId, effectiveDir())
+            if (ptyId.startsWith("shell_")) {
+                if (runningShell != null) api.killShell(runningShell, effectiveDir())
+            } else {
+                api.deletePty(ptyId, effectiveDir())
+            }
             _state.update { st ->
                 val remaining = st.ptySessions.filterNot { it.id == ptyId }
                 val nextActive = if (st.activePtyId == ptyId) remaining.lastOrNull()?.id else st.activePtyId
@@ -1859,13 +1984,137 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun navigateShellHistory(up: Boolean): String? {
+        val tabId = _state.value.activePtyId ?: return null
+        val hist = shellTabHistory[tabId] ?: return null
+        if (hist.isEmpty()) return null
+        val cur = shellTabHistIdx[tabId] ?: -1
+        val next = if (up) {
+            if (cur == -1) hist.lastIndex else (cur - 1).coerceAtLeast(0)
+        } else {
+            if (cur == -1) -1 else if (cur + 1 >= hist.size) -1 else cur + 1
+        }
+        shellTabHistIdx[tabId] = next
+        return if (next == -1) "" else hist[next]
+    }
+
     fun sendPtyInput(data: String) {
         val ptyId = _state.value.activePtyId ?: return
+        if (ptyId.startsWith("shell_")) {
+            handleShellTabInput(ptyId, data)
+            return
+        }
         val ws = ptySockets[ptyId]
         if (ws != null) {
             ws.send(data)
         } else {
             connectPtyIfNeeded(ptyId)
+        }
+    }
+
+    private fun handleShellTabInput(tabId: String, data: String) {
+        // Handle CTRL+C (\u0003) -> kill running shell process
+        if (data == "\u0003") {
+            val runningId = activeShellRunIds.remove(tabId)
+            appendPtyChunk(tabId, "^C\n")
+            if (runningId != null) {
+                viewModelScope.launch { api.killShell(runningId, effectiveDir()) }
+            }
+            return
+        }
+        // Handle CTRL+L (\u000C) -> clear screen
+        if (data == "\u000C") {
+            clearActivePtyOutput()
+            return
+        }
+        // Handle CTRL+D (\u0004) -> close tab
+        if (data == "\u0004") {
+            closePtySession(tabId)
+            return
+        }
+        val cmd = data.trimEnd('\r', '\n').trim()
+        if (cmd.isEmpty()) return
+        if (cmd == "clear") {
+            clearActivePtyOutput()
+            return
+        }
+        if (cmd == "exit") {
+            closePtySession(tabId)
+            return
+        }
+
+        val hist = shellTabHistory.getOrPut(tabId) { mutableListOf() }
+        if (hist.lastOrNull() != cmd) hist.add(cmd)
+        shellTabHistIdx[tabId] = -1
+
+        val curDir = shellTabCwds[tabId] ?: effectiveDir()
+        val shortDir = curDir.replace("/data/data/com.termux/files/home", "~")
+        appendPtyChunk(tabId, "\u001B[32m$shortDir $\u001B[0m $cmd\n")
+
+        viewModelScope.launch {
+            val pwdMarker = "__OC_PWD_MARKER__"
+            val wrapped = "$cmd\n__oc_ec=$?\nprintf '\\n$pwdMarker%s\\n' \"\$PWD\"\nexit \$__oc_ec"
+            runCatching {
+                api.createShellCommand(command = wrapped, cwd = curDir, directory = curDir)
+            }.onSuccess { runInfo ->
+                activeShellRunIds[tabId] = runInfo.id
+                var cursor = 0L
+                val rawBuf = StringBuilder()
+                var pollCount = 0
+                while (pollCount < 600) {
+                    pollCount++
+                    val chunk = runCatching { api.getShellOutput(runInfo.id, cursor, curDir) }.getOrNull()
+                    if (chunk != null && chunk.output.isNotEmpty()) {
+                        cursor = chunk.cursor
+                        rawBuf.append(chunk.output)
+                        val visible = chunk.output
+                            .lines()
+                            .filterNot { it.startsWith(pwdMarker) }
+                            .joinToString("\n")
+                        if (visible.isNotEmpty()) {
+                            appendPtyChunk(tabId, visible)
+                        }
+                    }
+                    val statusInfo = runCatching { api.getShellInfo(runInfo.id, curDir) }.getOrNull()
+                    if (statusInfo == null || statusInfo.status != "running") {
+                        // Drain any final bytes after completion
+                        val finalChunk = runCatching { api.getShellOutput(runInfo.id, cursor, curDir) }.getOrNull()
+                        if (finalChunk != null && finalChunk.output.isNotEmpty()) {
+                            rawBuf.append(finalChunk.output)
+                            val visible = finalChunk.output
+                                .lines()
+                                .filterNot { it.startsWith(pwdMarker) }
+                                .joinToString("\n")
+                            if (visible.isNotEmpty()) appendPtyChunk(tabId, visible)
+                        }
+                        if (statusInfo?.exitCode != null && statusInfo.exitCode != 0) {
+                            appendPtyChunk(tabId, "\n\u001B[31m[exit ${statusInfo.exitCode}]\u001B[0m\n")
+                        } else if (!rawBuf.endsWith("\n")) {
+                            appendPtyChunk(tabId, "\n")
+                        }
+                        break
+                    }
+                    delay(180)
+                }
+                activeShellRunIds.remove(tabId)
+                // Persist updated working directory if user ran `cd ...`
+                val newPwd = rawBuf.toString()
+                    .lines()
+                    .lastOrNull { it.startsWith(pwdMarker) }
+                    ?.removePrefix(pwdMarker)
+                    ?.trim()
+                if (!newPwd.isNullOrBlank()) {
+                    shellTabCwds[tabId] = newPwd
+                    val folderTag = newPwd.trimEnd('/').substringAfterLast('/').ifBlank { "sh" }
+                    _state.update { st ->
+                        st.copy(ptySessions = st.ptySessions.map {
+                            if (it.id == tabId) it.copy(cwd = newPwd, title = folderTag) else it
+                        })
+                    }
+                }
+            }.onFailure { e ->
+                appendPtyChunk(tabId, "\u001B[31mError: ${e.message}\u001B[0m\n")
+            }
         }
     }
 

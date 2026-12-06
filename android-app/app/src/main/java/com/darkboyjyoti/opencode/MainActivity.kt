@@ -77,6 +77,7 @@ import com.darkboyjyoti.opencode.ui.screens.SessionsScreen
 import com.darkboyjyoti.opencode.ui.screens.SettingsScreen
 import com.darkboyjyoti.opencode.ui.screens.SkillsScreen
 import com.darkboyjyoti.opencode.ui.screens.TerminalScreen
+import com.darkboyjyoti.opencode.ui.screens.UndoPickerSheet
 import com.darkboyjyoti.opencode.ui.screens.VariantPickerSheet
 import com.darkboyjyoti.opencode.ui.theme.OpenCodeTheme
 import com.darkboyjyoti.opencode.ui.theme.resolveIsDarkTheme
@@ -111,20 +112,22 @@ class MainActivity : ComponentActivity() {
             var lastBackMs by remember { mutableLongStateOf(0L) }
 
             val isDark = resolveIsDarkTheme(state.settings.themeMode)
+            val useDarkStatusBar = isDark || state.screen == AppScreen.TERMINAL
 
-            // Sync status bar / nav bar icon brightness with System / Dark / Light theme
-            LaunchedEffect(isDark) {
-                if (isDark) {
-                    enableEdgeToEdge(
-                        statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-                        navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-                    )
-                } else {
-                    enableEdgeToEdge(
-                        statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
-                        navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
-                    )
-                }
+            // Sync status bar / nav bar icon brightness with theme + dark Terminal screen
+            LaunchedEffect(useDarkStatusBar, isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (useDarkStatusBar) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                    },
+                )
             }
 
             // Immediately close keyboard and refresh sessions whenever the sidebar opens
@@ -368,6 +371,9 @@ class MainActivity : ComponentActivity() {
                 }
                 if (state.showFolderPicker) {
                     FolderPickerSheet(state = state, vm = vm)
+                }
+                if (state.showUndoPicker) {
+                    UndoPickerSheet(state = state, vm = vm)
                 }
                 state.pendingPermissions.firstOrNull()?.let { pending ->
                     PermissionSheet(req = pending, vm = vm)

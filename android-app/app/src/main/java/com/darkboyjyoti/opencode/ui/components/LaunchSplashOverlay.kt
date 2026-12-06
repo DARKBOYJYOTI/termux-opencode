@@ -114,7 +114,8 @@ fun LaunchSplashOverlay(
                 modifier = Modifier.size(120.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                // Subtle expanding Terracotta ambient halo
+                val haloAccent = MaterialTheme.colorScheme.primary
+                // Subtle expanding theme-aware ambient halo
                 Canvas(
                     modifier = Modifier
                         .size(120.dp)
@@ -127,8 +128,8 @@ fun LaunchSplashOverlay(
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                ClaudeAccent.copy(alpha = 0.55f),
-                                ClaudeAccent.copy(alpha = 0.14f),
+                                haloAccent.copy(alpha = 0.55f),
+                                haloAccent.copy(alpha = 0.14f),
                                 Color.Transparent,
                             ),
                         ),

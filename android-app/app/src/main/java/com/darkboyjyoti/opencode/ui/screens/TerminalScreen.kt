@@ -1,8 +1,10 @@
 package com.darkboyjyoti.opencode.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,11 +73,11 @@ private val TermKeyBg = Color(0xFF1A1E26)
 private val TermTextDefault = Color(0xFFE6EDF3)
 
 private val ANSI_SGR_REGEX = Regex("\u001B\\[([0-9;]*)m")
-private val ANSI_OTHER_CSI_REGEX = Regex("\u001B\\[[0-9;?]*[A-Za-z]")
 private val ANSI_OSC_REGEX = Regex("\u001B\\][^\u0007\u001B]*(\u0007|\u001B\\\\)")
 
+private enum class ModKeyState { OFF, LATCHED, LOCKED }
+
 private fun parseAnsiText(raw: String): AnnotatedString {
-    // Strip OSC window titles and non-SGR CSI cursor sequences cleanly
     val cleaned = raw
         .replace("\r\n", "\n")
         .replace(ANSI_OSC_REGEX, "")
@@ -144,11 +146,13 @@ fun TerminalScreen(
     val colors = MaterialTheme.colorScheme
     val clipboard = LocalClipboardManager.current
     var commandInput by remember { mutableStateOf("") }
-    var ctrlSticky by remember { mutableStateOf(false) }
-    var altSticky by remember { mutableStateOf(false) }
+    var ctrlState by remember { mutableStateOf(ModKeyState.OFF) }
+    var altState by remember { mutableStateOf(ModKeyState.OFF) }
+    var shiftState by remember { mutableStateOf(ModKeyState.OFF) }
     val scrollState = rememberScrollState()
 
     val activePtyId = state.activePtyId
+    val isShellMode = activePtyId?.startsWith("shell_") == true
     val rawOutput = activePtyId?.let { state.ptyOutputs[it] }.orEmpty()
     val styledOutput = remember(rawOutput) { parseAnsiText(rawOutput) }
 
@@ -160,20 +164,56 @@ fun TerminalScreen(
         scrollState.scrollTo(scrollState.maxValue)
     }
 
+    fun consumeLatchedModifiers() {
+        if (ctrlState == ModKeyState.LATCHED) ctrlState = ModKeyState.OFF
+        if (altState == ModKeyState.LATCHED) altState = ModKeyState.OFF
+        if (shiftState == ModKeyState.LATCHED) shiftState = ModKeyState.OFF
+    }
+
+    fun xtermModCode(): Int {
+        var mod = 1
+        if (shiftState != ModKeyState.OFF) mod += 1
+        if (altState != ModKeyState.OFF) mod += 2
+        if (ctrlState != ModKeyState.OFF) mod += 4
+        return mod
+    }
+
+    fun sendArrow(code: Char) {
+        if (isShellMode && (code == 'A' || code == 'B') && ctrlState == ModKeyState.OFF && altState == ModKeyState.OFF) {
+            val recalled = vm.navigateShellHistory(up = (code == 'A'))
+            if (recalled != null) commandInput = recalled
+            consumeLatchedModifiers()
+            return
+        }
+        val mod = xtermModCode()
+        val seq = if (mod > 1) "\u001B[1;${mod}$code" else "\u001B[$code"
+        consumeLatchedModifiers()
+        vm.sendPtyInput(seq)
+    }
+
     fun sendKey(seq: String) {
+        val ctrlOn = ctrlState != ModKeyState.OFF
+        val altOn = altState != ModKeyState.OFF
+        val shiftOn = shiftState != ModKeyState.OFF
+
         val out = when {
-            ctrlSticky && seq.length == 1 -> {
-                ctrlSticky = false
+            seq == "\t" && shiftOn -> "\u001B[Z"
+            ctrlOn && seq.length == 1 -> {
                 val ch = seq[0].lowercaseChar()
                 if (ch in 'a'..'z') ((ch.code - 'a'.code) + 1).toChar().toString() else seq
             }
-            altSticky -> {
-                altSticky = false
-                "\u001B$seq"
-            }
+            altOn -> "\u001B$seq"
+            shiftOn && seq.length == 1 -> seq.uppercase()
             else -> seq
         }
+        consumeLatchedModifiers()
         vm.sendPtyInput(out)
+    }
+
+    val activeModLabel = buildString {
+        if (ctrlState != ModKeyState.OFF) append(if (ctrlState == ModKeyState.LOCKED) "CTRL●+" else "CTRL+")
+        if (altState != ModKeyState.OFF) append(if (altState == ModKeyState.LOCKED) "ALT●+" else "ALT+")
+        if (shiftState != ModKeyState.OFF) append(if (shiftState == ModKeyState.LOCKED) "SHIFT●+" else "SHIFT+")
     }
 
     Column(
@@ -273,7 +313,7 @@ fun TerminalScreen(
                     .clickable {
                         val pasted = clipboard.getText()?.text
                         if (!pasted.isNullOrEmpty()) {
-                            vm.sendPtyInput(pasted)
+                            if (isShellMode) commandInput += pasted else vm.sendPtyInput(pasted)
                         }
                     },
                 contentAlignment = Alignment.Center,
@@ -358,17 +398,22 @@ fun TerminalScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = if (ctrlSticky) "CTRL+" else if (altSticky) "ALT+" else "$",
+                text = activeModLabel.ifEmpty { "$" },
                 style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily),
-                color = if (ctrlSticky || altSticky) AmberWarn else EmeraldOk,
+                color = if (activeModLabel.isNotEmpty()) AmberWarn else EmeraldOk,
                 fontWeight = FontWeight.Bold,
             )
             BasicTextField(
                 value = commandInput,
                 onValueChange = { next ->
-                    if ((ctrlSticky || altSticky) && next.length == 1) {
+                    val ctrlOrAlt = ctrlState != ModKeyState.OFF || altState != ModKeyState.OFF
+                    if (ctrlOrAlt && next.length == 1) {
                         sendKey(next)
                         commandInput = ""
+                    } else if (shiftState != ModKeyState.OFF && next.length > commandInput.length) {
+                        val added = next.substring(commandInput.length)
+                        commandInput += added.uppercase()
+                        if (shiftState == ModKeyState.LATCHED) shiftState = ModKeyState.OFF
                     } else {
                         commandInput = next
                     }
@@ -391,9 +436,11 @@ fun TerminalScreen(
                 decorationBox = { inner ->
                     if (commandInput.isEmpty()) {
                         Text(
-                            text = if (ctrlSticky) "Press key (c, d, l, z)..." else "Type command & press Enter...",
+                            text = if (ctrlState != ModKeyState.OFF) "Tap key (c, d, l, z) · Long-press locks" else "Type command & press Enter...",
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
                             color = Color(0xFF6E7681),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     inner()
@@ -414,7 +461,7 @@ fun TerminalScreen(
             }
         }
 
-        // Authentic 2-Row Termux Extra Keys Bar
+        // Authentic 2-Row Termux Extra Keys Bar (with SHIFT + Tap=Latch / LongPress=Lock)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -427,10 +474,14 @@ fun TerminalScreen(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 TermExtraKey("ESC", Modifier.weight(1f)) { sendKey("\u001B") }
-                TermExtraKey("/", Modifier.weight(1f)) { sendKey("/") }
-                TermExtraKey("-", Modifier.weight(1f)) { sendKey("-") }
+                TermExtraKey("/", Modifier.weight(1f)) {
+                    if (isShellMode) commandInput += "/" else sendKey("/")
+                }
+                TermExtraKey("-", Modifier.weight(1f)) {
+                    if (isShellMode) commandInput += "-" else sendKey("-")
+                }
                 TermExtraKey("HOME", Modifier.weight(1f)) { sendKey("\u001B[H") }
-                TermExtraKey("↑", Modifier.weight(1f)) { sendKey("\u001B[A") }
+                TermExtraKey("↑", Modifier.weight(1f)) { sendArrow('A') }
                 TermExtraKey("END", Modifier.weight(1f)) { sendKey("\u001B[F") }
                 TermExtraKey("PGUP", Modifier.weight(1f)) { sendKey("\u001B[5~") }
             }
@@ -439,47 +490,88 @@ fun TerminalScreen(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 TermExtraKey("⇥", Modifier.weight(1f)) { sendKey("\t") }
-                TermExtraKey("CTRL", Modifier.weight(1f), active = ctrlSticky) {
-                    ctrlSticky = !ctrlSticky
-                    if (ctrlSticky) altSticky = false
-                }
-                TermExtraKey("ALT", Modifier.weight(1f), active = altSticky) {
-                    altSticky = !altSticky
-                    if (altSticky) ctrlSticky = false
-                }
-                TermExtraKey("←", Modifier.weight(1f)) { sendKey("\u001B[D") }
-                TermExtraKey("↓", Modifier.weight(1f)) { sendKey("\u001B[B") }
-                TermExtraKey("→", Modifier.weight(1f)) { sendKey("\u001B[C") }
+                TermExtraKey(
+                    label = if (ctrlState == ModKeyState.LOCKED) "CTRL●" else "CTRL",
+                    modifier = Modifier.weight(1.1f),
+                    modState = ctrlState,
+                    onClick = {
+                        ctrlState = if (ctrlState == ModKeyState.OFF) ModKeyState.LATCHED else ModKeyState.OFF
+                    },
+                    onLongClick = {
+                        ctrlState = if (ctrlState == ModKeyState.LOCKED) ModKeyState.OFF else ModKeyState.LOCKED
+                    },
+                )
+                TermExtraKey(
+                    label = if (altState == ModKeyState.LOCKED) "ALT●" else "ALT",
+                    modifier = Modifier.weight(1f),
+                    modState = altState,
+                    onClick = {
+                        altState = if (altState == ModKeyState.OFF) ModKeyState.LATCHED else ModKeyState.OFF
+                    },
+                    onLongClick = {
+                        altState = if (altState == ModKeyState.LOCKED) ModKeyState.OFF else ModKeyState.LOCKED
+                    },
+                )
+                TermExtraKey(
+                    label = if (shiftState == ModKeyState.LOCKED) "SHFT●" else "SHIFT",
+                    modifier = Modifier.weight(1.1f),
+                    modState = shiftState,
+                    onClick = {
+                        shiftState = if (shiftState == ModKeyState.OFF) ModKeyState.LATCHED else ModKeyState.OFF
+                    },
+                    onLongClick = {
+                        shiftState = if (shiftState == ModKeyState.LOCKED) ModKeyState.OFF else ModKeyState.LOCKED
+                    },
+                )
+                TermExtraKey("←", Modifier.weight(0.9f)) { sendArrow('D') }
+                TermExtraKey("↓", Modifier.weight(0.9f)) { sendArrow('B') }
+                TermExtraKey("→", Modifier.weight(0.9f)) { sendArrow('C') }
                 TermExtraKey("PGDN", Modifier.weight(1f)) { sendKey("\u001B[6~") }
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TermExtraKey(
     label: String,
     modifier: Modifier = Modifier,
-    active: Boolean = false,
+    modState: ModKeyState = ModKeyState.OFF,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
+    val bg = when (modState) {
+        ModKeyState.LOCKED -> Color(0xFF1D4ED8)
+        ModKeyState.LATCHED -> Color(0xFF2F6FED)
+        ModKeyState.OFF -> TermKeyBg
+    }
+    val borderColor = when (modState) {
+        ModKeyState.LOCKED -> Color(0xFF93C5FD)
+        ModKeyState.LATCHED -> Color(0xFF60A5FA)
+        ModKeyState.OFF -> Color.Transparent
+    }
     Surface(
-        color = if (active) Color(0xFF2F6FED) else TermKeyBg,
+        color = bg,
         shape = RoundedCornerShape(6.dp),
         modifier = modifier
             .height(34.dp)
             .clip(RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick),
+            .then(if (borderColor != Color.Transparent) Modifier.border(1.2.dp, borderColor, RoundedCornerShape(6.dp)) else Modifier)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = MonoFontFamily,
-                    fontSize = 11.5.sp,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 11.sp,
+                    fontWeight = if (modState != ModKeyState.OFF) FontWeight.Bold else FontWeight.Medium,
                 ),
-                color = if (active) Color.White else TermTextDefault,
+                color = if (modState != ModKeyState.OFF) Color.White else TermTextDefault,
                 maxLines = 1,
             )
         }

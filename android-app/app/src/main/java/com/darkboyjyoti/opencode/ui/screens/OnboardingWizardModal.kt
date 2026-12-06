@@ -100,7 +100,7 @@ fun OnboardingWizardModal(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Icon(Icons.Rounded.Terminal, null, tint = ClaudeAccent, modifier = Modifier.size(26.dp))
+                                Icon(Icons.Rounded.Terminal, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Termux (This Device)", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
                                     Text(
@@ -126,7 +126,7 @@ fun OnboardingWizardModal(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Icon(Icons.Rounded.Cloud, null, tint = ClaudeAccent, modifier = Modifier.size(26.dp))
+                                Icon(Icons.Rounded.Cloud, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Other / Remote Server", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
                                     Text(
@@ -151,7 +151,7 @@ fun OnboardingWizardModal(
             AlertDialog(
                 onDismissRequest = { vm.setSetupStep(SetupStep.CHOOSE_MODE) },
                 containerColor = colors.surfaceVariant,
-                icon = { Icon(Icons.Rounded.Cloud, null, tint = ClaudeAccent) },
+                icon = { Icon(Icons.Rounded.Cloud, null, tint = MaterialTheme.colorScheme.primary) },
                 title = { Text("Connect Remote Server") },
                 text = {
                     Column(
@@ -205,7 +205,7 @@ fun OnboardingWizardModal(
             AlertDialog(
                 onDismissRequest = { vm.setSetupStep(SetupStep.CHOOSE_MODE) },
                 containerColor = colors.surfaceVariant,
-                icon = { Icon(Icons.Rounded.Security, null, tint = ClaudeAccent) },
+                icon = { Icon(Icons.Rounded.Security, null, tint = MaterialTheme.colorScheme.primary) },
                 title = { Text("Termux Shell Permission") },
                 text = {
                     Column(
@@ -314,7 +314,7 @@ fun OnboardingWizardModal(
             AlertDialog(
                 onDismissRequest = { vm.setSetupStep(SetupStep.CHOOSE_MODE) },
                 containerColor = colors.surfaceVariant,
-                icon = { Icon(Icons.Rounded.Download, null, tint = ClaudeAccent) },
+                icon = { Icon(Icons.Rounded.Download, null, tint = MaterialTheme.colorScheme.primary) },
                 title = { Text("Install OpenCode in Termux") },
                 text = {
                     Column(
@@ -359,7 +359,7 @@ fun OnboardingWizardModal(
             AlertDialog(
                 onDismissRequest = { vm.setSetupStep(SetupStep.CHOOSE_MODE) },
                 containerColor = colors.surfaceVariant,
-                icon = { Icon(Icons.Rounded.Key, null, tint = ClaudeAccent) },
+                icon = { Icon(Icons.Rounded.Key, null, tint = MaterialTheme.colorScheme.primary) },
                 title = { Text("Set Server Password") },
                 text = {
                     Column(

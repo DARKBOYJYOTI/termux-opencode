@@ -819,12 +819,87 @@ class OpenCodeApi(
         return arr.mapNotNull { item ->
             runCatching {
                 val o = item.jsonObject
+                val rawPath = o["path"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val rawName = o["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val derivedName = rawName.ifBlank {
+                    rawPath.trimEnd('/').substringAfterLast('/').ifBlank { rawPath }
+                }
                 FsEntry(
-                    name = o["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                    path = o["path"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    name = derivedName,
+                    path = rawPath,
                     type = o["type"]?.jsonPrimitive?.contentOrNull ?: "file",
                 )
             }.getOrNull()
+        }
+    }
+
+    // ── OpenCode v2 Non-Interactive Shell API (reliable Termux fallback for PTY) ──
+
+    data class ShellRunInfo(
+        val id: String,
+        val status: String,
+        val cwd: String,
+        val exitCode: Int? = null,
+    )
+
+    data class ShellOutputChunk(
+        val output: String,
+        val cursor: Long,
+        val truncated: Boolean = false,
+    )
+
+    suspend fun createShellCommand(
+        command: String,
+        cwd: String? = null,
+        directory: String? = null,
+        timeoutMs: Long = 120_000L,
+    ): ShellRunInfo {
+        val payload = buildJsonObject {
+            put("command", command)
+            if (!cwd.isNullOrBlank()) put("cwd", cwd)
+            put("timeout", timeoutMs)
+        }
+        val el = executeJson(
+            buildRequest("/api/shell", locQuery(directory))
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+        ) ?: throw IOException("Empty shell response")
+        val data = el.jsonObject["data"]?.jsonObject ?: el.jsonObject
+        return ShellRunInfo(
+            id = data["id"]?.jsonPrimitive?.contentOrNull ?: throw IOException("Missing shell id"),
+            status = data["status"]?.jsonPrimitive?.contentOrNull ?: "running",
+            cwd = data["cwd"]?.jsonPrimitive?.contentOrNull ?: cwd.orEmpty(),
+            exitCode = data["exit"]?.jsonPrimitive?.doubleOrNull?.toInt(),
+        )
+    }
+
+    suspend fun getShellInfo(shellId: String, directory: String? = null): ShellRunInfo? {
+        val el = executeJson(buildRequest("/api/shell/$shellId", locQuery(directory)).get().build())
+            ?: return null
+        val data = el.jsonObject["data"]?.jsonObject ?: return null
+        return ShellRunInfo(
+            id = data["id"]?.jsonPrimitive?.contentOrNull ?: shellId,
+            status = data["status"]?.jsonPrimitive?.contentOrNull ?: "exited",
+            cwd = data["cwd"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            exitCode = data["exit"]?.jsonPrimitive?.doubleOrNull?.toInt(),
+        )
+    }
+
+    suspend fun getShellOutput(shellId: String, cursor: Long = 0L, directory: String? = null): ShellOutputChunk? {
+        val q = locQuery(directory).toMutableMap()
+        q["cursor"] = cursor.toString()
+        val el = executeJson(buildRequest("/api/shell/$shellId/output", q).get().build()) ?: return null
+        val data = el.jsonObject["data"]?.jsonObject ?: return null
+        return ShellOutputChunk(
+            output = data["output"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            cursor = data["cursor"]?.jsonPrimitive?.doubleOrNull?.toLong() ?: cursor,
+            truncated = data["truncated"]?.jsonPrimitive?.contentOrNull == "true",
+        )
+    }
+
+    suspend fun killShell(shellId: String, directory: String? = null) {
+        runCatching {
+            executeJson(buildRequest("/api/shell/$shellId", locQuery(directory)).delete().build())
         }
     }
 
