@@ -140,6 +140,7 @@ import com.darkboyjyoti.opencode.ui.AppScreen
 import com.darkboyjyoti.opencode.ui.AppUiState
 import com.darkboyjyoti.opencode.ui.ConnectionState
 import com.darkboyjyoti.opencode.ui.MainViewModel
+import com.darkboyjyoti.opencode.ui.SetupStep
 import com.darkboyjyoti.opencode.ui.components.MarkdownText
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
 import com.darkboyjyoti.opencode.ui.theme.ClaudeAccent
@@ -327,7 +328,7 @@ fun ChatScreen(
                         .fillMaxWidth(),
                 ) {
                     when {
-                        state.needsPasswordSetup -> {
+                        state.setupStep != SetupStep.NONE -> {
                             EmptyChatHero(
                                 serverVersion = state.serverInfo?.version.orEmpty(),
                                 onOpenConnect = { vm.navigate(AppScreen.CONNECT) },
@@ -690,7 +691,7 @@ fun ChatScreen(
                                 AnimatedStopButton(onClick = { vm.interruptCurrentSession() })
                             } else {
                                 Surface(
-                                    color = if (canSend) colors.primary else colors.secondaryContainer,
+                                    color = if (canSend) colors.secondary else colors.secondaryContainer,
                                     shape = CircleShape,
                                     modifier = Modifier
                                         .size(40.dp)
@@ -706,7 +707,7 @@ fun ChatScreen(
                                         Icon(
                                             Icons.Rounded.ArrowUpward,
                                             contentDescription = "Send",
-                                            tint = if (canSend) colors.onPrimary else colors.onSurfaceVariant,
+                                            tint = if (canSend) colors.onSecondary else colors.onSurfaceVariant,
                                             modifier = Modifier.size(20.dp),
                                         )
                                     }
@@ -733,9 +734,13 @@ fun ChatScreen(
         }
     }
 
-    // First-open password setup as a clean Modal AlertDialog so keyboard never hides Save button!
-    if (state.needsPasswordSetup) {
-        FirstOpenPasswordModal(vm = vm)
+    // Smart First-Launch Onboarding Wizard (Local Termux vs Remote Server)
+    if (state.setupStep != SetupStep.NONE) {
+        OnboardingWizardModal(
+            state = state,
+            vm = vm,
+            onRequestTermuxPermission = onRequestTermuxPermission,
+        )
     }
 
     if (showUrlDialog) {
@@ -810,47 +815,6 @@ fun ChatScreen(
             dismissButton = { TextButton(onClick = { showFileDialog = false }) { Text("Cancel") } },
         )
     }
-}
-
-@Composable
-private fun FirstOpenPasswordModal(vm: MainViewModel) {
-    val colors = MaterialTheme.colorScheme
-    var pass by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = { /* Required on first launch */ },
-        containerColor = colors.surfaceVariant,
-        icon = { Icon(Icons.Rounded.Key, null, tint = ClaudeAccent, modifier = Modifier.size(26.dp)) },
-        title = { Text("Set OpenCode Password") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = "Choose a simple password for your local OpenCode server (used as OPENCODE_PASSWORD). You can change it anytime in Settings.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = pass,
-                    onValueChange = { pass = it },
-                    label = { Text("Password (e.g. mycode)") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { vm.setInitialPassword(pass) },
-                enabled = pass.isNotBlank(),
-            ) {
-                Text("Save & Connect")
-            }
-        },
-    )
 }
 
 @Composable
@@ -1597,11 +1561,13 @@ private fun DisconnectedOnboardingCard(
                     Button(
                         onClick = onRequestTermuxPermission,
                         modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                     ) { Text("Grant Termux RUN_COMMAND Permission") }
                 } else {
                     Button(
                         onClick = { vm.startTermuxServer() },
                         modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                     ) {
                         Icon(Icons.Rounded.PlayArrow, null)
                         Spacer(Modifier.width(6.dp))

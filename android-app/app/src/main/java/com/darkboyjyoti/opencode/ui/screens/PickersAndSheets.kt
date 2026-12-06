@@ -269,7 +269,7 @@ fun SessionDrawerContent(
 
                 val canNewChat = !state.isBlankChat || state.screen != AppScreen.CHAT
                 Surface(
-                    color = if (canNewChat) colors.primary else colors.secondaryContainer,
+                    color = if (canNewChat) colors.secondary else colors.secondaryContainer,
                     shape = CircleShape,
                     modifier = Modifier
                         .size(46.dp)
@@ -283,7 +283,7 @@ fun SessionDrawerContent(
                         Icon(
                             Icons.Rounded.EditNote,
                             "New chat",
-                            tint = if (canNewChat) colors.onPrimary else colors.onSurfaceVariant.copy(alpha = 0.55f),
+                            tint = if (canNewChat) colors.onSecondary else colors.onSurfaceVariant.copy(alpha = 0.55f),
                             modifier = Modifier.size(23.dp),
                         )
                     }

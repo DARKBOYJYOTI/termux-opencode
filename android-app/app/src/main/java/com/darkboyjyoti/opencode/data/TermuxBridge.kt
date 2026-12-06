@@ -1,10 +1,18 @@
 package com.darkboyjyoti.opencode.data
 
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+
+enum class TermuxCheckResult { INSTALLED, NOT_INSTALLED, EXTERNAL_APPS_DISABLED }
 
 object TermuxBridge {
     const val TERMUX_PACKAGE = "com.termux"
@@ -18,6 +26,7 @@ object TermuxBridge {
     private const val EXTRA_BACKGROUND = "com.termux.RUN_COMMAND_BACKGROUND"
     private const val EXTRA_SESSION_ACTION = "com.termux.RUN_COMMAND_SESSION_ACTION"
     private const val EXTRA_COMMAND_LABEL = "com.termux.RUN_COMMAND_COMMAND_LABEL"
+    private const val EXTRA_PENDING_INTENT = "com.termux.RUN_COMMAND_PENDING_INTENT"
 
     private const val BASH_PATH = "/data/data/com.termux/files/usr/bin/bash"
     const val ALLOW_EXTERNAL_CMD =
@@ -55,9 +64,64 @@ object TermuxBridge {
     }
 
     /**
+     * Checks inside Termux whether `opencode` is installed using Termux's PendingIntent result callback.
+     */
+    suspend fun checkOpenCodeInstalled(context: Context): TermuxCheckResult {
+        val action = "com.darkboyjyoti.opencode.TERMUX_CHECK_${System.currentTimeMillis()}"
+        val appCtx = context.applicationContext
+        val result = withTimeoutOrNull(4500L) {
+            suspendCancellableCoroutine<TermuxCheckResult> { cont ->
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(c: Context?, intent: Intent?) {
+                        runCatching { appCtx.unregisterReceiver(this) }
+                        val bundle = intent?.getBundleExtra("result")
+                        val stdout = bundle?.getString("stdout").orEmpty()
+                        val exitCode = bundle?.getInt("exitCode", -1) ?: -1
+                        val status = if (stdout.contains("OPENCODE_OK") || exitCode == 0) {
+                            TermuxCheckResult.INSTALLED
+                        } else {
+                            TermuxCheckResult.NOT_INSTALLED
+                        }
+                        if (cont.isActive) cont.resume(status)
+                    }
+                }
+                val filter = IntentFilter(action)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+                } else {
+                    @Suppress("UnspecifiedRegisterReceiverFlag")
+                    appCtx.registerReceiver(receiver, filter)
+                }
+                cont.invokeOnCancellation {
+                    runCatching { appCtx.unregisterReceiver(receiver) }
+                }
+
+                val callbackIntent = Intent(action).setPackage(appCtx.packageName)
+                val flags = PendingIntent.FLAG_ONE_SHOT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                val pendingIntent = PendingIntent.getBroadcast(appCtx, (System.currentTimeMillis() % 100000).toInt(), callbackIntent, flags)
+
+                val script = "export PATH=/data/data/com.termux/files/usr/bin:\$PATH; if command -v opencode >/dev/null 2>&1 || [ -x /data/data/com.termux/files/usr/bin/opencode ]; then echo OPENCODE_OK; exit 0; else echo OPENCODE_MISSING; exit 1; fi"
+                val launched = runCommand(
+                    context = appCtx,
+                    script = script,
+                    workDir = "/data/data/com.termux/files/home",
+                    background = true,
+                    label = "Check OpenCode",
+                    pendingIntent = pendingIntent,
+                )
+                if (launched.isFailure) {
+                    runCatching { appCtx.unregisterReceiver(receiver) }
+                    if (cont.isActive) cont.resume(TermuxCheckResult.EXTERNAL_APPS_DISABLED)
+                }
+            }
+        }
+        return result ?: TermuxCheckResult.EXTERNAL_APPS_DISABLED
+    }
+
+    /**
      * Starts `opencode serve` directly inside Termux's background AppShell task
-     * using `exec` so Termux keeps the server alive cleanly. Kills only any prior
-     * `lib/opencode2/runtime/opencode` process so the launcher shell never kills itself.
+     * using `exec` so Termux keeps the server alive cleanly.
      */
     fun startOpenCodeServer(
         context: Context,
@@ -103,7 +167,7 @@ object TermuxBridge {
 
     fun installOrUpgradeOpenCode(context: Context, reinstall: Boolean = false): Result<Unit> {
         val flag = if (reinstall) " -s -- --reinstall" else ""
-        val script = "curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/install.sh | bash$flag; echo ''; read -rp 'Press Enter to return...' _"
+        val script = "pkg update -y && pkg install -y curl && curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/install.sh | bash$flag; echo ''; echo 'Done! You can switch back to the OpenCode app.'; read -rp 'Press Enter to close...' _"
         return runCommand(
             context = context,
             script = script,
@@ -119,6 +183,7 @@ object TermuxBridge {
         workDir: String,
         background: Boolean,
         label: String,
+        pendingIntent: PendingIntent? = null,
     ): Result<Unit> {
         return runCatching {
             val intent = Intent(ACTION_RUN_COMMAND).apply {
@@ -128,6 +193,9 @@ object TermuxBridge {
                 putExtra(EXTRA_WORKDIR, workDir)
                 putExtra(EXTRA_BACKGROUND, background)
                 putExtra(EXTRA_COMMAND_LABEL, label)
+                if (pendingIntent != null) {
+                    putExtra(EXTRA_PENDING_INTENT, pendingIntent)
+                }
                 if (!background) {
                     putExtra(EXTRA_SESSION_ACTION, "0")
                 }

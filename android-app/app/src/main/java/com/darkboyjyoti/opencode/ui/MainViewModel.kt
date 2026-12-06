@@ -30,6 +30,7 @@ import com.darkboyjyoti.opencode.data.ServerInfo
 import com.darkboyjyoti.opencode.data.SessionInfo
 import com.darkboyjyoti.opencode.data.SkillInfo
 import com.darkboyjyoti.opencode.data.TermuxBridge
+import com.darkboyjyoti.opencode.data.TermuxCheckResult
 import com.darkboyjyoti.opencode.data.ThemeMode
 import com.darkboyjyoti.opencode.data.UserSettings
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +53,16 @@ import java.util.UUID
 
 enum class AppScreen { CHAT, MCPS, SKILLS, SETTINGS, CONNECT, SESSIONS }
 enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED }
+enum class SetupStep {
+    NONE,
+    CHOOSE_MODE,
+    REMOTE_SETUP,
+    TERMUX_PERMISSION,
+    TERMUX_CHECKING,
+    TERMUX_EXTERNAL_APPS,
+    TERMUX_INSTALL,
+    TERMUX_PASSWORD,
+}
 
 @Immutable
 data class AppUiState(
@@ -86,7 +97,8 @@ data class AppUiState(
     val showDiffSheet: Boolean = false,
     val showModelPicker: Boolean = false,
     val showAgentPicker: Boolean = false,
-    val needsPasswordSetup: Boolean = false,
+    val setupStep: SetupStep = SetupStep.NONE,
+    val openedChatFromAllSessions: Boolean = false,
     val rawConfigJson: String = "",
     val toastMessage: String? = null,
     val errorMessage: String? = null,
@@ -156,10 +168,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val s = prefs.settingsFlow.first()
             api.baseUrl = s.serverUrl
             api.password = s.serverPassword
+            val needsSetup = !s.onboardingCompleted
             _state.update {
                 it.copy(
                     settings = s,
-                    needsPasswordSetup = s.serverPassword.isBlank(),
+                    setupStep = if (needsSetup) SetupStep.CHOOSE_MODE else SetupStep.NONE,
                     currentSession = null,
                     messages = emptyList(),
                 )
@@ -170,43 +183,129 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 prefs.settingsFlow.collect { updated ->
                     api.baseUrl = updated.serverUrl
                     api.password = updated.serverPassword
-                    _state.update {
-                        it.copy(
-                            settings = updated,
-                            needsPasswordSetup = updated.serverPassword.isBlank(),
-                        )
-                    }
+                    _state.update { it.copy(settings = updated) }
                 }
             }
 
-            if (s.serverPassword.isNotBlank()) {
+            if (!needsSetup) {
                 connectAndLoad(autoStartIfDown = s.autoStartTermux)
             }
         }
     }
 
-    fun setInitialPassword(password: String) {
+    fun setSetupStep(step: SetupStep) {
+        _state.update { it.copy(setupStep = step) }
+    }
+
+    fun openSetupWizard() {
+        refreshTermuxStatus()
+        _state.update { it.copy(setupStep = SetupStep.CHOOSE_MODE, screen = AppScreen.CHAT) }
+    }
+
+    fun startTermuxWizard() {
+        refreshTermuxStatus()
+        val st = _state.value
+        if (!st.termuxInstalled || !st.hasTermuxPermission) {
+            _state.update { it.copy(setupStep = SetupStep.TERMUX_PERMISSION) }
+        } else {
+            checkTermuxOpenCodeInstalled()
+        }
+    }
+
+    fun onTermuxPermissionResult(granted: Boolean) {
+        refreshTermuxStatus()
+        if (_state.value.setupStep == SetupStep.TERMUX_PERMISSION) {
+            if (granted) {
+                checkTermuxOpenCodeInstalled()
+            } else {
+                _state.update { it.copy(errorMessage = "Termux RUN_COMMAND permission is required for local mode.") }
+            }
+        } else if (granted) {
+            startTermuxServer()
+        }
+    }
+
+    fun checkTermuxOpenCodeInstalled() {
+        viewModelScope.launch {
+            _state.update { it.copy(setupStep = SetupStep.TERMUX_CHECKING) }
+            val result = TermuxBridge.checkOpenCodeInstalled(getApplication())
+            when (result) {
+                TermuxCheckResult.INSTALLED -> _state.update { it.copy(setupStep = SetupStep.TERMUX_PASSWORD) }
+                TermuxCheckResult.NOT_INSTALLED -> _state.update { it.copy(setupStep = SetupStep.TERMUX_INSTALL) }
+                TermuxCheckResult.EXTERNAL_APPS_DISABLED -> _state.update { it.copy(setupStep = SetupStep.TERMUX_EXTERNAL_APPS) }
+            }
+        }
+    }
+
+    fun launchTermuxInstallFromWizard() {
+        val ctx = getApplication<Application>()
+        TermuxBridge.installOrUpgradeOpenCode(ctx, reinstall = false)
+            .onSuccess { _state.update { it.copy(toastMessage = "Installing OpenCode in Termux...") } }
+            .onFailure { e -> _state.update { it.copy(errorMessage = "Termux launch failed: ${e.message}") } }
+    }
+
+    fun completeTermuxWizard(password: String) {
         val clean = password.trim()
         if (clean.isEmpty()) {
             _state.update { it.copy(errorMessage = "Please enter a password") }
             return
         }
         viewModelScope.launch {
-            prefs.savePassword(clean)
+            val dir = _state.value.settings.workingDirectory
+            prefs.updateServer("http://127.0.0.1:4096", 4096, clean, dir)
+            prefs.setAutoStart(true)
+            api.baseUrl = "http://127.0.0.1:4096"
             api.password = clean
             _state.update {
                 it.copy(
-                    settings = it.settings.copy(serverPassword = clean),
-                    needsPasswordSetup = false,
+                    settings = it.settings.copy(
+                        serverUrl = "http://127.0.0.1:4096",
+                        serverPort = 4096,
+                        serverPassword = clean,
+                        autoStartTermux = true,
+                        onboardingCompleted = true,
+                    ),
+                    setupStep = SetupStep.NONE,
                 )
             }
-            connectAndLoad(autoStartIfDown = _state.value.settings.autoStartTermux)
+            startTermuxServer()
+        }
+    }
+
+    fun completeRemoteWizard(rawUrl: String, port: Int, password: String) {
+        val cleanRaw = rawUrl.trim().trimEnd('/')
+        if (cleanRaw.isEmpty()) {
+            _state.update { it.copy(errorMessage = "Please enter a server URL") }
+            return
+        }
+        val withScheme = if (cleanRaw.startsWith("http://") || cleanRaw.startsWith("https://")) cleanRaw else "http://$cleanRaw"
+        val hostPart = withScheme.substringAfter("://")
+        val fullUrl = if (hostPart.contains(":")) withScheme else "$withScheme:$port"
+        viewModelScope.launch {
+            val dir = _state.value.settings.workingDirectory
+            prefs.updateServer(fullUrl, port, password.trim(), dir)
+            prefs.setAutoStart(false)
+            api.baseUrl = fullUrl
+            api.password = password.trim()
+            _state.update {
+                it.copy(
+                    settings = it.settings.copy(
+                        serverUrl = fullUrl,
+                        serverPort = port,
+                        serverPassword = password.trim(),
+                        autoStartTermux = false,
+                        onboardingCompleted = true,
+                    ),
+                    setupStep = SetupStep.NONE,
+                )
+            }
+            connectAndLoad(autoStartIfDown = false)
         }
     }
 
     fun setForeground(inForeground: Boolean) {
         feedback.isAppInForeground = inForeground
-        if (inForeground && !_state.value.needsPasswordSetup) {
+        if (inForeground && _state.value.setupStep == SetupStep.NONE) {
             ensureStreamingAlive()
         }
     }
@@ -760,7 +859,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ── Session Operations ───────────────────────────────────────────────────
 
-    fun selectSession(session: SessionInfo) {
+    fun selectSession(session: SessionInfo, fromAllSessions: Boolean = false) {
         fallbackPollJob?.cancel()
         refreshJob?.cancel()
         loadMessagesJob?.cancel()
@@ -768,6 +867,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 currentSession = session,
                 screen = AppScreen.CHAT,
+                openedChatFromAllSessions = fromAllSessions,
                 messages = emptyList(),
                 isLoadingMessages = true,
                 streamingText = "",
@@ -785,6 +885,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun returnToAllSessions() {
+        _state.update { it.copy(screen = AppScreen.SESSIONS, openedChatFromAllSessions = false) }
+        refreshSessionsOnly()
+    }
+
     fun startFreshBlankChat() {
         if (_state.value.isBlankChat && _state.value.screen == AppScreen.CHAT) {
             return
@@ -796,6 +901,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 currentSession = null,
+                openedChatFromAllSessions = false,
                 messages = emptyList(),
                 isLoadingMessages = false,
                 streamingText = "",

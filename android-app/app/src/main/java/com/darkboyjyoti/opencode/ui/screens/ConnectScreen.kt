@@ -160,7 +160,7 @@ fun ConnectScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search providers (Anthropic, OpenAI, Google...)") },
+                    placeholder = { Text("Search providers...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.onSurfaceVariant) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
@@ -313,6 +313,7 @@ fun ConnectScreen(
                         apiKeyTarget = null
                     },
                     enabled = keyText.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                 ) { Text("Connect") }
             },
             dismissButton = {
@@ -484,6 +485,7 @@ private fun OAuthModalDialog(
                                 }
                             },
                             modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                         ) {
                             Icon(Icons.Rounded.OpenInBrowser, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))

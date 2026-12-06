@@ -117,7 +117,7 @@ fun SessionsScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search ${state.sessions.size} sessions...") },
+                    placeholder = { Text("Search sessions...", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                     leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.onSurfaceVariant) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
@@ -179,7 +179,7 @@ fun SessionsScreen(
                                         active = session.id in state.activeSessionIds,
                                         pinned = true,
                                         menuExpanded = menuSessionId == session.id,
-                                        onSelect = { vm.selectSession(session) },
+                                        onSelect = { vm.selectSession(session, fromAllSessions = true) },
                                         onLongClick = { menuSessionId = session.id },
                                         onDismissMenu = { menuSessionId = null },
                                         onTogglePin = {
@@ -222,7 +222,7 @@ fun SessionsScreen(
                                         active = session.id in state.activeSessionIds,
                                         pinned = false,
                                         menuExpanded = menuSessionId == session.id,
-                                        onSelect = { vm.selectSession(session) },
+                                        onSelect = { vm.selectSession(session, fromAllSessions = true) },
                                         onLongClick = { menuSessionId = session.id },
                                         onDismissMenu = { menuSessionId = null },
                                         onTogglePin = {

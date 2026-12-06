@@ -104,9 +104,8 @@ class MainActivity : ComponentActivity() {
 
             val permissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
-            ) {
-                vm.refreshTermuxStatus()
-                if (it) vm.startTermuxServer()
+            ) { granted ->
+                vm.onTermuxPermissionResult(granted)
             }
 
             val notifLauncher = rememberLauncherForActivityResult(
@@ -134,6 +133,7 @@ class MainActivity : ComponentActivity() {
             BackHandler(enabled = true) {
                 when {
                     drawerState.isOpen -> scope.launch { drawerState.close() }
+                    state.screen == AppScreen.CHAT && state.openedChatFromAllSessions -> vm.returnToAllSessions()
                     state.screen != AppScreen.CHAT -> vm.navigate(AppScreen.CHAT)
                     else -> {
                         val now = System.currentTimeMillis()
@@ -235,7 +235,7 @@ class MainActivity : ComponentActivity() {
                             hostState = snackbarHostState,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(bottom = 178.dp, start = 20.dp, end = 20.dp),
+                                .padding(bottom = 224.dp, start = 20.dp, end = 20.dp),
                         ) { data ->
                             val colors = androidx.compose.material3.MaterialTheme.colorScheme
                             androidx.compose.material3.Surface(

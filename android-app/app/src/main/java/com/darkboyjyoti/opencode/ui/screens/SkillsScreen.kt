@@ -18,10 +18,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -89,7 +89,7 @@ fun SkillsScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search skills...") },
+                    placeholder = { Text("Search skills...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.onSurfaceVariant) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
@@ -150,8 +150,14 @@ fun SkillsScreen(
                                                 )
                                             }
                                         }
-                                        FilledTonalButton(onClick = { vm.activateSkill(skill) }) {
-                                            Icon(Icons.Rounded.PlayArrow, null)
+                                        Button(
+                                            onClick = { vm.activateSkill(skill) },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = colors.secondary,
+                                                contentColor = colors.onSecondary,
+                                            ),
+                                            shape = RoundedCornerShape(20.dp),
+                                        ) {
                                             Text("Use")
                                         }
                                     }

@@ -28,6 +28,7 @@ data class UserSettings(
     val hapticFeedback: Boolean = true,
     val notificationsEnabled: Boolean = true,
     val pinnedSessionIds: Set<String> = emptySet(),
+    val onboardingCompleted: Boolean = false,
 )
 
 class AppPrefs(private val context: Context) {
@@ -44,10 +45,12 @@ class AppPrefs(private val context: Context) {
         val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback")
         val NOTIFICATIONS = booleanPreferencesKey("notifications_enabled")
         val PINNED_SESSIONS = stringSetPreferencesKey("pinned_sessions")
+        val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { p ->
         val port = p[Keys.SERVER_PORT] ?: 4096
+        val pass = p[Keys.SERVER_PASSWORD] ?: ""
         val resolvedTheme = p[Keys.THEME_MODE]?.let { raw ->
             runCatching { ThemeMode.valueOf(raw) }.getOrNull()
         } ?: when (p[Keys.LIGHT_THEME]) {
@@ -58,7 +61,7 @@ class AppPrefs(private val context: Context) {
         UserSettings(
             serverUrl = p[Keys.SERVER_URL] ?: "http://127.0.0.1:$port",
             serverPort = port,
-            serverPassword = p[Keys.SERVER_PASSWORD] ?: "",
+            serverPassword = pass,
             workingDirectory = p[Keys.WORKING_DIR] ?: "/data/data/com.termux/files/home",
             autoStartTermux = p[Keys.AUTO_START] ?: true,
             themeMode = resolvedTheme,
@@ -67,11 +70,15 @@ class AppPrefs(private val context: Context) {
             hapticFeedback = p[Keys.HAPTIC_FEEDBACK] ?: true,
             notificationsEnabled = p[Keys.NOTIFICATIONS] ?: true,
             pinnedSessionIds = p[Keys.PINNED_SESSIONS] ?: emptySet(),
+            onboardingCompleted = p[Keys.ONBOARDING_DONE] ?: pass.isNotBlank(),
         )
     }
 
     suspend fun savePassword(password: String) {
-        context.dataStore.edit { it[Keys.SERVER_PASSWORD] = password.trim() }
+        context.dataStore.edit {
+            it[Keys.SERVER_PASSWORD] = password.trim()
+            it[Keys.ONBOARDING_DONE] = true
+        }
     }
 
     suspend fun updateServer(url: String, port: Int, password: String, workDir: String) {
@@ -80,6 +87,7 @@ class AppPrefs(private val context: Context) {
             it[Keys.SERVER_PORT] = port
             it[Keys.SERVER_PASSWORD] = password.trim()
             it[Keys.WORKING_DIR] = workDir.trim().ifBlank { "/data/data/com.termux/files/home" }
+            it[Keys.ONBOARDING_DONE] = true
         }
     }
 

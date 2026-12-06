@@ -140,7 +140,12 @@ fun SettingsScreen(
                             vm.saveSettings(url, p, password, workDir)
                         },
                         modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                     ) { Text("Save & Connect") }
+                    OutlinedButton(
+                        onClick = { vm.openSetupWizard() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Run Setup Wizard") }
                 }
 
                 SectionCard("Termux Server Control") {
@@ -148,6 +153,7 @@ fun SettingsScreen(
                         Button(
                             onClick = { vm.startTermuxServer() },
                             modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                         ) { Text("Start Server") }
                         OutlinedButton(
                             onClick = { vm.stopTermuxServer() },
@@ -260,7 +266,7 @@ private fun ThemeModeSelector(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (isSelected) colors.primary else Color.Transparent)
+                    .background(if (isSelected) colors.secondary else Color.Transparent)
                     .clickable { onSelect(mode) }
                     .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center,
@@ -269,7 +275,7 @@ private fun ThemeModeSelector(
                     text = label,
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isSelected) colors.onPrimary else colors.onSurfaceVariant,
+                    color = if (isSelected) colors.onSecondary else colors.onSurfaceVariant,
                 )
             }
         }

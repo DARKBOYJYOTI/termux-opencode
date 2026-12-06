@@ -155,8 +155,8 @@ fun McpScreen(
 
                     FloatingActionButton(
                         onClick = { showAddDialog = true },
-                        containerColor = colors.primary,
-                        contentColor = colors.onPrimary,
+                        containerColor = colors.secondary,
+                        contentColor = colors.onSecondary,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(18.dp),
