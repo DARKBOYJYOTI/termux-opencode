@@ -432,22 +432,23 @@ fun ChatScreen(
         }
     }
     val reservedSpacerAnim = remember(state.currentSession?.id) {
-        androidx.compose.animation.core.Animatable(0.dp, androidx.compose.animation.core.Dp.VectorConverter)
+        androidx.compose.animation.core.Animatable(0f)
     }
     LaunchedEffect(targetSpacerDp, hasLiveItem, state.isCurrentSessionBusy) {
-        if (targetSpacerDp > reservedSpacerAnim.value || hasLiveItem || state.isCurrentSessionBusy) {
+        val targetVal = targetSpacerDp.value
+        if (targetVal > reservedSpacerAnim.value || hasLiveItem || state.isCurrentSessionBusy) {
             // Snap immediately on Send (so Prompt-to-Top has full room on frame 1)
             // and 1:1 during streaming/expand/collapse so the viewport never jumps!
-            reservedSpacerAnim.snapTo(targetSpacerDp)
+            reservedSpacerAnim.snapTo(targetVal)
         } else {
             // Gently collapse leftover blank space once the AI turn finishes
             reservedSpacerAnim.animateTo(
-                targetValue = targetSpacerDp,
+                targetValue = targetVal,
                 animationSpec = tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing),
             )
         }
     }
-    val reservedSpacerDp = reservedSpacerAnim.value
+    val reservedSpacerDp = reservedSpacerAnim.value.dp
 
     val isAtBottom by remember {
         derivedStateOf {
