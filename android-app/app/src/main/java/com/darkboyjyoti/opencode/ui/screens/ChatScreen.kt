@@ -430,8 +430,9 @@ fun ChatScreen(
     var initialHistorySynced by remember(state.currentSession?.id) { mutableStateOf(false) }
     var lastKnownUserMsgId by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
     var anchoredUserMsgId by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
-    var anchoredUserHeightPx by remember(anchoredUserMsgId) { mutableIntStateOf(0) }
-    var anchoredAssistantHeightPx by remember(anchoredUserMsgId) { mutableIntStateOf(0) }
+    var pendingScrollToTopToken by remember(state.currentSession?.id) { mutableIntStateOf(0) }
+    var anchoredUserHeightPx by remember(pendingScrollToTopToken) { mutableIntStateOf(0) }
+    var anchoredAssistantHeightPx by remember(pendingScrollToTopToken) { mutableIntStateOf(0) }
 
     val targetSpacerDp = remember(
         anchoredUserMsgId,
@@ -720,7 +721,8 @@ fun ChatScreen(
                             var localToServerUserId by remember(state.currentSession?.id) {
                                 mutableStateOf<Pair<String, String>?>(null)
                             }
-                            // Detect newly sent user prompt and smoothly pin it to the TOP of the viewport (Claude/Gemini style!)
+                            val displayMessagesState = androidx.compose.runtime.rememberUpdatedState(displayMessages)
+                            // Detect newly sent user prompt synchronously (never suspends, so local_->msg_ swap NEVER cancels scroll!)
                             val latestUserIdx = remember(displayMessages) {
                                 displayMessages.indexOfLast { it.type == "user" }
                             }
@@ -743,23 +745,42 @@ fun ChatScreen(
                                     }
                                     lastKnownUserMsgId = latestUserId
                                     anchoredUserMsgId = latestUserId
-                                    anchoredUserHeightPx = 0
-                                    anchoredAssistantHeightPx = 0
                                     userPinnedToBottom = true
-                                    // Wait for soft keyboard dismissal first, then execute ONE single smooth glide to top (zero double-jerk!)
-                                    withTimeoutOrNull(260) {
-                                        androidx.compose.runtime.snapshotFlow { !isKeyboardOpenState.value }.first { it }
-                                    }
-                                    delay(24)
-                                    if (latestUserIdx >= 0 && latestUserIdx < listState.layoutInfo.totalItemsCount) {
-                                        listState.animateScrollToItem(latestUserIdx)
-                                    }
+                                    pendingScrollToTopToken++
+                                }
+                            }
+
+                            // Dedicated Prompt-to-Top scroll coroutine (keyed on monotonic token so local_->msg_ swap NEVER cancels it!)
+                            LaunchedEffect(pendingScrollToTopToken) {
+                                if (pendingScrollToTopToken <= 0) return@LaunchedEffect
+                                withTimeoutOrNull(260) {
+                                    androidx.compose.runtime.snapshotFlow { !isKeyboardOpenState.value }.first { it }
+                                }
+                                delay(32)
+                                val targetIdx = displayMessagesState.value.indexOfLast { it.type == "user" }
+                                if (targetIdx >= 0 && targetIdx < listState.layoutInfo.totalItemsCount) {
+                                    listState.animateScrollToItem(targetIdx)
                                 }
                             }
 
                             val anchoredUserIdx = remember(displayMessages, anchoredUserMsgId) {
                                 if (anchoredUserMsgId == null) -1
                                 else displayMessages.indexOfLast { it.id == anchoredUserMsgId }
+                            }
+
+                            // Keep the newly completed turn cleanly framed (never drift back up into the old message above!)
+                            LaunchedEffect(hasLiveItem, state.isCurrentSessionBusy, displayMessages.size) {
+                                if (
+                                    !hasLiveItem &&
+                                    !state.isCurrentSessionBusy &&
+                                    anchoredUserIdx >= 0 &&
+                                    userPinnedToBottom &&
+                                    !listState.isScrollInProgress &&
+                                    anchoredAssistantHeightPx > (viewportHeightPx * 0.55f).toInt() &&
+                                    listState.firstVisibleItemIndex < anchoredUserIdx
+                                ) {
+                                    listState.scrollToItem(anchoredUserIdx)
+                                }
                             }
 
                             LazyColumn(
