@@ -383,12 +383,14 @@ fun ChatScreen(
     }
 
     // Pace rapid SSE token updates (~45ms cadence) so Markdown re-parsing never drops animation frames
+    val latestStreamingTextState = androidx.compose.runtime.rememberUpdatedState(state.streamingText)
+    val latestStreamingReasoningState = androidx.compose.runtime.rememberUpdatedState(state.streamingReasoning)
     var pacedStreamingText by remember(state.currentSession?.id) { mutableStateOf("") }
     var pacedStreamingReasoning by remember(state.currentSession?.id) { mutableStateOf("") }
     LaunchedEffect(state.currentSession?.id) {
         androidx.compose.runtime.snapshotFlow {
-            state.streamingText to state.streamingReasoning
-        }.collect { (txt, reas) ->
+            latestStreamingTextState.value to latestStreamingReasoningState.value
+        }.conflate().collect { (txt, reas) ->
             if (txt.isEmpty() && reas.isEmpty()) {
                 pacedStreamingText = ""
                 pacedStreamingReasoning = ""
@@ -648,10 +650,16 @@ fun ChatScreen(
                                 } else {
                                     val last = baseMessages.last()
                                     val extraParts = buildList {
-                                        if (pacedStreamingReasoning.isNotEmpty()) {
+                                        if (
+                                            pacedStreamingReasoning.isNotEmpty() &&
+                                            last.parts.none { it is ChatPart.Reasoning && it.text.trim() == pacedStreamingReasoning.trim() }
+                                        ) {
                                             add(ChatPart.Reasoning(pacedStreamingReasoning))
                                         }
-                                        if (pacedStreamingText.isNotEmpty()) {
+                                        if (
+                                            pacedStreamingText.isNotEmpty() &&
+                                            last.parts.none { it is ChatPart.Text && it.text.trim() == pacedStreamingText.trim() }
+                                        ) {
                                             add(ChatPart.Text(pacedStreamingText))
                                         }
                                     }
@@ -1484,6 +1492,14 @@ private fun TypingIndicatorRow(
                 modifier = Modifier.weight(1f, fill = false),
             )
         }
+        Text(
+            text = "(Thinking)",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.primary,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+        Spacer(Modifier.width(2.dp))
         CircularProgressIndicator(
             modifier = Modifier.size(13.dp),
             strokeWidth = 1.6.dp,
@@ -2108,7 +2124,7 @@ private fun MessageItem(
                         val preview = extractToolPreview(runningTool.name, runningTool.inputSummary)
                         if (!preview.isNullOrBlank()) "${runningTool.name} · $preview" else runningTool.name
                     }
-                    msg.isStreaming && !hasNormalTextReply && allSteps.any { it is ChatPart.Reasoning } -> "Thinking"
+                    msg.isStreaming && !hasNormalTextReply -> "Thinking"
                     else -> null
                 }
             }
