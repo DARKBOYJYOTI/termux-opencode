@@ -979,9 +979,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else null
                 if (evSessionId != null) {
                     val wasActive = evSessionId in _state.value.activeSessionIds
-                    if (evSessionId == currentId) {
-                        _liveStream.value = "" to ""
-                    }
                     _state.update {
                         val nextMsgs = if (failErr != null && evSessionId == currentId) {
                             it.messages + ChatMessage(
@@ -994,8 +991,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             activeSessionIds = it.activeSessionIds - evSessionId,
                             messages = nextMsgs,
-                            streamingText = if (evSessionId == currentId) "" else it.streamingText,
-                            streamingReasoning = if (evSessionId == currentId) "" else it.streamingReasoning,
                         )
                     }
                     if (ev.type != "session.execution.interrupted" && (ev.type != "session.idle" || wasActive)) {
@@ -1145,12 +1140,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var pendingStreamClear = false
+
     private fun scheduleMessageRefresh(sessionId: String, clearStreamAfterLoad: Boolean = false) {
+        if (clearStreamAfterLoad) pendingStreamClear = true
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             delay(150)
             loadMessages(sessionId)
-            if (clearStreamAfterLoad && _state.value.currentSession?.id == sessionId) {
+            if (pendingStreamClear && _state.value.currentSession?.id == sessionId) {
+                pendingStreamClear = false
                 _liveStream.value = "" to ""
                 _state.update { it.copy(streamingText = "", streamingReasoning = "") }
             }
@@ -1484,7 +1483,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (sseJob?.isActive != true) {
                 startSseLoop()
             }
-            val session = ensureActiveSession() ?: return@launch
+            val session = ensureActiveSession() ?: run {
+                _state.update { it.copy(pendingComposerInsert = text) }
+                return@launch
+            }
+            pendingStreamClear = false
             clearDraft(draftKeyBefore)
             clearDraft(session.id)
             _liveStream.value = "" to ""
@@ -1513,7 +1516,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     startActivePollingFallback(session.id)
                 }
                 .onFailure { e ->
-                    _state.update { it.copy(isSending = false, errorMessage = "Send failed: ${e.message}") }
+                    _state.update { it.copy(
+                        isSending = false,
+                        errorMessage = "Send failed: ${e.message}",
+                        pendingComposerInsert = text,
+                        pendingAttachments = attachments + it.pendingAttachments,
+                    ) }
                 }
         }
     }

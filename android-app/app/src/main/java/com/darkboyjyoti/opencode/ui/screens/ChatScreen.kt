@@ -424,7 +424,7 @@ fun ChatScreen(
     // Claude / Gemini-style "Prompt-to-Top + Dynamic Turn Viewport Space + Smooth Bottom Follow":
     // - Sending a prompt reserves open breathing room below it and smoothly pins the prompt to the top
     // - While the AI reply fits inside that space, ZERO scrolling happens (zero jitter!)
-    // - Once the reply exceeds 1 screen, the spacer shrinks to 0dp and smoothly follows the live edge
+    // - A longer reply grows below the fold; the screen never moves by itself (down button instead)
     var userPinnedToBottom by remember(state.currentSession?.id) { mutableStateOf(true) }
     var viewportHeightPx by remember { mutableIntStateOf(0) }
     var initialHistorySynced by remember(state.currentSession?.id) { mutableStateOf(false) }
@@ -442,7 +442,7 @@ fun ChatScreen(
         hasLiveItem,
         state.isCurrentSessionBusy,
     ) {
-        if (anchoredUserMsgId == null || viewportHeightPx <= 0 || (!hasLiveItem && !state.isCurrentSessionBusy)) {
+        if (anchoredUserMsgId == null || viewportHeightPx <= 0) {
             0.dp
         } else {
             val overheadPx = with(density) { 80.dp.roundToPx() }
@@ -451,24 +451,7 @@ fun ChatScreen(
             with(density) { remPx.toDp() }
         }
     }
-    val reservedSpacerAnim = remember(state.currentSession?.id) {
-        androidx.compose.animation.core.Animatable(0f)
-    }
-    LaunchedEffect(targetSpacerDp, hasLiveItem, state.isCurrentSessionBusy) {
-        val targetVal = targetSpacerDp.value
-        if (targetVal > reservedSpacerAnim.value || hasLiveItem || state.isCurrentSessionBusy) {
-            // Snap immediately on Send (so Prompt-to-Top has full room on frame 1)
-            // and 1:1 during streaming/expand/collapse so the viewport never jumps!
-            reservedSpacerAnim.snapTo(targetVal)
-        } else {
-            // Gently collapse leftover blank space once the AI turn finishes
-            reservedSpacerAnim.animateTo(
-                targetValue = targetVal,
-                animationSpec = tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-            )
-        }
-    }
-    val reservedSpacerDp = reservedSpacerAnim.value.dp
+    val reservedSpacerDp = targetSpacerDp
 
     val isAtBottom by remember {
         derivedStateOf {
@@ -689,12 +672,24 @@ fun ChatScreen(
                             val liveMergedIntoLast = hasLiveItem && baseMessages.lastOrNull()?.type == "assistant"
                             val displayMessages = remember(
                                 baseMessages,
+                                hasLiveItem,
                                 liveMergedIntoLast,
                                 pacedStreamingReasoning,
                                 pacedStreamingText,
                             ) {
                                 if (!liveMergedIntoLast) {
-                                    baseMessages
+                                    val liveParts = buildList {
+                                        if (pacedStreamingReasoning.isNotEmpty()) add(ChatPart.Reasoning(pacedStreamingReasoning))
+                                        if (pacedStreamingText.isNotEmpty()) add(ChatPart.Text(pacedStreamingText))
+                                    }
+                                    if (liveParts.isEmpty()) baseMessages else baseMessages + ChatMessage(
+                                        id = "active_assistant_turn",
+                                        type = "assistant",
+                                        agent = liveAgent,
+                                        modelId = state.resolvedModelLabel,
+                                        parts = liveParts,
+                                        isStreaming = true,
+                                    )
                                 } else {
                                     val last = baseMessages.last()
                                     val extraParts = buildList {
@@ -768,21 +763,6 @@ fun ChatScreen(
                                 else displayMessages.indexOfLast { it.id == anchoredUserMsgId }
                             }
 
-                            // Keep the newly completed turn cleanly framed (never drift back up into the old message above!)
-                            LaunchedEffect(hasLiveItem, state.isCurrentSessionBusy, displayMessages.size) {
-                                if (
-                                    !hasLiveItem &&
-                                    !state.isCurrentSessionBusy &&
-                                    anchoredUserIdx >= 0 &&
-                                    userPinnedToBottom &&
-                                    !listState.isScrollInProgress &&
-                                    anchoredAssistantHeightPx > (viewportHeightPx * 0.55f).toInt() &&
-                                    listState.firstVisibleItemIndex < anchoredUserIdx
-                                ) {
-                                    listState.scrollToItem(anchoredUserIdx)
-                                }
-                            }
-
                             LazyColumn(
                                 state = listState,
                                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 14.dp),
@@ -792,13 +772,19 @@ fun ChatScreen(
                                     .onSizeChanged { viewportHeightPx = it.height }
                                     .nestedScroll(nestedScrollConnection),
                             ) {
+                                fun keyAt(i: Int): String {
+                                    val msg = displayMessages[i]
+                                    val bridge = localToServerUserId
+                                    fun userKey(id: String) = if (bridge != null && id == bridge.second) bridge.first else id
+                                    val prev = displayMessages.getOrNull(i - 1)
+                                    return if (msg.type == "assistant" && prev?.type == "user") "turn_" + userKey(prev.id)
+                                    else userKey(msg.id)
+                                }
                                 items(
-                                    items = displayMessages,
-                                    key = { msg ->
-                                        val bridge = localToServerUserId
-                                        if (bridge != null && msg.id == bridge.second) bridge.first else msg.id
-                                    },
-                                ) { msg ->
+                                    count = displayMessages.size,
+                                    key = { keyAt(it) },
+                                ) { index ->
+                                    val msg = displayMessages[index]
                                     val isAnchoredUser = anchoredUserMsgId != null && msg.id == anchoredUserMsgId
                                     val isAnchoredAssistant = anchoredUserIdx >= 0 &&
                                         msg.type == "assistant" &&
@@ -844,53 +830,18 @@ fun ChatScreen(
                                         )
                                     }
                                 }
-                                if (hasLiveItem && !liveMergedIntoLast) {
-                                    item(key = "active_assistant_turn") {
+                                if (hasLiveItem && !liveMergedIntoLast && pacedStreamingText.isEmpty() && pacedStreamingReasoning.isEmpty()) {
+                                    item(key = "typing_indicator") {
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .onSizeChanged { anchoredAssistantHeightPx = it.height },
                                         ) {
-                                            if (pacedStreamingText.isNotEmpty() || pacedStreamingReasoning.isNotEmpty()) {
-                                                val liveParts = buildList {
-                                                    if (pacedStreamingReasoning.isNotEmpty()) {
-                                                        add(ChatPart.Reasoning(pacedStreamingReasoning))
-                                                    }
-                                                    if (pacedStreamingText.isNotEmpty()) {
-                                                        add(ChatPart.Text(pacedStreamingText))
-                                                    }
-                                                }
-                                                MessageItem(
-                                                    msg = ChatMessage(
-                                                        id = "active_assistant_turn",
-                                                        type = "assistant",
-                                                        agent = liveAgent,
-                                                        modelId = state.resolvedModelLabel,
-                                                        parts = liveParts,
-                                                        isStreaming = true,
-                                                    ),
-                                                    showReasoning = state.settings.showReasoning,
-                                                    contextLimit = state.activeContextLimit,
-                                                    models = state.models,
-                                                    onHeaderCollapsed = {
-                                                        scope.launch {
-                                                            delay(60)
-                                                            if (anchoredUserIdx >= 0 && anchoredUserIdx < listState.layoutInfo.totalItemsCount) {
-                                                                listState.animateScrollToItem(anchoredUserIdx)
-                                                            }
-                                                        }
-                                                    },
-                                                )
-                                            } else {
-                                                TypingIndicatorRow(
-                                                    agent = liveAgent,
-                                                    modelId = state.resolvedModelLabel,
-                                                )
-                                            }
+                                            TypingIndicatorRow(agent = liveAgent, modelId = state.resolvedModelLabel)
                                         }
                                     }
                                 }
-                                // Dynamic Claude/Gemini turn spacer (only present while active so idle bottom gap stays a crisp ~20dp!)
+                                // Turn spacer: stays until the next prompt so nothing jumps when a reply ends
                                 if (reservedSpacerDp > 1.dp) {
                                     item(key = "bottom_anchor") {
                                         Spacer(Modifier.height(reservedSpacerDp))
