@@ -36,6 +36,7 @@ import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -318,10 +319,28 @@ fun ChatScreen(
         }
     }
 
-    val hasLiveItem = state.streamingText.isNotEmpty() || state.streamingReasoning.isNotEmpty() || state.isCurrentSessionBusy
+    // Pace rapid SSE token updates (~45ms cadence) so Markdown re-parsing never drops animation frames
+    var pacedStreamingText by remember(state.currentSession?.id) { mutableStateOf("") }
+    var pacedStreamingReasoning by remember(state.currentSession?.id) { mutableStateOf("") }
+    LaunchedEffect(state.currentSession?.id) {
+        androidx.compose.runtime.snapshotFlow {
+            state.streamingText to state.streamingReasoning
+        }.collect { (txt, reas) ->
+            if (txt.isEmpty() && reas.isEmpty()) {
+                pacedStreamingText = ""
+                pacedStreamingReasoning = ""
+            } else {
+                pacedStreamingText = txt
+                pacedStreamingReasoning = reas
+                delay(45)
+            }
+        }
+    }
 
-    // Smart Claude-style sticky-bottom scroll:
-    // - Always keeps the latest content pinned to the absolute bottom while streaming or receiving replies
+    val hasLiveItem = pacedStreamingText.isNotEmpty() || pacedStreamingReasoning.isNotEmpty() || state.isCurrentSessionBusy
+
+    // Smart Claude/Gemini-style sticky-bottom scroll:
+    // - Smoothly follows exact pixel growth at the bottom (zero Int.MAX_VALUE overshoot, zero competing loops)
     // - Instantly yields the moment the user manually drags UP so it NEVER fights manual reading
     var userPinnedToBottom by remember(state.currentSession?.id) { mutableStateOf(true) }
 
@@ -349,9 +368,9 @@ fun ChatScreen(
         if (total <= 0) return
         val lastIdx = total - 1
         if (animate) {
-            listState.animateScrollToItem(lastIdx, scrollOffset = Int.MAX_VALUE / 2)
+            listState.animateScrollToItem(lastIdx)
         } else {
-            listState.scrollToItem(lastIdx, scrollOffset = Int.MAX_VALUE / 2)
+            listState.scrollToItem(lastIdx)
         }
     }
 
@@ -374,35 +393,42 @@ fun ChatScreen(
         }
     }
 
-    val lastMsgSignature = remember(state.messages) {
-        val last = state.messages.lastOrNull()
-        "${last?.id}:${last?.text?.length ?: 0}:${last?.parts?.size ?: 0}"
-    }
-
-    // Guaranteed scroll to absolute bottom when opening a session, receiving messages, or when final message updates
-    LaunchedEffect(
-        state.currentSession?.id,
-        state.isLoadingMessages,
-        state.messages.size,
-        lastMsgSignature,
-        hasLiveItem,
-        listState.layoutInfo.totalItemsCount,
-    ) {
+    // Initial jump to bottom when opening a session or finishing message load
+    LaunchedEffect(state.currentSession?.id, state.isLoadingMessages) {
         if (!state.isLoadingMessages && userPinnedToBottom && (state.messages.isNotEmpty() || hasLiveItem)) {
-            if (!listState.isScrollInProgress) {
-                scrollToAbsoluteBottom(animate = false)
-            }
+            scrollToAbsoluteBottom(animate = false)
         }
     }
 
-    // Follow fast token streaming cleanly without cancelling on every token
-    LaunchedEffect(state.currentSession?.id, hasLiveItem) {
-        if (!hasLiveItem) return@LaunchedEffect
+    // Single unified smooth pixel-delta bottom follower:
+    // Only scrolls when bottom content actually grows past the viewport (never fights collapse animations!)
+    LaunchedEffect(state.currentSession?.id) {
         androidx.compose.runtime.snapshotFlow {
-            state.streamingText.length + state.streamingReasoning.length
-        }.collect { len ->
-            if (len > 0 && userPinnedToBottom && !listState.isScrollInProgress) {
-                scrollToAbsoluteBottom(animate = false)
+            if (state.isLoadingMessages || !userPinnedToBottom || listState.isScrollInProgress) {
+                0f
+            } else {
+                val info = listState.layoutInfo
+                val total = info.totalItemsCount
+                if (total == 0) {
+                    0f
+                } else {
+                    val lastVisible = info.visibleItemsInfo.lastOrNull()
+                    when {
+                        lastVisible == null -> 0f
+                        lastVisible.index < total - 1 -> -1f
+                        else -> {
+                            val overflow = (lastVisible.offset + lastVisible.size) - info.viewportEndOffset
+                            if (overflow > 1) overflow.toFloat() else 0f
+                        }
+                    }
+                }
+            }
+        }.collect { delta ->
+            if (delta < 0f) {
+                val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                listState.scrollToItem(lastIdx)
+            } else if (delta > 0f) {
+                listState.scrollBy(delta)
             }
         }
     }
@@ -530,19 +556,19 @@ fun ChatScreen(
                             val displayMessages = remember(
                                 baseMessages,
                                 liveMergedIntoLast,
-                                state.streamingReasoning,
-                                state.streamingText,
+                                pacedStreamingReasoning,
+                                pacedStreamingText,
                             ) {
                                 if (!liveMergedIntoLast) {
                                     baseMessages
                                 } else {
                                     val last = baseMessages.last()
                                     val extraParts = buildList {
-                                        if (state.streamingReasoning.isNotEmpty()) {
-                                            add(ChatPart.Reasoning(state.streamingReasoning))
+                                        if (pacedStreamingReasoning.isNotEmpty()) {
+                                            add(ChatPart.Reasoning(pacedStreamingReasoning))
                                         }
-                                        if (state.streamingText.isNotEmpty()) {
-                                            add(ChatPart.Text(state.streamingText))
+                                        if (pacedStreamingText.isNotEmpty()) {
+                                            add(ChatPart.Text(pacedStreamingText))
                                         }
                                     }
                                     baseMessages.dropLast(1) + last.copy(
@@ -559,7 +585,10 @@ fun ChatScreen(
                                     .fillMaxSize()
                                     .nestedScroll(nestedScrollConnection),
                             ) {
-                                items(displayMessages, key = { it.id }) { msg ->
+                                items(
+                                    items = displayMessages,
+                                    key = { msg -> if (msg.isStreaming) "active_assistant_turn" else msg.id },
+                                ) { msg ->
                                     MessageItem(
                                         msg = msg,
                                         showReasoning = state.settings.showReasoning,
@@ -580,19 +609,19 @@ fun ChatScreen(
                                     }
                                 }
                                 if (hasLiveItem && !liveMergedIntoLast) {
-                                    item(key = "live_stream") {
-                                        if (state.streamingText.isNotEmpty() || state.streamingReasoning.isNotEmpty()) {
+                                    item(key = "active_assistant_turn") {
+                                        if (pacedStreamingText.isNotEmpty() || pacedStreamingReasoning.isNotEmpty()) {
                                             val liveParts = buildList {
-                                                if (state.streamingReasoning.isNotEmpty()) {
-                                                    add(ChatPart.Reasoning(state.streamingReasoning))
+                                                if (pacedStreamingReasoning.isNotEmpty()) {
+                                                    add(ChatPart.Reasoning(pacedStreamingReasoning))
                                                 }
-                                                if (state.streamingText.isNotEmpty()) {
-                                                    add(ChatPart.Text(state.streamingText))
+                                                if (pacedStreamingText.isNotEmpty()) {
+                                                    add(ChatPart.Text(pacedStreamingText))
                                                 }
                                             }
                                             MessageItem(
                                                 msg = ChatMessage(
-                                                    id = "live_stream",
+                                                    id = "active_assistant_turn",
                                                     type = "assistant",
                                                     agent = liveAgent,
                                                     modelId = state.resolvedModelLabel,
@@ -1880,8 +1909,9 @@ private fun MessageItem(
             val leadingActive = !leadingSteps.isNullOrEmpty() && (
                 leadingHasRunningTool || (msg.isStreaming && !hasNormalTextReply)
                 )
-            var userToggledHeaderSteps by remember(msg.id) { mutableStateOf(false) }
-            var headerStepsExpanded by remember(msg.id) { mutableStateOf(leadingActive) }
+            val stepsStateKey = if (msg.isStreaming) "active_assistant_turn" else msg.id
+            var userToggledHeaderSteps by remember(stepsStateKey) { mutableStateOf(false) }
+            var headerStepsExpanded by remember(stepsStateKey) { mutableStateOf(leadingActive) }
             LaunchedEffect(leadingActive, hasNormalTextReply, msg.isStreaming) {
                 if (!userToggledHeaderSteps) {
                     headerStepsExpanded = leadingActive
@@ -1989,6 +2019,14 @@ private fun MessageItem(
                 }
 
                 if (leadingSteps != null) {
+                    val liveStepsScroll = rememberScrollState()
+                    if (leadingActive && headerStepsExpanded) {
+                        LaunchedEffect(liveStepsScroll.maxValue) {
+                            if (liveStepsScroll.maxValue > 0) {
+                                liveStepsScroll.scrollTo(liveStepsScroll.maxValue)
+                            }
+                        }
+                    }
                     AnimatedVisibility(
                         visible = headerStepsExpanded,
                         enter = fadeIn(tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
@@ -2002,6 +2040,15 @@ private fun MessageItem(
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(colors.surfaceVariant.copy(alpha = 0.52f))
                                 .border(1.dp, colors.outline.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                .then(
+                                    if (leadingActive && !userToggledHeaderSteps) {
+                                        Modifier
+                                            .heightIn(max = 156.dp)
+                                            .verticalScroll(liveStepsScroll)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
