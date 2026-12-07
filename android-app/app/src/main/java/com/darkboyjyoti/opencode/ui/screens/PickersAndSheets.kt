@@ -827,11 +827,13 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
 
     val isSearching = search.isNotBlank()
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden },
+    )
     ModalBottomSheet(
         onDismissRequest = { vm.toggleModelPicker(false) },
         sheetState = sheetState,
-        sheetGesturesEnabled = false,
         dragHandle = null,
         containerColor = colors.surface,
         contentWindowInsets = { WindowInsets(0) },
@@ -1018,11 +1020,13 @@ fun VariantPickerSheet(state: AppUiState, vm: MainViewModel) {
         state.activeModelVariants.forEach { v -> if (v !in list) list.add(v) }
         list
     }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden },
+    )
     ModalBottomSheet(
         onDismissRequest = { vm.toggleVariantPicker(false) },
         sheetState = sheetState,
-        sheetGesturesEnabled = false,
         dragHandle = null,
         containerColor = colors.surface,
     ) {
@@ -1076,11 +1080,13 @@ fun VariantPickerSheet(state: AppUiState, vm: MainViewModel) {
 @Composable
 fun AgentPickerSheet(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden },
+    )
     ModalBottomSheet(
         onDismissRequest = { vm.toggleAgentPicker(false) },
         sheetState = sheetState,
-        sheetGesturesEnabled = false,
         dragHandle = null,
         containerColor = colors.surface,
         contentWindowInsets = { WindowInsets(0) },
@@ -1556,7 +1562,10 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
 @Composable
 fun UndoPickerSheet(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden },
+    )
     var revertFiles by remember { mutableStateOf(true) }
     val userMessages = remember(state.messages) {
         state.messages.filter { it.type == "user" }.reversed()
@@ -1565,7 +1574,6 @@ fun UndoPickerSheet(state: AppUiState, vm: MainViewModel) {
     ModalBottomSheet(
         onDismissRequest = { vm.closeUndoPicker() },
         sheetState = sheetState,
-        sheetGesturesEnabled = false,
         dragHandle = null,
         containerColor = colors.surface,
     ) {
