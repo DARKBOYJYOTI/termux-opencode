@@ -137,22 +137,18 @@ data class AppUiState(
 
     val resolvedModelLabel: String
         get() {
-            val fromSession = currentSession?.model?.id?.takeIf { it.isNotBlank() && !it.equals("default", true) }
-            if (fromSession != null) {
-                val matched = models.find { it.id == fromSession || it.modelID == fromSession }
-                return matched?.name?.ifBlank { fromSession } ?: fromSession
+            fun matchAvailable(rawId: String?): String? {
+                val id = rawId?.takeIf { it.isNotBlank() && !it.equals("default", true) } ?: return null
+                if (models.isEmpty()) return id
+                val matched = models.find { it.id == id || it.modelID == id } ?: return null
+                return matched.name.ifBlank { id }
             }
+            matchAvailable(currentSession?.model?.id)?.let { return it }
             val fromLastMsg = messages.lastOrNull { it.type == "assistant" && !it.modelId.isNullOrBlank() }?.modelId
-            if (!fromLastMsg.isNullOrBlank()) {
-                val matched = models.find { it.id == fromLastMsg || it.modelID == fromLastMsg }
-                return matched?.name?.ifBlank { fromLastMsg } ?: fromLastMsg
-            }
+            matchAvailable(fromLastMsg)?.let { return it }
             val activeAgentId = currentSession?.agent ?: "build"
-            val fromAgent = agents.find { it.id == activeAgentId }?.model?.id?.takeIf { it.isNotBlank() }
-            if (fromAgent != null) {
-                val matched = models.find { it.id == fromAgent || it.modelID == fromAgent }
-                return matched?.name?.ifBlank { fromAgent } ?: fromAgent
-            }
+            val fromAgent = agents.find { it.id == activeAgentId }?.model?.id
+            matchAvailable(fromAgent)?.let { return it }
             if (defaultModel != null) {
                 return defaultModel.name.ifBlank { defaultModel.modelID ?: defaultModel.id }
             }

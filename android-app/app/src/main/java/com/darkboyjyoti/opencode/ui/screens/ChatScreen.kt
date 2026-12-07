@@ -92,6 +92,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -137,6 +138,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -191,7 +193,9 @@ fun ChatScreen(
     val textFieldState = rememberTextFieldState()
     val inputText = textFieldState.text.toString()
     var showAttachMenu by remember { mutableStateOf(false) }
-    var showUrlDialog by remember { mutableStateOf(false) }
+    var showCameraOnboarding by remember { mutableStateOf(false) }
+    var cameraDeniedPermanently by remember { mutableStateOf(false) }
+    var pendingCameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var showFileDialog by remember { mutableStateOf(false) }
     var isVoiceListening by remember { mutableStateOf(false) }
     var voiceBaseText by remember { mutableStateOf("") }
@@ -203,9 +207,21 @@ fun ChatScreen(
     val clipboard = LocalClipboardManager.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val composerFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     val density = LocalDensity.current
     val imeThresholdPx = with(density) { 28.dp.roundToPx() }
     val isKeyboardOpen = WindowInsets.ime.getBottom(density) > imeThresholdPx
+
+    // Auto-open keyboard smoothly when entering a fresh New Blank Chat (Claude/Gemini UX)
+    LaunchedEffect(state.isBlankChat, state.currentSession?.id, state.connection) {
+        if (state.isBlankChat && state.connection == ConnectionState.CONNECTED && !state.isLoadingMessages) {
+            delay(180)
+            runCatching {
+                composerFocusRequester.requestFocus()
+                keyboardController?.show()
+            }
+        }
+    }
 
     // Consume @skill inserts triggered from the Skills screen
     LaunchedEffect(state.pendingComposerInsert) {
@@ -214,6 +230,49 @@ fun ChatScreen(
         val sep = if (cur.isNotEmpty() && !cur.endsWith(" ") && !cur.endsWith("\n")) " " else ""
         textFieldState.setTextAndPlaceCursorAtEnd("$cur$sep$insert")
         vm.consumeComposerInsert()
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && uri != null) {
+            vm.attachContentUri(uri, "camera_${System.currentTimeMillis() % 10000}.jpg")
+        }
+    }
+
+    fun launchCameraCapture() {
+        runCatching {
+            val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
+            val file = java.io.File(dir, "capture_${System.currentTimeMillis()}.jpg")
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file,
+            )
+            pendingCameraUri = uri
+            cameraLauncher.launch(uri)
+        }.onFailure {
+            vm.showToast("Camera unavailable: ${it.message ?: "error"}")
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showCameraOnboarding = false
+            cameraDeniedPermanently = false
+            launchCameraCapture()
+        } else {
+            val activity = context as? android.app.Activity
+            val canAskAgain = activity?.let {
+                androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.CAMERA)
+            } ?: false
+            cameraDeniedPermanently = !canAskAgain
+            showCameraOnboarding = true
+        }
     }
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -355,13 +414,15 @@ fun ChatScreen(
     var anchoredUserHeightPx by remember(anchoredUserMsgId) { mutableIntStateOf(0) }
     var anchoredAssistantHeightPx by remember(anchoredUserMsgId) { mutableIntStateOf(0) }
 
-    val reservedSpacerDp = remember(
+    val targetSpacerDp = remember(
         anchoredUserMsgId,
         viewportHeightPx,
         anchoredUserHeightPx,
         anchoredAssistantHeightPx,
+        hasLiveItem,
+        state.isCurrentSessionBusy,
     ) {
-        if (anchoredUserMsgId == null || viewportHeightPx <= 0) {
+        if (anchoredUserMsgId == null || viewportHeightPx <= 0 || (!hasLiveItem && !state.isCurrentSessionBusy)) {
             0.dp
         } else {
             val overheadPx = with(density) { 80.dp.roundToPx() }
@@ -370,6 +431,11 @@ fun ChatScreen(
             with(density) { remPx.toDp() }
         }
     }
+    val reservedSpacerDp by androidx.compose.animation.core.animateDpAsState(
+        targetValue = targetSpacerDp,
+        animationSpec = tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "turn_viewport_spacer",
+    )
 
     val isAtBottom by remember {
         derivedStateOf {
@@ -963,6 +1029,7 @@ fun ChatScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 38.dp)
+                                .focusRequester(composerFocusRequester)
                                 .contentReceiver(receiveContentListener),
                             decorator = { inner ->
                                 Box(modifier = Modifier.fillMaxWidth()) {
@@ -1003,6 +1070,23 @@ fun ChatScreen(
                                     containerColor = colors.surfaceVariant,
                                 ) {
                                     DropdownMenuItem(
+                                        text = { Text("Take Photo") },
+                                        leadingIcon = { Icon(Icons.Rounded.PhotoCamera, null, tint = colors.primary) },
+                                        onClick = {
+                                            showAttachMenu = false
+                                            val granted = ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.CAMERA,
+                                            ) == PackageManager.PERMISSION_GRANTED
+                                            if (granted) {
+                                                launchCameraCapture()
+                                            } else {
+                                                cameraDeniedPermanently = false
+                                                showCameraOnboarding = true
+                                            }
+                                        },
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("Image from Gallery") },
                                         leadingIcon = { Icon(Icons.Rounded.Image, null, tint = colors.primary) },
                                         onClick = {
@@ -1025,19 +1109,6 @@ fun ChatScreen(
                                                     "application/octet-stream",
                                                 )
                                             )
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Image URL / Paste Link") },
-                                        leadingIcon = { Icon(Icons.Rounded.Link, null, tint = colors.primary) },
-                                        onClick = {
-                                            showAttachMenu = false
-                                            val clip = clipboard.getText()?.text?.trim().orEmpty()
-                                            if (clip.startsWith("http://") || clip.startsWith("https://")) {
-                                                vm.attachImageUrl(clip)
-                                            } else {
-                                                showUrlDialog = true
-                                            }
                                         },
                                     )
                                     DropdownMenuItem(
@@ -1197,28 +1268,67 @@ fun ChatScreen(
         )
     }
 
-    if (showUrlDialog) {
-        var urlInput by remember { mutableStateOf("") }
+    if (showCameraOnboarding) {
         AlertDialog(
-            onDismissRequest = { showUrlDialog = false },
+            onDismissRequest = { showCameraOnboarding = false },
             containerColor = colors.surfaceVariant,
-            title = { Text("Attach Image URL") },
+            icon = {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(colors.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PhotoCamera,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            },
+            title = {
+                Text(
+                    text = if (cameraDeniedPermanently) "Camera Access Required" else "Allow Camera Access",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurface,
+                )
+            },
             text = {
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = { urlInput = it },
-                    label = { Text("https://example.com/image.png") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                Text(
+                    text = if (cameraDeniedPermanently) {
+                        "Camera permission was disabled in system settings. Enable Camera under App Settings to capture photos directly into chat."
+                    } else {
+                        "Capture photos of whiteboards, screens, code errors, or notes directly into your OpenCode chat."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    vm.attachImageUrl(urlInput)
-                    showUrlDialog = false
-                }) { Text("Attach") }
+                Button(
+                    onClick = {
+                        if (cameraDeniedPermanently) {
+                            showCameraOnboarding = false
+                            val intent = android.content.Intent(
+                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.fromParts("package", context.packageName, null),
+                            )
+                            runCatching { context.startActivity(intent) }
+                        } else {
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
+                ) {
+                    Text(if (cameraDeniedPermanently) "Open Settings" else "Allow Camera")
+                }
             },
-            dismissButton = { TextButton(onClick = { showUrlDialog = false }) { Text("Cancel") } },
+            dismissButton = {
+                TextButton(onClick = { showCameraOnboarding = false }) {
+                    Text("Not Now")
+                }
+            },
         )
     }
 
@@ -1949,9 +2059,9 @@ private fun MessageItem(
                 when {
                     runningTool != null -> {
                         val preview = extractToolPreview(runningTool.name, runningTool.inputSummary)
-                        if (!preview.isNullOrBlank()) "${runningTool.name} · $preview" else "Running ${runningTool.name}..."
+                        if (!preview.isNullOrBlank()) "${runningTool.name} · $preview" else runningTool.name
                     }
-                    msg.isStreaming && !hasNormalTextReply && allSteps.any { it is ChatPart.Reasoning } -> "Thinking..."
+                    msg.isStreaming && !hasNormalTextReply && allSteps.any { it is ChatPart.Reasoning } -> "Thinking"
                     else -> null
                 }
             }
@@ -1967,6 +2077,13 @@ private fun MessageItem(
                 }
             }
             val isWorking = msg.isStreaming || stepsHasRunningTool
+            val rightStatusText = remember(liveActivityLabel, stepsCountLabel) {
+                when {
+                    liveActivityLabel != null -> "($liveActivityLabel)"
+                    stepsCountLabel != null -> "· $stepsCountLabel"
+                    else -> null
+                }
+            }
 
             Column(
                 modifier = Modifier
@@ -1987,7 +2104,7 @@ private fun MessageItem(
                         )
                         .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Box(
                         modifier = Modifier
@@ -1995,60 +2112,50 @@ private fun MessageItem(
                             .clip(CircleShape)
                             .background(if (stepsHasError) CoralError else colors.primary)
                     )
+                    Text(
+                        text = msg.agent ?: "opencode",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                    displayModelName?.let {
+                        Text(
+                            text = "· $it",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
                     androidx.compose.animation.AnimatedContent(
-                        targetState = liveActivityLabel,
-                        modifier = Modifier.weight(1f, fill = false),
+                        targetState = rightStatusText,
                         transitionSpec = {
-                            (fadeIn(tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
-                                androidx.compose.animation.slideInVertically(tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { it / 3 }) togetherWith
-                                (fadeOut(tween(140, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
-                                    androidx.compose.animation.slideOutVertically(tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { -it / 3 })
+                            (fadeIn(tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                                androidx.compose.animation.slideInVertically(tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { it / 3 }) togetherWith
+                                (fadeOut(tween(130, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                                    androidx.compose.animation.slideOutVertically(tween(160, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { -it / 3 })
                         },
                         label = "header_activity_anim",
-                    ) { activity ->
-                        if (activity != null) {
+                    ) { statusTxt ->
+                        if (statusTxt != null) {
                             Text(
-                                text = activity,
+                                text = statusTxt,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (stepsHasError) CoralError else colors.primary,
-                                fontWeight = FontWeight.Medium,
+                                color = when {
+                                    stepsHasError -> CoralError
+                                    statusTxt.startsWith("(") -> colors.primary
+                                    else -> colors.onSurfaceVariant.copy(alpha = 0.9f)
+                                },
+                                fontWeight = if (statusTxt.startsWith("(")) FontWeight.Medium else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 155.dp),
                             )
-                        } else {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Text(
-                                    text = msg.agent ?: "opencode",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.primary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                )
-                                displayModelName?.let {
-                                    Text(
-                                        text = "· $it",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                }
-                                if (stepsCountLabel != null) {
-                                    Text(
-                                        text = "· $stepsCountLabel",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (stepsHasError) CoralError else colors.onSurfaceVariant.copy(alpha = 0.9f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
                         }
                     }
+                    Spacer(Modifier.weight(1f))
                     if (isWorking) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(13.dp),

@@ -1,5 +1,6 @@
 package com.darkboyjyoti.opencode.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,11 +30,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
@@ -55,6 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,10 +67,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,83 +93,223 @@ fun SessionDrawerContent(
     onCloseDrawer: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val drawerWidth = (screenWidthDp * 0.86f).coerceIn(320f, 390f).dp
-
+    var showSearchPage by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var menuSessionId by remember { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<SessionInfo?>(null) }
 
+    BackHandler(enabled = showSearchPage) {
+        showSearchPage = false
+        query = ""
+    }
+
     val pinnedIds = state.settings.pinnedSessionIds
-    val filtered = remember(query, state.sessions) {
+    val searchFiltered = remember(query, state.sessions) {
         if (query.isBlank()) state.sessions
         else state.sessions.filter { (it.title ?: it.id).contains(query, ignoreCase = true) }
     }
-    val pinnedSessions = remember(filtered, pinnedIds) { filtered.filter { it.id in pinnedIds } }
-    val recentSessions = remember(filtered, pinnedIds) { filtered.filter { it.id !in pinnedIds } }
+    val pinnedSessions = remember(state.sessions, pinnedIds) { state.sessions.filter { it.id in pinnedIds } }
+    val recentSessions = remember(state.sessions, pinnedIds) { state.sessions.filter { it.id !in pinnedIds } }
 
     ModalDrawerSheet(
         drawerContainerColor = colors.surface,
-        modifier = Modifier.width(drawerWidth),
+        modifier = Modifier.fillMaxSize(),
     ) {
+        if (showSearchPage) {
+            val searchFocusRequester = remember { FocusRequester() }
+            LaunchedEffect(Unit) {
+                kotlinx.coroutines.delay(120)
+                runCatching { searchFocusRequester.requestFocus() }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = if (query.isBlank()) "Recent" else "Results (${searchFiltered.size})",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+
+                if (searchFiltered.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "No matching sessions",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        items(searchFiltered, key = { "search_${it.id}" }) { session ->
+                            SessionDrawerRow(
+                                session = session,
+                                selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
+                                active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
+                                pinned = session.id in pinnedIds,
+                                showChatIcon = true,
+                                showRelativeTime = true,
+                                menuExpanded = menuSessionId == session.id,
+                                onSelect = {
+                                    vm.selectSession(session)
+                                    showSearchPage = false
+                                    query = ""
+                                    onCloseDrawer()
+                                },
+                                onLongClick = { menuSessionId = session.id },
+                                onDismissMenu = { menuSessionId = null },
+                                onTogglePin = {
+                                    menuSessionId = null
+                                    vm.togglePinSession(session.id)
+                                },
+                                onRename = {
+                                    menuSessionId = null
+                                    renameTarget = session
+                                },
+                                onDelete = {
+                                    menuSessionId = null
+                                    vm.deleteSession(session.id)
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // Gemini-style bottom floating Search pill + circular Close (X) button returning to Sidebar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Search", color = colors.onSurfaceVariant, maxLines = 1) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.onSurfaceVariant) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(searchFocusRequester),
+                    )
+                    Surface(
+                        color = colors.surfaceVariant,
+                        shape = CircleShape,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .size(50.dp)
+                            .border(1.dp, colors.outline, CircleShape)
+                            .clip(CircleShape)
+                            .clickable {
+                                showSearchPage = false
+                                query = ""
+                            },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Close, "Close search", tint = colors.onSurface, modifier = Modifier.size(22.dp))
+                        }
+                    }
+                }
+            }
+        } else {
         Column(
             modifier = Modifier
-                .fillMaxHeight()
-                .padding(horizontal = 20.dp, vertical = 20.dp),
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "OpenCode",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.onSurface,
-                    )
-                    state.serverInfo?.version?.takeIf { it.isNotBlank() }?.let { ver ->
+            // Gemini-style Top Bar: OpenCode on left, Search (🔍) + Close (✕) on right
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Text(
-                            text = "(v$ver)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 5.dp),
+                            text = "OpenCode",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.onSurface,
+                        )
+                        state.serverInfo?.version?.takeIf { it.isNotBlank() }?.let { ver ->
+                            Text(
+                                text = "(v$ver)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 5.dp),
+                            )
+                        }
+                    }
+                    val (statusDotColor, statusLabel) = when (state.connection) {
+                        com.darkboyjyoti.opencode.ui.ConnectionState.CONNECTED -> EmeraldOk to "Connected"
+                        com.darkboyjyoti.opencode.ui.ConnectionState.CONNECTING -> AmberWarn to "Connecting..."
+                        com.darkboyjyoti.opencode.ui.ConnectionState.DISCONNECTED -> CoralError to "Disconnected"
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor)
+                        )
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusDotColor,
+                            fontWeight = FontWeight.Medium,
                         )
                     }
                 }
-                val (statusDotColor, statusLabel) = when (state.connection) {
-                    com.darkboyjyoti.opencode.ui.ConnectionState.CONNECTED -> EmeraldOk to "Connected"
-                    com.darkboyjyoti.opencode.ui.ConnectionState.CONNECTING -> AmberWarn to "Connecting..."
-                    com.darkboyjyoti.opencode.ui.ConnectionState.DISCONNECTED -> CoralError to "Disconnected"
-                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
-                            .background(statusDotColor)
-                    )
-                    Text(
-                        text = statusLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = statusDotColor,
-                        fontWeight = FontWeight.Medium,
-                    )
+                            .clickable { showSearchPage = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Search, "Search chats", tint = colors.onSurface, modifier = Modifier.size(23.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onCloseDrawer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Close, "Close menu", tint = colors.onSurface, modifier = Modifier.size(23.dp))
+                    }
                 }
             }
-
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Search recents...", color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
 
             // Active Project Folder selector pill (creates new chats in this folder!)
             val activeDir = state.activeWorkingDir.ifBlank { state.settings.workingDirectory }
@@ -416,26 +562,37 @@ fun SessionDrawerContent(
 
                 val canNewChat = !state.isBlankChat || state.screen != AppScreen.CHAT
                 Surface(
-                    color = if (canNewChat) colors.secondary else colors.secondaryContainer,
-                    shape = CircleShape,
+                    color = if (canNewChat) colors.primary else colors.secondaryContainer,
+                    shape = RoundedCornerShape(24.dp),
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
+                        .height(46.dp)
+                        .clip(RoundedCornerShape(24.dp))
                         .clickable(enabled = canNewChat) {
                             vm.startFreshBlankChat()
                             onCloseDrawer()
                         },
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Icon(
                             Icons.Rounded.EditNote,
                             "New chat",
-                            tint = if (canNewChat) colors.onSecondary else colors.onSurfaceVariant.copy(alpha = 0.55f),
-                            modifier = Modifier.size(23.dp),
+                            tint = if (canNewChat) colors.onPrimary else colors.onSurfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.size(21.dp),
+                        )
+                        Text(
+                            text = "Chat",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (canNewChat) colors.onPrimary else colors.onSurfaceVariant.copy(alpha = 0.55f),
                         )
                     }
                 }
             }
+        }
         }
     }
 
@@ -472,6 +629,21 @@ fun SessionDrawerContent(
     }
 }
 
+private fun formatRelativeSessionTime(updatedSec: Double?): String? {
+    val raw = updatedSec ?: return null
+    if (raw <= 0.0) return null
+    val tsMs = if (raw > 1e12) raw.toLong() else (raw * 1000.0).toLong()
+    val diffMs = (System.currentTimeMillis() - tsMs).coerceAtLeast(0L)
+    val days = diffMs / (24L * 60L * 60L * 1000L)
+    return when {
+        days == 0L -> "Today"
+        days == 1L -> "Yesterday"
+        days < 7L -> "${days}d"
+        days < 30L -> "${days / 7L}w"
+        else -> "${days / 30L}mo"
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SessionDrawerRow(
@@ -480,6 +652,8 @@ fun SessionDrawerRow(
     active: Boolean,
     pinned: Boolean,
     menuExpanded: Boolean,
+    showChatIcon: Boolean = false,
+    showRelativeTime: Boolean = false,
     onSelect: () -> Unit,
     onLongClick: () -> Unit,
     onDismissMenu: () -> Unit,
@@ -488,6 +662,9 @@ fun SessionDrawerRow(
     onDelete: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val relTime = remember(session.time.updated, showRelativeTime) {
+        if (showRelativeTime) formatRelativeSessionTime(session.time.updated) else null
+    }
     Box(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -501,7 +678,15 @@ fun SessionDrawerRow(
                 .padding(horizontal = 12.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (pinned) {
+            if (showChatIcon) {
+                Icon(
+                    imageVector = Icons.Rounded.ChatBubbleOutline,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(12.dp))
+            } else if (pinned) {
                 Icon(
                     imageVector = Icons.Rounded.PushPin,
                     contentDescription = "Pinned",
@@ -525,6 +710,14 @@ fun SessionDrawerRow(
                     modifier = Modifier.size(14.dp),
                     strokeWidth = 1.8.dp,
                     color = colors.primary,
+                )
+            } else if (!relTime.isNullOrBlank()) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = relTime,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
                 )
             }
         }
@@ -638,6 +831,8 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
     ModalBottomSheet(
         onDismissRequest = { vm.toggleModelPicker(false) },
         sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null,
         containerColor = colors.surface,
         contentWindowInsets = { WindowInsets(0) },
     ) {
@@ -827,6 +1022,8 @@ fun VariantPickerSheet(state: AppUiState, vm: MainViewModel) {
     ModalBottomSheet(
         onDismissRequest = { vm.toggleVariantPicker(false) },
         sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null,
         containerColor = colors.surface,
     ) {
         Column(
@@ -883,6 +1080,8 @@ fun AgentPickerSheet(state: AppUiState, vm: MainViewModel) {
     ModalBottomSheet(
         onDismissRequest = { vm.toggleAgentPicker(false) },
         sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null,
         containerColor = colors.surface,
         contentWindowInsets = { WindowInsets(0) },
     ) {
@@ -1366,6 +1565,8 @@ fun UndoPickerSheet(state: AppUiState, vm: MainViewModel) {
     ModalBottomSheet(
         onDismissRequest = { vm.closeUndoPicker() },
         sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null,
         containerColor = colors.surface,
     ) {
         Column(

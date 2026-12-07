@@ -79,9 +79,12 @@ class OpenCodeApi(
             client.newCall(req).execute().use { resp -> resp.code to resp.body?.string().orEmpty() }
 
         var (code, bodyStr) = runOnce(request)
-        // If connected to a remote/PC server where the saved Termux/local directory doesn't exist,
-        // automatically retry without location[directory] so the server uses its own default location!
-        if ((code == 404 || code == 400) && request.url.queryParameter("location[directory]") != null) {
+        // If connected to a remote/PC server or an old session whose folder was deleted,
+        // automatically retry without location[directory] so the server uses its own valid default location!
+        val lowerErr = bodyStr.lowercase()
+        val isLocationErr = code == 404 || code == 400 ||
+            (code >= 500 && (lowerErr.contains("location") || lowerErr.contains("directory") || lowerErr.contains("not found") || lowerErr.contains("no such file")))
+        if (isLocationErr && request.url.queryParameter("location[directory]") != null) {
             val cleanUrl = request.url.newBuilder()
                 .removeAllQueryParameters("location[directory]")
                 .build()
