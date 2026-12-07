@@ -514,7 +514,7 @@ fun ChatScreen(
                     listState.animateScrollBy(remainingPx.toFloat())
                 }
             } else {
-                listState.animateScrollToItem(lastIdx, scrollOffset = 100_000)
+                listState.animateScrollToItem(lastIdx, scrollOffset = 0)
                 val after = listState.layoutInfo
                 val lv = after.visibleItemsInfo.find { it.index == lastIdx }
                 if (lv != null) {
@@ -523,8 +523,8 @@ fun ChatScreen(
                 }
             }
         } else {
-            listState.scrollToItem(lastIdx, scrollOffset = 100_000)
-            // 1-frame settle so tall last messages (e.g. >1 screen) land on their exact bottom pixel
+            listState.scrollToItem(lastIdx, scrollOffset = 0)
+            // Wait 1 layout pass so lastIdx is measured, then scroll by exact remaining pixels (never bogus huge offset!)
             delay(16)
             val after = listState.layoutInfo
             val lv = after.visibleItemsInfo.find { it.index == lastIdx }
