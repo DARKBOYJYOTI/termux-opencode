@@ -299,13 +299,13 @@ private val ClaudeTypography = Typography(
         ),
     ),
     labelMedium = TextStyle(
-        fontFamily = MonoFontFamily,
+        fontFamily = InterFontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 12.5.sp,
         lineHeight = 17.sp,
     ),
     labelSmall = TextStyle(
-        fontFamily = MonoFontFamily,
+        fontFamily = InterFontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 11.5.sp,
         lineHeight = 15.sp,

@@ -199,17 +199,8 @@ fun ChatScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val density = LocalDensity.current
-    val rawKeyboardOpen = WindowInsets.ime.getBottom(density) > 0
-    // Debounce keyboard state slightly so text-selection focus transitions never blink/jump the layout
-    var isKeyboardOpen by remember { mutableStateOf(rawKeyboardOpen) }
-    LaunchedEffect(rawKeyboardOpen) {
-        if (rawKeyboardOpen) {
-            isKeyboardOpen = true
-        } else {
-            delay(110)
-            isKeyboardOpen = false
-        }
-    }
+    val imeThresholdPx = with(density) { 28.dp.roundToPx() }
+    val isKeyboardOpen = WindowInsets.ime.getBottom(density) > imeThresholdPx
 
     // Consume @skill inserts triggered from the Skills screen
     LaunchedEffect(state.pendingComposerInsert) {
@@ -1876,13 +1867,58 @@ private fun MessageItem(
                 }
             }
 
+            @Suppress("UNCHECKED_CAST")
+            val leadingSteps = segments.firstOrNull() as? List<ChatPart>
+            val bodySegments = if (leadingSteps != null) segments.drop(1) else segments
+            var headerStepsExpanded by remember(msg.id) { mutableStateOf(false) }
+            val headerChevDeg by animateFloatAsState(
+                targetValue = if (headerStepsExpanded) 90f else 0f,
+                animationSpec = tween(180),
+                label = "header_steps_chev",
+            )
+            val leadingSummary = remember(leadingSteps, msg.isStreaming) {
+                if (leadingSteps.isNullOrEmpty()) null
+                else {
+                    val thoughtCount = leadingSteps.count { it is ChatPart.Reasoning }
+                    val toolCalls = leadingSteps.filterIsInstance<ChatPart.ToolCall>()
+                    val runningTool = toolCalls.lastOrNull { it.status == "running" || it.status == "streaming" }
+                    when {
+                        runningTool != null -> {
+                            val preview = extractToolPreview(runningTool.name, runningTool.inputSummary)
+                            if (!preview.isNullOrBlank()) "${runningTool.name} · $preview" else "Running ${runningTool.name}..."
+                        }
+                        msg.isStreaming && thoughtCount > 0 && toolCalls.isEmpty() && bodySegments.isEmpty() -> "Thinking..."
+                        else -> buildList {
+                            if (thoughtCount > 0) add("$thoughtCount thought${if (thoughtCount == 1) "" else "s"}")
+                            if (toolCalls.isNotEmpty()) add("${toolCalls.size} tool${if (toolCalls.size == 1) "" else "s"}")
+                        }.joinToString(", ").ifBlank { "Steps" }
+                    }
+                }
+            }
+            val leadingHasError = leadingSteps?.filterIsInstance<ChatPart.ToolCall>()?.any { it.status == "error" } == true
+            val leadingActive = !leadingSteps.isNullOrEmpty() && (
+                leadingSteps.filterIsInstance<ChatPart.ToolCall>().any { it.status == "running" || it.status == "streaming" } ||
+                    (msg.isStreaming && bodySegments.isEmpty())
+                )
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .then(
+                            if (leadingSteps != null) {
+                                Modifier.clickable { headerStepsExpanded = !headerStepsExpanded }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -1890,7 +1926,7 @@ private fun MessageItem(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(colors.primary)
+                            .background(if (leadingHasError) CoralError else colors.primary)
                     )
                     Text(
                         text = msg.agent ?: "opencode",
@@ -1908,16 +1944,63 @@ private fun MessageItem(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                     }
-                    if (msg.isStreaming) {
+                    if (leadingSummary != null) {
+                        Text(
+                            text = "· $leadingSummary",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (leadingHasError) CoralError else colors.onSurfaceVariant.copy(alpha = 0.9f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (leadingActive) {
+                        DotsWaveIndicator()
+                    } else if (msg.isStreaming) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(13.dp),
                             strokeWidth = 1.6.dp,
                             color = colors.primary,
                         )
                     }
+                    if (leadingSteps != null) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = if (headerStepsExpanded) "Hide steps" else "Show steps",
+                            tint = colors.onSurfaceVariant.copy(alpha = 0.85f),
+                            modifier = Modifier
+                                .size(16.dp)
+                                .rotate(headerChevDeg),
+                        )
+                    }
                 }
 
-                segments.forEach { seg ->
+                if (leadingSteps != null) {
+                    AnimatedVisibility(
+                        visible = headerStepsExpanded,
+                        enter = fadeIn(tween(140)) + expandVertically(tween(180)),
+                        exit = fadeOut(tween(100)) + shrinkVertically(tween(150)),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.surfaceVariant.copy(alpha = 0.52f))
+                                .border(1.dp, colors.outline.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            leadingSteps.forEach { step ->
+                                when (step) {
+                                    is ChatPart.Reasoning -> ReasoningBlock(step.text)
+                                    is ChatPart.ToolCall -> ToolCallCard(step)
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    }
+                }
+
+                bodySegments.forEach { seg ->
                     when (seg) {
                         is ChatPart.Text -> MarkdownText(markdown = seg.text)
                         is List<*> -> {

@@ -81,7 +81,6 @@ import com.darkboyjyoti.opencode.ui.screens.UndoPickerSheet
 import com.darkboyjyoti.opencode.ui.screens.VariantPickerSheet
 import com.darkboyjyoti.opencode.ui.theme.OpenCodeTheme
 import com.darkboyjyoti.opencode.ui.theme.resolveIsDarkTheme
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private fun AppScreen.tabOrder(): Int = when (this) {
@@ -210,16 +209,8 @@ class MainActivity : ComponentActivity() {
             ) {
                 var showLaunchSplash by rememberSaveable { mutableStateOf(true) }
                 val density = LocalDensity.current
-                val rawKeyboardOpen = WindowInsets.ime.getBottom(density) > 0
-                var isKeyboardOpen by remember { mutableStateOf(rawKeyboardOpen) }
-                LaunchedEffect(rawKeyboardOpen) {
-                    if (rawKeyboardOpen) {
-                        isKeyboardOpen = true
-                    } else {
-                        delay(110)
-                        isKeyboardOpen = false
-                    }
-                }
+                val imeThresholdPx = with(density) { 28.dp.roundToPx() }
+                val isKeyboardOpen = WindowInsets.ime.getBottom(density) > imeThresholdPx
                 val isPrimaryTab = state.screen in setOf(
                     AppScreen.CHAT,
                     AppScreen.MCPS,
