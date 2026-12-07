@@ -431,11 +431,23 @@ fun ChatScreen(
             with(density) { remPx.toDp() }
         }
     }
-    val reservedSpacerDp by androidx.compose.animation.core.animateDpAsState(
-        targetValue = targetSpacerDp,
-        animationSpec = tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-        label = "turn_viewport_spacer",
-    )
+    val reservedSpacerAnim = remember(state.currentSession?.id) {
+        androidx.compose.animation.core.Animatable(0.dp, androidx.compose.animation.core.Dp.VectorConverter)
+    }
+    LaunchedEffect(targetSpacerDp, hasLiveItem, state.isCurrentSessionBusy) {
+        if (targetSpacerDp > reservedSpacerAnim.value || hasLiveItem || state.isCurrentSessionBusy) {
+            // Snap immediately on Send (so Prompt-to-Top has full room on frame 1)
+            // and 1:1 during streaming/expand/collapse so the viewport never jumps!
+            reservedSpacerAnim.snapTo(targetSpacerDp)
+        } else {
+            // Gently collapse leftover blank space once the AI turn finishes
+            reservedSpacerAnim.animateTo(
+                targetValue = targetSpacerDp,
+                animationSpec = tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            )
+        }
+    }
+    val reservedSpacerDp = reservedSpacerAnim.value
 
     val isAtBottom by remember {
         derivedStateOf {
@@ -444,7 +456,11 @@ fun ChatScreen(
             if (total == 0) return@derivedStateOf true
             val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
             // Last item is the bottom_anchor spacer; total - 2 is the actual last message
-            if (lastVisible.index < (total - 2).coerceAtLeast(0)) return@derivedStateOf false
+            val lastMsgIdx = (total - 2).coerceAtLeast(0)
+            if (lastVisible.index < lastMsgIdx) return@derivedStateOf false
+            // When the live turn is pinned at top with reserved empty space below it,
+            // don't treat the empty spacer itself as unread messages below the fold!
+            if (reservedSpacerDp > 4.dp) return@derivedStateOf true
             val contentEnd = info.viewportEndOffset - info.afterContentPadding
             val distPx = (lastVisible.offset + lastVisible.size) - contentEnd
             distPx <= with(density) { 84.dp.roundToPx() }
@@ -656,9 +672,20 @@ fun ChatScreen(
                                     anchoredUserHeightPx = 0
                                     anchoredAssistantHeightPx = 0
                                     userPinnedToBottom = true
-                                    // Wait 1 frame for the dynamic turn spacer to be laid out, then glide prompt to top!
-                                    delay(30)
-                                    if (latestUserIdx >= 0) {
+                                    // Wait for the instant spacer + keyboard dismiss layout pass, then glide prompt to top
+                                    delay(80)
+                                    if (latestUserIdx >= 0 && latestUserIdx < listState.layoutInfo.totalItemsCount) {
+                                        listState.animateScrollToItem(latestUserIdx)
+                                    }
+                                    // Re-verify once IME close animation finishes expanding viewportHeightPx
+                                    delay(180)
+                                    if (
+                                        userPinnedToBottom &&
+                                        !listState.isScrollInProgress &&
+                                        latestUserIdx >= 0 &&
+                                        latestUserIdx < listState.layoutInfo.totalItemsCount &&
+                                        (listState.firstVisibleItemIndex != latestUserIdx || listState.firstVisibleItemScrollOffset != 0)
+                                    ) {
                                         listState.animateScrollToItem(latestUserIdx)
                                     }
                                 }
@@ -702,6 +729,16 @@ fun ChatScreen(
                                             showReasoning = state.settings.showReasoning,
                                             contextLimit = state.activeContextLimit,
                                             models = state.models,
+                                            onHeaderCollapsed = if (isAnchoredAssistant) {
+                                                {
+                                                    scope.launch {
+                                                        delay(60)
+                                                        if (anchoredUserIdx >= 0 && anchoredUserIdx < listState.layoutInfo.totalItemsCount) {
+                                                            listState.animateScrollToItem(anchoredUserIdx)
+                                                        }
+                                                    }
+                                                }
+                                            } else null,
                                         )
                                     }
                                 }
@@ -745,6 +782,14 @@ fun ChatScreen(
                                                     showReasoning = state.settings.showReasoning,
                                                     contextLimit = state.activeContextLimit,
                                                     models = state.models,
+                                                    onHeaderCollapsed = {
+                                                        scope.launch {
+                                                            delay(60)
+                                                            if (anchoredUserIdx >= 0 && anchoredUserIdx < listState.layoutInfo.totalItemsCount) {
+                                                                listState.animateScrollToItem(anchoredUserIdx)
+                                                            }
+                                                        }
+                                                    },
                                                 )
                                             } else {
                                                 TypingIndicatorRow(
@@ -1734,6 +1779,7 @@ private fun MessageItem(
     showReasoning: Boolean,
     contextLimit: Int = 200_000,
     models: List<com.darkboyjyoti.opencode.data.ModelInfo> = emptyList(),
+    onHeaderCollapsed: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     when (msg.type) {
@@ -2089,7 +2135,6 @@ private fun MessageItem(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
                     modifier = Modifier
@@ -2097,12 +2142,18 @@ private fun MessageItem(
                         .clip(RoundedCornerShape(10.dp))
                         .then(
                             if (hasSteps) {
-                                Modifier.clickable { headerStepsExpanded = !headerStepsExpanded }
+                                Modifier.clickable {
+                                    val nextExpanded = !headerStepsExpanded
+                                    headerStepsExpanded = nextExpanded
+                                    if (!nextExpanded) {
+                                        onHeaderCollapsed?.invoke()
+                                    }
+                                }
                             } else {
                                 Modifier
                             }
                         )
-                        .padding(vertical = 2.dp),
+                        .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
@@ -2151,12 +2202,12 @@ private fun MessageItem(
                                 fontWeight = if (statusTxt.startsWith("(")) FontWeight.Medium else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 155.dp),
+                                modifier = Modifier.widthIn(max = 165.dp),
                             )
                         }
                     }
-                    Spacer(Modifier.weight(1f))
                     if (isWorking) {
+                        Spacer(Modifier.width(2.dp))
                         CircularProgressIndicator(
                             modifier = Modifier.size(13.dp),
                             strokeWidth = 1.7.dp,
@@ -2178,14 +2229,25 @@ private fun MessageItem(
                 if (hasSteps) {
                     AnimatedVisibility(
                         visible = headerStepsExpanded,
-                        enter = fadeIn(tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
-                            expandVertically(tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing)),
-                        exit = fadeOut(tween(160, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
-                            shrinkVertically(tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing)),
+                        enter = fadeIn(tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                            expandVertically(
+                                animationSpec = androidx.compose.animation.core.spring(
+                                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                                ),
+                            ),
+                        exit = fadeOut(tween(140, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                            shrinkVertically(
+                                animationSpec = androidx.compose.animation.core.spring(
+                                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                                ),
+                            ),
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(top = 6.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(colors.surfaceVariant.copy(alpha = 0.52f))
                                 .border(1.dp, colors.outline.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
@@ -2194,7 +2256,7 @@ private fun MessageItem(
                         ) {
                             allSteps.forEach { step ->
                                 when (step) {
-                                    is ChatPart.Reasoning -> ReasoningBlock(step.text)
+                                    is ChatPart.Reasoning -> InlineReasoningContent(step.text)
                                     is ChatPart.ToolCall -> ToolCallCard(step)
                                     else -> Unit
                                 }
@@ -2204,18 +2266,22 @@ private fun MessageItem(
                 }
 
                 textParts.forEach { part ->
+                    Spacer(Modifier.height(8.dp))
                     MarkdownText(markdown = part.text)
                 }
 
                 if (!msg.warningText.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
                     InlineWarningBanner(msg.warningText)
                 }
                 if (!msg.errorText.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
                     InlineErrorBanner(msg.errorText)
                 }
 
                 // OpenCode-style compact turn footer with duration, tok/s, context %, and Info (i) button
                 if (!msg.isStreaming && (msg.totalTokens > 0 || msg.durationSec != null || msg.parts.any { it !is ChatPart.Text })) {
+                    Spacer(Modifier.height(8.dp))
                     val statsText = remember(msg, effectiveContextLimit) {
                         buildList {
                             msg.durationSec?.let { add(String.format("%.1fs", it)) }
@@ -2405,48 +2471,33 @@ private fun InfoMetricRow(label: String, value: String) {
 }
 
 @Composable
-private fun ReasoningBlock(text: String) {
-    var expanded by remember { mutableStateOf(false) }
+private fun InlineReasoningContent(text: String) {
     val colors = MaterialTheme.colorScheme
-    val chevronDeg by animateFloatAsState(targetValue = if (expanded) 180f else 0f, animationSpec = tween(200), label = "reason_chev")
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(colors.surfaceVariant)
-            .border(1.dp, colors.outline, RoundedCornerShape(12.dp)),
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.surface.copy(alpha = 0.55f))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .clickable { expanded = !expanded }
-                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(Icons.Rounded.Psychology, null, tint = colors.primary, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Thinking", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-            Spacer(Modifier.weight(1f))
-            Icon(
-                Icons.Rounded.ExpandMore,
-                null,
-                tint = colors.onSurfaceVariant,
-                modifier = Modifier.size(18.dp).rotate(chevronDeg),
-            )
-        }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = fadeIn(tween(150)) + expandVertically(tween(200)),
-            exit = fadeOut(tween(120)) + shrinkVertically(tween(160)),
-        ) {
+            Icon(Icons.Rounded.Psychology, null, tint = colors.primary, modifier = Modifier.size(15.dp))
             Text(
-                text = text,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                text = "Thinking",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.primary,
             )
         }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+        )
     }
 }
 

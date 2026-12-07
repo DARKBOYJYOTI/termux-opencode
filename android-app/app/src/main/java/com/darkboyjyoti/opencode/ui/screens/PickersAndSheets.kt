@@ -1,6 +1,11 @@
 package com.darkboyjyoti.opencode.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,6 +31,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +42,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -60,6 +68,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -331,8 +340,14 @@ fun SessionDrawerContent(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Folder: $folderDisplay",
@@ -385,16 +400,55 @@ fun SessionDrawerContent(
                 else recentSessions.filterNot { matchesActiveFolder(it) }
             }
 
-            // Fixed non-scrolling header: highlights active folder chats first
-            Text(
-                text = if (normActiveDir.isNotBlank()) "In $folderDisplay (${folderSessions.size})" else "Recents",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.primary,
-                modifier = Modifier.padding(top = 2.dp, start = 4.dp),
-            )
+            val drawerListState = rememberLazyListState()
+            val visibleFolderCount = if (folderSessions.isEmpty() && normActiveDir.isNotBlank()) 1 else folderSessions.take(25).size
+            val recentHeaderItemIndex = pinnedSessions.size + visibleFolderCount
+            val showingRecentSection by remember(recentHeaderItemIndex, otherFolderSessions.size, normActiveDir) {
+                derivedStateOf {
+                    normActiveDir.isBlank() ||
+                        (otherFolderSessions.isNotEmpty() && drawerListState.firstVisibleItemIndex >= recentHeaderItemIndex)
+                }
+            }
+
+            // Smart Sticky Section Header: morphs smoothly between Active Folder and Recent while scrolling
+            AnimatedContent(
+                targetState = showingRecentSection,
+                transitionSpec = {
+                    fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                },
+                label = "drawer_sticky_header",
+            ) { isRecent ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, bottom = 2.dp, start = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isRecent) Icons.Rounded.History else Icons.Rounded.FolderOpen,
+                        contentDescription = null,
+                        tint = if (isRecent) colors.onSurfaceVariant else colors.primary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = if (isRecent) {
+                            val recentCount = if (normActiveDir.isBlank()) recentSessions.size else otherFolderSessions.size
+                            "Recent ($recentCount)"
+                        } else {
+                            "$folderDisplay (${folderSessions.size})"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isRecent) colors.onSurface else colors.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
 
             LazyColumn(
+                state = drawerListState,
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -404,6 +458,7 @@ fun SessionDrawerContent(
                         selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
                         active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
                         pinned = true,
+                        showChatIcon = true,
                         menuExpanded = menuSessionId == session.id,
                         onSelect = {
                             vm.selectSession(session)
@@ -442,6 +497,7 @@ fun SessionDrawerContent(
                             selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
                             active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
                             pinned = false,
+                            showChatIcon = true,
                             menuExpanded = menuSessionId == session.id,
                             onSelect = {
                                 vm.selectSession(session)
@@ -470,13 +526,24 @@ fun SessionDrawerContent(
                         Column(modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)) {
                             HorizontalDivider(color = colors.outline.copy(alpha = 0.7f))
                             Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = "Other folders (${otherFolderSessions.size})",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurfaceVariant,
+                            Row(
                                 modifier = Modifier.padding(start = 4.dp),
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = null,
+                                    tint = colors.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "Recent (${otherFolderSessions.size})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                     items(otherFolderSessions.take(20), key = { "oth_${it.id}" }) { session ->
@@ -485,6 +552,7 @@ fun SessionDrawerContent(
                             selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
                             active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
                             pinned = false,
+                            showChatIcon = true,
                             menuExpanded = menuSessionId == session.id,
                             onSelect = {
                                 vm.selectSession(session)
@@ -678,22 +746,22 @@ fun SessionDrawerRow(
                 .padding(horizontal = 12.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (showChatIcon) {
-                Icon(
-                    imageVector = Icons.Rounded.ChatBubbleOutline,
-                    contentDescription = null,
-                    tint = colors.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(12.dp))
-            } else if (pinned) {
+            if (pinned) {
                 Icon(
                     imageVector = Icons.Rounded.PushPin,
                     contentDescription = "Pinned",
                     tint = colors.primary,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(16.dp),
                 )
-                Spacer(Modifier.width(9.dp))
+                Spacer(Modifier.width(12.dp))
+            } else if (showChatIcon) {
+                Icon(
+                    imageVector = Icons.Rounded.ChatBubbleOutline,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.85f),
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(Modifier.width(12.dp))
             }
             Text(
                 text = session.title?.ifBlank { session.id.take(16) } ?: session.id.take(16),
