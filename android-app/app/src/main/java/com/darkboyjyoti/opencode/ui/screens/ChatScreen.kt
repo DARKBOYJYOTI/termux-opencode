@@ -494,13 +494,43 @@ fun ChatScreen(
     }
 
     suspend fun scrollToAbsoluteBottom(animate: Boolean = false) {
-        val total = listState.layoutInfo.totalItemsCount
+        var info = listState.layoutInfo
+        if (info.totalItemsCount <= 0) {
+            withTimeoutOrNull(250) {
+                androidx.compose.runtime.snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+            }
+            info = listState.layoutInfo
+        }
+        val total = info.totalItemsCount
         if (total <= 0) return
         val lastIdx = total - 1
         if (animate) {
-            listState.animateScrollToItem(lastIdx)
+            val lastVisible = info.visibleItemsInfo.find { it.index == lastIdx }
+            if (lastVisible != null) {
+                val contentEnd = info.viewportEndOffset - info.afterContentPadding
+                val remainingPx = (lastVisible.offset + lastVisible.size) - contentEnd
+                if (remainingPx > 0) {
+                    listState.animateScrollBy(remainingPx.toFloat())
+                }
+            } else {
+                listState.animateScrollToItem(lastIdx, scrollOffset = 100_000)
+                val after = listState.layoutInfo
+                val lv = after.visibleItemsInfo.find { it.index == lastIdx }
+                if (lv != null) {
+                    val rem = (lv.offset + lv.size) - (after.viewportEndOffset - after.afterContentPadding)
+                    if (rem > 0) listState.animateScrollBy(rem.toFloat())
+                }
+            }
         } else {
-            listState.scrollToItem(lastIdx)
+            listState.scrollToItem(lastIdx, scrollOffset = 100_000)
+            // 1-frame settle so tall last messages (e.g. >1 screen) land on their exact bottom pixel
+            delay(16)
+            val after = listState.layoutInfo
+            val lv = after.visibleItemsInfo.find { it.index == lastIdx }
+            if (lv != null) {
+                val rem = (lv.offset + lv.size) - (after.viewportEndOffset - after.afterContentPadding)
+                if (rem > 0) listState.scrollBy(rem.toFloat())
+            }
         }
     }
 
