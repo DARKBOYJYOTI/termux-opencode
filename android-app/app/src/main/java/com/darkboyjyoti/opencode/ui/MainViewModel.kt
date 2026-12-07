@@ -896,11 +896,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (!isStillActive) {
                     idleChecks++
                     if (idleChecks >= 2) {
+                        val wasActive = sessionId in _state.value.activeSessionIds
+                        val s = _state.value.settings
+                        _liveStream.value = "" to ""
                         _state.update {
                             it.copy(
                                 activeSessionIds = it.activeSessionIds - sessionId,
                                 streamingText = "",
                                 streamingReasoning = "",
+                            )
+                        }
+                        if (wasActive) {
+                            feedback.playTone(s.soundFeedback, success = true)
+                            feedback.hapticConfirm(s.hapticFeedback)
+                            feedback.notifyIfBackground(
+                                enabled = s.notificationsEnabled,
+                                title = "OpenCode finished",
+                                body = _state.value.currentSession?.title?.ifBlank { "Session ready" } ?: "Response ready",
+                                notificationId = 1001,
                             )
                         }
                         refreshSessionsOnly()

@@ -45,6 +45,8 @@ class FeedbackManager(private val context: Context) {
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            // Remove legacy v1 channel so Android Settings never shows duplicate "OpenCode Alerts"
+            runCatching { nm.deleteNotificationChannel("opencode_events") }
             val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
             val audioAttrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_NOTIFICATION)
@@ -58,6 +60,9 @@ class FeedbackManager(private val context: Context) {
                 description = "Alerts when OpenCode finishes a task or requests permission"
                 setSound(soundUri, audioAttrs)
                 enableVibration(true)
+                vibrationPattern = longArrayOf(0, 180, 90, 180)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                setShowBadge(true)
             }
             nm.createNotificationChannel(channel)
         }
@@ -238,8 +243,11 @@ class FeedbackManager(private val context: Context) {
             .setColor(0xFFD97757.toInt())
             .setContentTitle(title)
             .setContentText(body)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setSound(soundUri)
-            .setDefaults(NotificationCompat.DEFAULT_VIBRATE)
+            .setVibrate(longArrayOf(0, 180, 90, 180))
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(pi)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
