@@ -320,58 +320,8 @@ fun SessionDrawerContent(
                 }
             }
 
-            // Active Project Folder selector pill (creates new chats in this folder!)
             val activeDir = state.activeWorkingDir.ifBlank { state.settings.workingDirectory }
             val folderDisplay = activeDir.trimEnd('/').substringAfterLast('/').ifBlank { activeDir }
-            Surface(
-                color = colors.surfaceVariant,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable {
-                        onCloseDrawer()
-                        vm.openFolderPicker()
-                    },
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.FolderOpen,
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Folder: $folderDisplay",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = activeDir,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = "Change folder",
-                        tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
 
             val projectById = remember(state.projects) { state.projects.associateBy { it.id } }
             val normActiveDir = activeDir.trim().trimEnd('/', '\\')
@@ -428,7 +378,7 @@ fun SessionDrawerContent(
                     Icon(
                         imageVector = if (isRecent) Icons.Rounded.History else Icons.Rounded.FolderOpen,
                         contentDescription = null,
-                        tint = if (isRecent) colors.onSurfaceVariant else colors.primary,
+                        tint = colors.primary,
                         modifier = Modifier.size(15.dp),
                     )
                     Text(
@@ -440,7 +390,7 @@ fun SessionDrawerContent(
                         },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (isRecent) colors.onSurface else colors.primary,
+                        color = colors.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -534,14 +484,14 @@ fun SessionDrawerContent(
                                 Icon(
                                     imageVector = Icons.Rounded.History,
                                     contentDescription = null,
-                                    tint = colors.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp),
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(15.dp),
                                 )
                                 Text(
                                     text = "Recent (${otherFolderSessions.size})",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = colors.onSurfaceVariant,
+                                    color = colors.primary,
                                 )
                             }
                         }
@@ -577,7 +527,8 @@ fun SessionDrawerContent(
                 }
             }
 
-            // Fixed non-scrolling footer: View all (N) always stays visible above the divider
+            // Fixed non-scrolling footer: View all (N) cleanly separated above the bottom bar
+            HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -586,7 +537,7 @@ fun SessionDrawerContent(
                         vm.navigate(AppScreen.SESSIONS)
                         onCloseDrawer()
                     }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -605,12 +556,12 @@ fun SessionDrawerContent(
 
             HorizontalDivider(color = colors.outline)
 
-            // Claude-style bottom row: circular Settings on left, circular New Chat on right
+            // Bottom bar: Settings (left), compact Folder selector pill (center), New Chat pill (right)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
@@ -625,6 +576,48 @@ fun SessionDrawerContent(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.Rounded.Settings, "Settings", tint = colors.onSurface, modifier = Modifier.size(21.dp))
+                    }
+                }
+
+                Surface(
+                    color = colors.surfaceVariant,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
+                        .border(1.dp, colors.outline, RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(24.dp))
+                        .clickable {
+                            onCloseDrawer()
+                            vm.openFolderPicker()
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = "Project folder",
+                            tint = colors.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = folderDisplay,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Change folder",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
                     }
                 }
 
@@ -743,7 +736,7 @@ fun SessionDrawerRow(
                     onClick = onSelect,
                     onLongClick = onLongClick,
                 )
-                .padding(horizontal = 12.dp, vertical = 13.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (pinned) {

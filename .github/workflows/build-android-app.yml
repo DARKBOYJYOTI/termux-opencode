@@ -24,11 +24,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Fetch Inter & JetBrains Mono fonts
+      - name: Fetch Google Sans Flex & JetBrains Mono fonts
         run: |
           mkdir -p android-app/app/src/main/res/font
-          curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf" \
-            -o android-app/app/src/main/res/font/inter_variable.ttf
+          curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/googlesansflex/GoogleSansFlex%5BROND%2Copsz%2Cslnt%2Cwdth%2Cwght%5D.ttf" \
+            -o android-app/app/src/main/res/font/google_sans_flex_variable.ttf
           curl -fsSL "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/fonts/ttf/JetBrainsMono-Regular.ttf" \
             -o android-app/app/src/main/res/font/jetbrains_mono_regular.ttf
           curl -fsSL "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/fonts/ttf/JetBrainsMono-Medium.ttf" \

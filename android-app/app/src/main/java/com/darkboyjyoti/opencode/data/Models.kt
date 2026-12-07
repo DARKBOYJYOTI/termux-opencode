@@ -230,11 +230,19 @@ data class ServerEvent(
 )
 
 @Immutable
+@Serializable
 data class PromptAttachment(
     val id: String,
     val uri: String, // data:image/...;base64,... or file:///...
     val name: String,
     val kind: String, // image | url | file
+)
+
+@Immutable
+@Serializable
+data class PromptDraft(
+    val text: String = "",
+    val attachments: List<PromptAttachment> = emptyList(),
 )
 
 @Immutable

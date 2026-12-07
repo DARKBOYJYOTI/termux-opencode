@@ -179,8 +179,10 @@ import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
 import com.darkboyjyoti.opencode.ui.theme.VioletSkill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -192,6 +194,22 @@ fun ChatScreen(
 ) {
     val textFieldState = rememberTextFieldState()
     val inputText = textFieldState.text.toString()
+    val draftKey = state.currentSession?.id ?: "__new_chat__"
+    var hydratedDraftKey by remember { mutableStateOf<String?>(null) }
+
+    // Restore per-session saved prompt draft when switching chats or reopening app
+    LaunchedEffect(draftKey, state.setupStep) {
+        val saved = vm.getDraftText(draftKey)
+        if (textFieldState.text.toString() != saved) {
+            textFieldState.edit { replace(0, length, saved) }
+        }
+        hydratedDraftKey = draftKey
+    }
+    LaunchedEffect(inputText, draftKey, hydratedDraftKey) {
+        if (hydratedDraftKey == draftKey) {
+            vm.updateDraftText(draftKey, inputText)
+        }
+    }
     var showAttachMenu by remember { mutableStateOf(false) }
     var showCameraOnboarding by remember { mutableStateOf(false) }
     var cameraDeniedPermanently by remember { mutableStateOf(false) }
@@ -211,6 +229,7 @@ fun ChatScreen(
     val density = LocalDensity.current
     val imeThresholdPx = with(density) { 28.dp.roundToPx() }
     val isKeyboardOpen = WindowInsets.ime.getBottom(density) > imeThresholdPx
+    val isKeyboardOpenState = androidx.compose.runtime.rememberUpdatedState(isKeyboardOpen)
 
     // Auto-open keyboard smoothly when entering a fresh New Blank Chat (Claude/Gemini UX)
     LaunchedEffect(state.isBlankChat, state.currentSession?.id, state.connection) {

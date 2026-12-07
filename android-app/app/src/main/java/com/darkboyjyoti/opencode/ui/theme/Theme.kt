@@ -28,41 +28,41 @@ val AmberWarn = Color(0xFFF59E0B)
 val CoralError = Color(0xFFEF4444)
 val VioletSkill = Color(0xFF8B5CF6)
 
-// Claude Dark (unified warm-neutral charcoal matching reference screenshots)
-private val DarkChrome = Color(0xFF141414)       // Outer top chrome
-private val DarkCanvas = Color(0xFF191918)       // Main chat sheet & seamless bottom bar
-private val DarkCard = Color(0xFF242422)         // Elevated pills / composer / cards
-private val DarkBorder = Color(0xFF363633)
-private val DarkTextPrimary = Color(0xFFF4F3EE)
-private val DarkTextSecondary = Color(0xFFA6A59E)
+// Claude Dark (flat #1F1E1C warm charcoal matching Claude Desktop/Mobile)
+private val DarkChrome = Color(0xFF1F1E1C)
+private val DarkCanvas = Color(0xFF1F1E1C)
+private val DarkCard = Color(0xFF2A2926)
+private val DarkBorder = Color(0xFF3A3834)
+private val DarkTextPrimary = Color(0xFFEEECE2)
+private val DarkTextSecondary = Color(0xFFA6A49C)
 
-// Claude Light (warm alabaster/white matching reference screenshots)
-private val LightChrome = Color(0xFFF2F0EA)      // Outer top chrome
-private val LightCanvas = Color(0xFFFAF9F6)      // Main chat sheet & seamless bottom bar
-private val LightCard = Color(0xFFFFFFFF)        // Pure white pills / composer / cards
-private val LightBorder = Color(0xFFE3E0D7)
-private val LightTextPrimary = Color(0xFF171717)
-private val LightTextSecondary = Color(0xFF63605A)
+// Claude Light (flat #FAF9F5 paper surface matching Claude Desktop/Mobile — no darker outer chrome frame)
+private val LightChrome = Color(0xFFFAF9F5)
+private val LightCanvas = Color(0xFFFAF9F5)
+private val LightCard = Color(0xFFFFFFFF)
+private val LightBorder = Color(0xFFE8E6DF)
+private val LightTextPrimary = Color(0xFF141413)
+private val LightTextSecondary = Color(0xFF6B6A65)
 
 @OptIn(ExperimentalTextApi::class)
 val InterFontFamily = FontFamily(
     Font(
-        resId = R.font.inter_variable,
+        resId = R.font.google_sans_flex_variable,
         weight = FontWeight.Normal,
         variationSettings = FontVariation.Settings(FontVariation.weight(400)),
     ),
     Font(
-        resId = R.font.inter_variable,
+        resId = R.font.google_sans_flex_variable,
         weight = FontWeight.Medium,
         variationSettings = FontVariation.Settings(FontVariation.weight(500)),
     ),
     Font(
-        resId = R.font.inter_variable,
+        resId = R.font.google_sans_flex_variable,
         weight = FontWeight.SemiBold,
         variationSettings = FontVariation.Settings(FontVariation.weight(600)),
     ),
     Font(
-        resId = R.font.inter_variable,
+        resId = R.font.google_sans_flex_variable,
         weight = FontWeight.Bold,
         variationSettings = FontVariation.Settings(FontVariation.weight(700)),
     ),
@@ -117,10 +117,10 @@ private val ClaudeLightScheme = lightColorScheme(
     onError = Color.White,
 )
 
-// Gemini (Google Blue + Clean Slate Dark / Crisp Cool White Light)
+// Gemini (Exact Google Gemini Android palette: untinted neutral #131314 dark / pure #FFFFFF light)
 private val GeminiDarkScheme = darkColorScheme(
-    primary = Color(0xFF8AB4F8),
-    onPrimary = Color(0xFF0A192F),
+    primary = Color(0xFFA8C7FA),
+    onPrimary = Color(0xFF062E6F),
     primaryContainer = Color(0xFF1B2C47),
     onPrimaryContainer = Color(0xFFD3E3FD),
     secondary = Color(0xFFFFFFFF),
@@ -128,12 +128,12 @@ private val GeminiDarkScheme = darkColorScheme(
     secondaryContainer = Color(0xFF282A2C),
     onSecondaryContainer = Color(0xFFE3E3E3),
     tertiary = EmeraldOk,
-    background = Color(0xFF0E0E0F),
+    background = Color(0xFF131314),
     onBackground = Color(0xFFE3E3E3),
     surface = Color(0xFF131314),
     onSurface = Color(0xFFE3E3E3),
     surfaceVariant = Color(0xFF1E1F20),
-    onSurfaceVariant = Color(0xFFA8C7FA).copy(alpha = 0.72f),
+    onSurfaceVariant = Color(0xFFC4C7C5),
     outline = Color(0xFF333537),
     error = CoralError,
     onError = Color.White,
@@ -146,21 +146,21 @@ private val GeminiLightScheme = lightColorScheme(
     onPrimaryContainer = Color(0xFF041E49),
     secondary = Color(0xFF1F1F1F),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE9EEF6),
+    secondaryContainer = Color(0xFFF0F4F9),
     onSecondaryContainer = Color(0xFF1F1F1F),
     tertiary = Color(0xFF16A34A),
-    background = Color(0xFFF0F4F9),
+    background = Color(0xFFFFFFFF),
     onBackground = Color(0xFF1F1F1F),
-    surface = Color(0xFFF8FAFD),
+    surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF1F1F1F),
-    surfaceVariant = Color(0xFFFFFFFF),
-    onSurfaceVariant = Color(0xFF5F6368),
-    outline = Color(0xFFDDE3EA),
+    surfaceVariant = Color(0xFFF0F4F9),
+    onSurfaceVariant = Color(0xFF444746),
+    outline = Color(0xFFE1E3E1),
     error = Color(0xFFDC2626),
     onError = Color.White,
 )
 
-// ChatGPT (OpenAI Emerald + Neutral Charcoal Dark / Pure Clean White Light)
+// ChatGPT (Exact ChatGPT Android palette: pure neutral #212121 dark / pure #FFFFFF light)
 private val ChatGptDarkScheme = darkColorScheme(
     primary = Color(0xFF10A37F),
     onPrimary = Color.White,
@@ -171,11 +171,11 @@ private val ChatGptDarkScheme = darkColorScheme(
     secondaryContainer = Color(0xFF2F2F2F),
     onSecondaryContainer = Color(0xFFECECEC),
     tertiary = EmeraldOk,
-    background = Color(0xFF171717),
+    background = Color(0xFF212121),
     onBackground = Color(0xFFECECEC),
     surface = Color(0xFF212121),
     onSurface = Color(0xFFECECEC),
-    surfaceVariant = Color(0xFF2A2A2A),
+    surfaceVariant = Color(0xFF2F2F2F),
     onSurfaceVariant = Color(0xFFB4B4B4),
     outline = Color(0xFF3E3E3E),
     error = CoralError,
@@ -189,59 +189,59 @@ private val ChatGptLightScheme = lightColorScheme(
     onPrimaryContainer = Color(0xFF064E3B),
     secondary = Color(0xFF0D0D0D),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFF0F0F0),
+    secondaryContainer = Color(0xFFF4F4F4),
     onSecondaryContainer = Color(0xFF0D0D0D),
     tertiary = Color(0xFF16A34A),
-    background = Color(0xFFF5F5F5),
+    background = Color(0xFFFFFFFF),
     onBackground = Color(0xFF0D0D0D),
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF0D0D0D),
-    surfaceVariant = Color(0xFFF9F9F9),
+    surfaceVariant = Color(0xFFF4F4F4),
     onSurfaceVariant = Color(0xFF5D5D5D),
     outline = Color(0xFFE5E5E5),
     error = Color(0xFFDC2626),
     onError = Color.White,
 )
 
-// OpenCode (Electric Indigo + Deep Terminal Midnight Dark / Crisp Studio Light)
+// OpenCode (Exact OpenCode neutral grayscale ramp: #141414 dark / #FFFFFF light)
 private val OpenCodeDarkScheme = darkColorScheme(
-    primary = Color(0xFF818CF8),
-    onPrimary = Color(0xFF0F1123),
-    primaryContainer = Color(0xFF1E2240),
-    onPrimaryContainer = Color(0xFFE0E7FF),
-    secondary = Color(0xFFF8FAFC),
-    onSecondary = Color(0xFF0D0F12),
-    secondaryContainer = Color(0xFF1C2128),
-    onSecondaryContainer = Color(0xFFE6EDF3),
-    tertiary = Color(0xFF34D399),
-    background = Color(0xFF090B0E),
-    onBackground = Color(0xFFE6EDF3),
-    surface = Color(0xFF0D1117),
-    onSurface = Color(0xFFE6EDF3),
-    surfaceVariant = Color(0xFF161B22),
-    onSurfaceVariant = Color(0xFF8B949E),
-    outline = Color(0xFF30363D),
+    primary = Color(0xFF5C9CF5),
+    onPrimary = Color(0xFF0A1426),
+    primaryContainer = Color(0xFF1A2842),
+    onPrimaryContainer = Color(0xFFD8E7FE),
+    secondary = Color(0xFFFFFFFF),
+    onSecondary = Color(0xFF141414),
+    secondaryContainer = Color(0xFF262626),
+    onSecondaryContainer = Color(0xFFEEEEEE),
+    tertiary = Color(0xFF68B977),
+    background = Color(0xFF141414),
+    onBackground = Color(0xFFEEEEEE),
+    surface = Color(0xFF141414),
+    onSurface = Color(0xFFEEEEEE),
+    surfaceVariant = Color(0xFF1E1E1E),
+    onSurfaceVariant = Color(0xFF9E9E9E),
+    outline = Color(0xFF2E2E2E),
     error = CoralError,
     onError = Color.White,
 )
 
 private val OpenCodeLightScheme = lightColorScheme(
-    primary = Color(0xFF4F46E5),
+    primary = Color(0xFF2563EB),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFE0E7FF),
-    onPrimaryContainer = Color(0xFF1E1B4B),
-    secondary = Color(0xFF0F172A),
+    primaryContainer = Color(0xFFDBEAFE),
+    onPrimaryContainer = Color(0xFF1E3A8A),
+    secondary = Color(0xFF141414),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFEAECEF),
-    onSecondaryContainer = Color(0xFF0F172A),
-    tertiary = Color(0xFF059669),
-    background = Color(0xFFF1F3F6),
-    onBackground = Color(0xFF0F172A),
-    surface = Color(0xFFF9FAFB),
-    onSurface = Color(0xFF0F172A),
-    surfaceVariant = Color(0xFFFFFFFF),
-    onSurfaceVariant = Color(0xFF475569),
-    outline = Color(0xFFCBD5E1),
+    secondaryContainer = Color(0xFFEEEEEE),
+    onSecondaryContainer = Color(0xFF141414),
+    tertiary = Color(0xFF16A34A),
+    background = Color(0xFFFFFFFF),
+    onBackground = Color(0xFF141414),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF141414),
+    surfaceVariant = Color(0xFFF5F5F5),
+    onSurfaceVariant = Color(0xFF5C5C5C),
+    outline = Color(0xFFE5E5E5),
     error = Color(0xFFDC2626),
     onError = Color.White,
 )

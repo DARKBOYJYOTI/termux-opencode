@@ -226,11 +226,109 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val ptySockets = mutableMapOf<String, okhttp3.WebSocket>()
     @Volatile private var lastSseEventMs: Long = 0L
 
+    // Per-session prompt & attachment draft persistence (Gemini/OpenCode Workbench style)
+    private val draftJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+    private val draftsFile = java.io.File(application.filesDir, "prompt_drafts.json")
+    private val draftsLock = Any()
+    private val promptDrafts = LinkedHashMap<String, com.darkboyjyoti.opencode.data.PromptDraft>()
+    private var saveDraftsJob: Job? = null
+
+    fun activeDraftKey(sessionId: String? = _state.value.currentSession?.id): String =
+        sessionId ?: "__new_chat__"
+
+    fun getDraftText(key: String): String =
+        synchronized(draftsLock) { promptDrafts[key]?.text.orEmpty() }
+
+    private fun getDraftAttachments(key: String): List<PromptAttachment> =
+        synchronized(draftsLock) { promptDrafts[key]?.attachments.orEmpty() }
+
+    fun updateDraftText(key: String, text: String) {
+        val changed = synchronized(draftsLock) {
+            val prev = promptDrafts[key]
+            if ((prev?.text.orEmpty()) == text) return@synchronized false
+            val nextAtts = prev?.attachments.orEmpty()
+            if (text.isEmpty() && nextAtts.isEmpty()) {
+                promptDrafts.remove(key)
+            } else {
+                promptDrafts.remove(key)
+                promptDrafts[key] = com.darkboyjyoti.opencode.data.PromptDraft(text = text, attachments = nextAtts)
+                while (promptDrafts.size > 30) {
+                    val oldest = promptDrafts.keys.firstOrNull() ?: break
+                    promptDrafts.remove(oldest)
+                }
+            }
+            true
+        }
+        if (changed) schedulePersistDrafts()
+    }
+
+    private fun updateDraftAttachments(key: String, attachments: List<PromptAttachment>) {
+        synchronized(draftsLock) {
+            val prevText = promptDrafts[key]?.text.orEmpty()
+            if (prevText.isEmpty() && attachments.isEmpty()) {
+                promptDrafts.remove(key)
+            } else {
+                promptDrafts.remove(key)
+                promptDrafts[key] = com.darkboyjyoti.opencode.data.PromptDraft(text = prevText, attachments = attachments)
+                while (promptDrafts.size > 30) {
+                    val oldest = promptDrafts.keys.firstOrNull() ?: break
+                    promptDrafts.remove(oldest)
+                }
+            }
+        }
+        schedulePersistDrafts()
+    }
+
+    private fun clearDraft(key: String) {
+        val removed = synchronized(draftsLock) { promptDrafts.remove(key) != null }
+        if (removed) schedulePersistDrafts()
+    }
+
+    private fun schedulePersistDrafts() {
+        saveDraftsJob?.cancel()
+        saveDraftsJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(220)
+            runCatching {
+                val snapshot = synchronized(draftsLock) { promptDrafts.toMap() }
+                val encoded = draftJson.encodeToString(
+                    kotlinx.serialization.builtins.MapSerializer(
+                        kotlinx.serialization.serializer<String>(),
+                        com.darkboyjyoti.opencode.data.PromptDraft.serializer(),
+                    ),
+                    snapshot,
+                )
+                draftsFile.writeText(encoded)
+            }
+        }
+    }
+
+    private suspend fun loadDraftsFromDisk() {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!draftsFile.exists()) return@runCatching
+                val raw = draftsFile.readText()
+                if (raw.isBlank()) return@runCatching
+                val decoded = draftJson.decodeFromString(
+                    kotlinx.serialization.builtins.MapSerializer(
+                        kotlinx.serialization.serializer<String>(),
+                        com.darkboyjyoti.opencode.data.PromptDraft.serializer(),
+                    ),
+                    raw,
+                )
+                synchronized(draftsLock) {
+                    promptDrafts.clear()
+                    promptDrafts.putAll(decoded)
+                }
+            }
+        }
+    }
+
     private fun effectiveDir(): String =
         _state.value.activeWorkingDir.ifBlank { _state.value.settings.workingDirectory }
 
     init {
         viewModelScope.launch {
+            loadDraftsFromDisk()
             val s = prefs.settingsFlow.first()
             api.baseUrl = s.serverUrl
             api.password = s.serverPassword
@@ -241,6 +339,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     setupStep = if (needsSetup) SetupStep.CHOOSE_MODE else SetupStep.NONE,
                     currentSession = null,
                     messages = emptyList(),
+                    pendingAttachments = getDraftAttachments("__new_chat__"),
                 )
             }
             refreshTermuxStatus()
@@ -484,7 +583,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onSuccess { att ->
                 feedback.hapticTick(_state.value.settings.hapticFeedback)
-                _state.update { it.copy(pendingAttachments = it.pendingAttachments + att, toastMessage = "Attached ${att.name}") }
+                val next = _state.value.pendingAttachments + att
+                updateDraftAttachments(activeDraftKey(), next)
+                _state.update { it.copy(pendingAttachments = next, toastMessage = "Attached ${att.name}") }
             }.onFailure { e ->
                 _state.update { it.copy(errorMessage = "Attach failed: ${e.message}") }
             }
@@ -528,7 +629,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onSuccess { att ->
                 feedback.hapticTick(_state.value.settings.hapticFeedback)
-                _state.update { it.copy(pendingAttachments = it.pendingAttachments + att, toastMessage = "Attached ${att.name}") }
+                val next = _state.value.pendingAttachments + att
+                updateDraftAttachments(activeDraftKey(), next)
+                _state.update { it.copy(pendingAttachments = next, toastMessage = "Attached ${att.name}") }
             }.onFailure { e ->
                 _state.update { it.copy(errorMessage = "Attach failed: ${e.message}") }
             }
@@ -562,11 +665,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val name = clean.substringAfterLast('/')
         val att = PromptAttachment(UUID.randomUUID().toString(), fullUri, name.ifBlank { clean }, "file")
         feedback.hapticTick(_state.value.settings.hapticFeedback)
-        _state.update { it.copy(pendingAttachments = it.pendingAttachments + att, toastMessage = "Attached $name") }
+        val next = _state.value.pendingAttachments + att
+        updateDraftAttachments(activeDraftKey(), next)
+        _state.update { it.copy(pendingAttachments = next, toastMessage = "Attached $name") }
     }
 
     fun removeAttachment(id: String) {
-        _state.update { it.copy(pendingAttachments = it.pendingAttachments.filterNot { a -> a.id == id }) }
+        val next = _state.value.pendingAttachments.filterNot { a -> a.id == id }
+        updateDraftAttachments(activeDraftKey(), next)
+        _state.update { it.copy(pendingAttachments = next) }
     }
 
     fun searchProjectFiles(query: String) {
@@ -1057,6 +1164,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isLoadingMessages = true,
                 streamingText = "",
                 streamingReasoning = "",
+                pendingAttachments = getDraftAttachments(session.id),
             )
         }
         loadMessagesJob = viewModelScope.launch {
@@ -1091,7 +1199,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isLoadingMessages = false,
                 streamingText = "",
                 streamingReasoning = "",
-                pendingAttachments = emptyList(),
+                pendingAttachments = getDraftAttachments("__new_chat__"),
                 screen = AppScreen.CHAT,
             )
         }
@@ -1351,11 +1459,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        val draftKeyBefore = activeDraftKey()
         viewModelScope.launch {
             if (sseJob?.isActive != true) {
                 startSseLoop()
             }
             val session = ensureActiveSession() ?: return@launch
+            clearDraft(draftKeyBefore)
+            clearDraft(session.id)
             feedback.hapticTick(_state.value.settings.hapticFeedback)
             val promptText = text.ifBlank { "Please inspect the attached file(s)." }
             val optimistic = ChatMessage(
