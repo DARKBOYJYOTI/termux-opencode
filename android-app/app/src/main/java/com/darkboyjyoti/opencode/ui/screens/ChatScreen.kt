@@ -525,8 +525,7 @@ fun ChatScreen(
                             val baseMessages = remember(state.messages) {
                                 mergeConsecutiveAssistantTurns(state.messages)
                             }
-                            val liveAgent = state.currentSession?.agent?.ifBlank { null }
-                                ?: state.selectedAgent.ifBlank { "build" }
+                            val liveAgent = state.currentSession?.agent?.ifBlank { null } ?: "build"
                             val liveMergedIntoLast = hasLiveItem && baseMessages.lastOrNull()?.type == "assistant"
                             val displayMessages = remember(
                                 baseMessages,
