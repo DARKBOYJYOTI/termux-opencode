@@ -7,8 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -202,16 +200,6 @@ class FeedbackManager(private val context: Context) {
         }
     }
 
-    private fun loadAppLargeIcon(): Bitmap? = runCatching {
-        val drawable = ContextCompat.getDrawable(context, R.mipmap.ic_launcher) ?: return@runCatching null
-        val sizePx = (48 * context.resources.displayMetrics.density).toInt().coerceAtLeast(96)
-        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        drawable.setBounds(0, 0, sizePx, sizePx)
-        drawable.draw(canvas)
-        bmp
-    }.getOrNull()
-
     fun notifyIfBackground(
         enabled: Boolean,
         title: String,
@@ -239,7 +227,6 @@ class FeedbackManager(private val context: Context) {
         val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_opencode)
-            .setLargeIcon(loadAppLargeIcon())
             .setColor(0xFFD97757.toInt())
             .setContentTitle(title)
             .setContentText(body)
