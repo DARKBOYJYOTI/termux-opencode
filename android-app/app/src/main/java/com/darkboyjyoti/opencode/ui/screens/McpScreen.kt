@@ -28,22 +28,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,7 +67,6 @@ fun McpScreen(
     onOpenDrawer: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    var showAddDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -310,56 +303,8 @@ fun McpScreen(
                             }
                         }
                     }
-
-                    FloatingActionButton(
-                        onClick = { showAddDialog = true },
-                        containerColor = colors.secondary,
-                        contentColor = colors.onSecondary,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(18.dp),
-                    ) {
-                        Icon(Icons.Rounded.Add, "Add MCP")
-                    }
                 }
             }
         }
-    }
-
-    if (showAddDialog) {
-        var name by remember { mutableStateOf("") }
-        var isRemote by remember { mutableStateOf(true) }
-        var target by remember { mutableStateOf("") }
-
-        AlertDialog(
-            onDismissRequest = { showAddDialog = false },
-            containerColor = colors.surfaceVariant,
-            title = { Text("Add MCP Server") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Server Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = isRemote, onClick = { isRemote = true }, label = { Text("Remote URL") })
-                        FilterChip(selected = !isRemote, onClick = { isRemote = false }, label = { Text("Local Command") })
-                    }
-                    OutlinedTextField(
-                        value = target,
-                        onValueChange = { target = it },
-                        label = { Text(if (isRemote) "https://.../mcp" else "npx -y @modelcontextprotocol/...") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    if (name.isNotBlank() && target.isNotBlank()) {
-                        vm.addMcp(name, isRemote, target)
-                        showAddDialog = false
-                    }
-                }) { Text("Add") }
-            },
-            dismissButton = { TextButton(onClick = { showAddDialog = false }) { Text("Cancel") } },
-        )
     }
 }

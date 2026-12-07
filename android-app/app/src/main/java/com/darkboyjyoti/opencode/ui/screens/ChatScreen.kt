@@ -331,7 +331,8 @@ fun ChatScreen(
             val total = info.totalItemsCount
             if (total == 0) return@derivedStateOf true
             val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
-            if (lastVisible.index < total - 1) return@derivedStateOf false
+            // Last item is the 2.dp bottom_anchor sentinel; total - 2 is the actual last message
+            if (lastVisible.index < (total - 2).coerceAtLeast(0)) return@derivedStateOf false
             val distPx = (lastVisible.offset + lastVisible.size) - info.viewportEndOffset
             distPx <= with(density) { 84.dp.roundToPx() }
         }
@@ -521,8 +522,35 @@ fun ChatScreen(
                             )
                         }
                         else -> {
-                            val displayMessages = remember(state.messages) {
+                            val baseMessages = remember(state.messages) {
                                 mergeConsecutiveAssistantTurns(state.messages)
+                            }
+                            val liveAgent = state.currentSession?.agent?.ifBlank { null }
+                                ?: state.selectedAgent.ifBlank { "build" }
+                            val liveMergedIntoLast = hasLiveItem && baseMessages.lastOrNull()?.type == "assistant"
+                            val displayMessages = remember(
+                                baseMessages,
+                                liveMergedIntoLast,
+                                state.streamingReasoning,
+                                state.streamingText,
+                            ) {
+                                if (!liveMergedIntoLast) {
+                                    baseMessages
+                                } else {
+                                    val last = baseMessages.last()
+                                    val extraParts = buildList {
+                                        if (state.streamingReasoning.isNotEmpty()) {
+                                            add(ChatPart.Reasoning(state.streamingReasoning))
+                                        }
+                                        if (state.streamingText.isNotEmpty()) {
+                                            add(ChatPart.Text(state.streamingText))
+                                        }
+                                    }
+                                    baseMessages.dropLast(1) + last.copy(
+                                        parts = last.parts + extraParts,
+                                        isStreaming = true,
+                                    )
+                                }
                             }
                             LazyColumn(
                                 state = listState,
@@ -552,7 +580,7 @@ fun ChatScreen(
                                         )
                                     }
                                 }
-                                if (hasLiveItem) {
+                                if (hasLiveItem && !liveMergedIntoLast) {
                                     item(key = "live_stream") {
                                         if (state.streamingText.isNotEmpty() || state.streamingReasoning.isNotEmpty()) {
                                             val liveParts = buildList {
@@ -567,7 +595,7 @@ fun ChatScreen(
                                                 msg = ChatMessage(
                                                     id = "live_stream",
                                                     type = "assistant",
-                                                    agent = state.currentSession?.agent,
+                                                    agent = liveAgent,
                                                     modelId = state.resolvedModelLabel,
                                                     parts = liveParts,
                                                     isStreaming = true,
@@ -578,7 +606,7 @@ fun ChatScreen(
                                             )
                                         } else {
                                             TypingIndicatorRow(
-                                                agent = state.currentSession?.agent ?: "opencode",
+                                                agent = liveAgent,
                                                 modelId = state.resolvedModelLabel,
                                             )
                                         }
