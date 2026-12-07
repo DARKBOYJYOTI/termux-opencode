@@ -987,7 +987,7 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
             } else {
                 LazyColumn(
                     modifier = Modifier
-                        .heightIn(max = 460.dp)
+                        .weight(1f, fill = false)
                         .nestedScroll(rememberConsumeVerticalScroll()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -1102,6 +1102,102 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
                                                 modifier = Modifier.padding(start = 8.dp),
                                             )
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Claude-style Effort selector inside Model Modal (only shown when active model exposes real server variants!)
+            if (state.activeModelVariants.isNotEmpty()) {
+                var effortExpanded by remember { mutableStateOf(false) }
+                val currentVariant = state.currentSession?.model?.variant?.takeIf { it.isNotBlank() } ?: "default"
+                val effortOptions = remember(state.activeModelVariants) {
+                    buildList {
+                        add("default")
+                        state.activeModelVariants.forEach { v -> if (v !in this) add(v) }
+                    }
+                }
+                HorizontalDivider(color = colors.outline.copy(alpha = 0.7f))
+                Surface(
+                    color = colors.surfaceVariant,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { effortExpanded = !effortExpanded },
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Effort",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.onSurface,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = state.activeVariantLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (state.activeVariantLabel != "Default") colors.primary else colors.onSurfaceVariant,
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = "Select effort",
+                                    tint = colors.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .rotate(if (effortExpanded) 90f else 0f),
+                                )
+                            }
+                        }
+                        if (effortExpanded) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                effortOptions.forEach { variant ->
+                                    val isSelected = variant.equals(currentVariant, ignoreCase = true)
+                                    Surface(
+                                        color = if (isSelected) colors.primaryContainer else colors.surface,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .border(
+                                                1.dp,
+                                                if (isSelected) colors.primary else colors.outline,
+                                                RoundedCornerShape(12.dp),
+                                            )
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                vm.selectVariant(if (variant == "default") null else variant)
+                                                effortExpanded = false
+                                            },
+                                    ) {
+                                        Text(
+                                            text = variant.replaceFirstChar { it.uppercase() },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (isSelected) colors.primary else colors.onSurface,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        )
                                     }
                                 }
                             }

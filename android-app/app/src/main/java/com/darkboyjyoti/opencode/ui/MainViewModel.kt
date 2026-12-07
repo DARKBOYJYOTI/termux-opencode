@@ -174,10 +174,7 @@ data class AppUiState(
         get() = activeModelInfo?.contextLimit?.takeIf { it > 0 } ?: 200_000
 
     val activeModelVariants: List<String>
-        get() {
-            val v = activeModelInfo?.variants.orEmpty()
-            return if (v.isNotEmpty()) v else listOf("low", "medium", "high", "xhigh")
-        }
+        get() = activeModelInfo?.variants.orEmpty()
 
     val activeVariantLabel: String
         get() = currentSession?.model?.variant

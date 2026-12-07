@@ -384,9 +384,14 @@ class OpenCodeApi(
         val providerId = o["providerID"]?.jsonPrimitive?.contentOrNull ?: "default"
         val name = o["name"]?.jsonPrimitive?.contentOrNull ?: id
         val enabled = o["enabled"]?.jsonPrimitive?.contentOrNull != "false"
-        val variants = o["variants"]?.jsonArray.orEmpty().mapNotNull { v ->
-            (v as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull
-                ?: (v as? JsonPrimitive)?.contentOrNull
+        val variantsEl = o["variants"]
+        val variants = when (variantsEl) {
+            is JsonArray -> variantsEl.mapNotNull { v ->
+                (v as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull
+                    ?: (v as? JsonPrimitive)?.contentOrNull
+            }
+            is JsonObject -> variantsEl.keys.toList()
+            else -> emptyList()
         }
         val contextLimit = o["limit"]?.jsonObject?.get("context")?.jsonPrimitive?.doubleOrNull?.toInt() ?: 0
         return ModelInfo(

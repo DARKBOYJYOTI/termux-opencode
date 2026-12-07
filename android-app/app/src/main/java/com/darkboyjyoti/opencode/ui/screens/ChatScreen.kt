@@ -1265,6 +1265,11 @@ fun ChatScreen(
                                         )
                                     }
 
+                                    val modelPillText = if (state.activeModelVariants.isNotEmpty() && state.activeVariantLabel != "Default") {
+                                        "$modelLabel · ${state.activeVariantLabel}"
+                                    } else {
+                                        modelLabel
+                                    }
                                     Surface(
                                         color = colors.secondaryContainer,
                                         shape = RoundedCornerShape(20.dp),
@@ -1273,28 +1278,12 @@ fun ChatScreen(
                                             .clickable { vm.toggleModelPicker(true) },
                                     ) {
                                         Text(
-                                            text = modelLabel,
+                                            text = modelPillText,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                        )
-                                    }
-
-                                    Surface(
-                                        color = colors.secondaryContainer,
-                                        shape = RoundedCornerShape(20.dp),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(20.dp))
-                                            .clickable { vm.toggleVariantPicker(true) },
-                                    ) {
-                                        Text(
-                                            text = state.activeVariantLabel,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (state.activeVariantLabel != "Default") colors.primary else colors.onSurfaceVariant,
-                                            maxLines = 1,
-                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                                         )
                                     }
                                 }
