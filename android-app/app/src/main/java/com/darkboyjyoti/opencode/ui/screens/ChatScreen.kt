@@ -127,6 +127,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -147,6 +148,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -339,10 +341,33 @@ fun ChatScreen(
 
     val hasLiveItem = pacedStreamingText.isNotEmpty() || pacedStreamingReasoning.isNotEmpty() || state.isCurrentSessionBusy
 
-    // Smart Claude/Gemini-style sticky-bottom scroll:
-    // - Smoothly follows exact pixel growth at the bottom (zero Int.MAX_VALUE overshoot, zero competing loops)
-    // - Instantly yields the moment the user manually drags UP so it NEVER fights manual reading
+    // Claude / Gemini-style "Prompt-to-Top + Dynamic Turn Viewport Space + Smooth Bottom Follow":
+    // - Sending a prompt reserves open breathing room below it and smoothly pins the prompt to the top
+    // - While the AI reply fits inside that space, ZERO scrolling happens (zero jitter!)
+    // - Once the reply exceeds 1 screen, the spacer shrinks to 0dp and smoothly follows the live edge
     var userPinnedToBottom by remember(state.currentSession?.id) { mutableStateOf(true) }
+    var viewportHeightPx by remember { mutableIntStateOf(0) }
+    var initialHistorySynced by remember(state.currentSession?.id) { mutableStateOf(false) }
+    var lastKnownUserMsgId by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
+    var anchoredUserMsgId by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
+    var anchoredUserHeightPx by remember(anchoredUserMsgId) { mutableIntStateOf(0) }
+    var anchoredAssistantHeightPx by remember(anchoredUserMsgId) { mutableIntStateOf(0) }
+
+    val reservedSpacerDp = remember(
+        anchoredUserMsgId,
+        viewportHeightPx,
+        anchoredUserHeightPx,
+        anchoredAssistantHeightPx,
+    ) {
+        if (anchoredUserMsgId == null || viewportHeightPx <= 0) {
+            0.dp
+        } else {
+            val overheadPx = with(density) { 80.dp.roundToPx() }
+            val remPx = (viewportHeightPx - anchoredUserHeightPx - anchoredAssistantHeightPx - overheadPx)
+                .coerceAtLeast(0)
+            with(density) { remPx.toDp() }
+        }
+    }
 
     val isAtBottom by remember {
         derivedStateOf {
@@ -350,9 +375,10 @@ fun ChatScreen(
             val total = info.totalItemsCount
             if (total == 0) return@derivedStateOf true
             val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
-            // Last item is the 2.dp bottom_anchor sentinel; total - 2 is the actual last message
+            // Last item is the bottom_anchor spacer; total - 2 is the actual last message
             if (lastVisible.index < (total - 2).coerceAtLeast(0)) return@derivedStateOf false
-            val distPx = (lastVisible.offset + lastVisible.size) - info.viewportEndOffset
+            val contentEnd = info.viewportEndOffset - info.afterContentPadding
+            val distPx = (lastVisible.offset + lastVisible.size) - contentEnd
             distPx <= with(density) { 84.dp.roundToPx() }
         }
     }
@@ -393,37 +419,50 @@ fun ChatScreen(
         }
     }
 
-    // Initial jump to bottom when opening a session or finishing message load
+    // Initial jump to bottom when opening an existing historical session (no extra spacer)
     LaunchedEffect(state.currentSession?.id, state.isLoadingMessages) {
-        if (!state.isLoadingMessages && userPinnedToBottom && (state.messages.isNotEmpty() || hasLiveItem)) {
-            scrollToAbsoluteBottom(animate = false)
+        if (!state.isLoadingMessages) {
+            if (!initialHistorySynced) {
+                initialHistorySynced = true
+                lastKnownUserMsgId = state.messages.lastOrNull { it.type == "user" }?.id
+                if (state.messages.isNotEmpty() || hasLiveItem) {
+                    scrollToAbsoluteBottom(animate = false)
+                }
+            }
         }
     }
 
-    // Single unified smooth pixel-delta bottom follower:
-    // Only scrolls when bottom content actually grows past the viewport (never fights collapse animations!)
+    // Smooth bottom follower once the active turn fills the viewport (reservedSpacerDp == 0dp):
+    // Uses a unique Triple so snapshotFlow NEVER deduplicates consecutive growth events,
+    // and accounts for afterContentPadding so bottom tracking is pixel-exact!
     LaunchedEffect(state.currentSession?.id) {
         androidx.compose.runtime.snapshotFlow {
             if (state.isLoadingMessages || !userPinnedToBottom || listState.isScrollInProgress) {
-                0f
+                null
+            } else if (reservedSpacerDp > 4.dp) {
+                null
             } else {
                 val info = listState.layoutInfo
                 val total = info.totalItemsCount
                 if (total == 0) {
-                    0f
+                    null
                 } else {
                     val lastVisible = info.visibleItemsInfo.lastOrNull()
+                    val contentEnd = info.viewportEndOffset - info.afterContentPadding
+                    val growthKey = pacedStreamingText.length + pacedStreamingReasoning.length + state.messages.size
                     when {
-                        lastVisible == null -> 0f
-                        lastVisible.index < total - 1 -> -1f
+                        lastVisible == null -> null
+                        lastVisible.index < total - 1 -> Triple(-1f, lastVisible.index, growthKey)
                         else -> {
-                            val overflow = (lastVisible.offset + lastVisible.size) - info.viewportEndOffset
-                            if (overflow > 1) overflow.toFloat() else 0f
+                            val overflow = (lastVisible.offset + lastVisible.size) - contentEnd
+                            if (overflow > 2) Triple(overflow.toFloat(), lastVisible.offset, growthKey) else null
                         }
                     }
                 }
             }
-        }.collect { delta ->
+        }.collect { event ->
+            if (event == null) return@collect
+            val delta = event.first
             if (delta < 0f) {
                 val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
                 listState.scrollToItem(lastIdx)
@@ -433,9 +472,9 @@ fun ChatScreen(
         }
     }
 
-    // Keep latest message visible when soft keyboard opens
+    // Keep latest message visible when soft keyboard opens (only when turn already filled viewport)
     LaunchedEffect(isKeyboardOpen) {
-        if (isKeyboardOpen && userPinnedToBottom && state.messages.isNotEmpty()) {
+        if (isKeyboardOpen && userPinnedToBottom && reservedSpacerDp <= 4.dp && state.messages.isNotEmpty()) {
             delay(80)
             if (userPinnedToBottom && !listState.isScrollInProgress) {
                 scrollToAbsoluteBottom(animate = false)
@@ -577,24 +616,66 @@ fun ChatScreen(
                                     )
                                 }
                             }
+                            // Detect newly sent user prompt and smoothly pin it to the TOP of the viewport (Claude/Gemini style!)
+                            val latestUserIdx = remember(displayMessages) {
+                                displayMessages.indexOfLast { it.type == "user" }
+                            }
+                            val latestUserId = if (latestUserIdx >= 0) displayMessages[latestUserIdx].id else null
+                            LaunchedEffect(latestUserId, state.isLoadingMessages) {
+                                if (!state.isLoadingMessages && initialHistorySynced && latestUserId != null && latestUserId != lastKnownUserMsgId) {
+                                    lastKnownUserMsgId = latestUserId
+                                    anchoredUserMsgId = latestUserId
+                                    anchoredUserHeightPx = 0
+                                    anchoredAssistantHeightPx = 0
+                                    userPinnedToBottom = true
+                                    // Wait 1 frame for the dynamic turn spacer to be laid out, then glide prompt to top!
+                                    delay(30)
+                                    if (latestUserIdx >= 0) {
+                                        listState.animateScrollToItem(latestUserIdx)
+                                    }
+                                }
+                            }
+
+                            val anchoredUserIdx = remember(displayMessages, anchoredUserMsgId) {
+                                if (anchoredUserMsgId == null) -1
+                                else displayMessages.indexOfLast { it.id == anchoredUserMsgId }
+                            }
+
                             LazyColumn(
                                 state = listState,
                                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 28.dp),
                                 verticalArrangement = Arrangement.spacedBy(20.dp),
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .onSizeChanged { viewportHeightPx = it.height }
                                     .nestedScroll(nestedScrollConnection),
                             ) {
                                 items(
                                     items = displayMessages,
                                     key = { msg -> if (msg.isStreaming) "active_assistant_turn" else msg.id },
                                 ) { msg ->
-                                    MessageItem(
-                                        msg = msg,
-                                        showReasoning = state.settings.showReasoning,
-                                        contextLimit = state.activeContextLimit,
-                                        models = state.models,
-                                    )
+                                    val isAnchoredUser = anchoredUserMsgId != null && msg.id == anchoredUserMsgId
+                                    val isAnchoredAssistant = anchoredUserIdx >= 0 &&
+                                        msg.type == "assistant" &&
+                                        displayMessages.getOrNull(anchoredUserIdx + 1)?.id == msg.id
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(
+                                                when {
+                                                    isAnchoredUser -> Modifier.onSizeChanged { anchoredUserHeightPx = it.height }
+                                                    isAnchoredAssistant -> Modifier.onSizeChanged { anchoredAssistantHeightPx = it.height }
+                                                    else -> Modifier
+                                                }
+                                            ),
+                                    ) {
+                                        MessageItem(
+                                            msg = msg,
+                                            showReasoning = state.settings.showReasoning,
+                                            contextLimit = state.activeContextLimit,
+                                            models = state.models,
+                                        )
+                                    }
                                 }
                                 val childSubagents = state.currentSession?.id?.let { curId ->
                                     state.sessions.filter { it.parentID == curId }
@@ -610,39 +691,45 @@ fun ChatScreen(
                                 }
                                 if (hasLiveItem && !liveMergedIntoLast) {
                                     item(key = "active_assistant_turn") {
-                                        if (pacedStreamingText.isNotEmpty() || pacedStreamingReasoning.isNotEmpty()) {
-                                            val liveParts = buildList {
-                                                if (pacedStreamingReasoning.isNotEmpty()) {
-                                                    add(ChatPart.Reasoning(pacedStreamingReasoning))
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .onSizeChanged { anchoredAssistantHeightPx = it.height },
+                                        ) {
+                                            if (pacedStreamingText.isNotEmpty() || pacedStreamingReasoning.isNotEmpty()) {
+                                                val liveParts = buildList {
+                                                    if (pacedStreamingReasoning.isNotEmpty()) {
+                                                        add(ChatPart.Reasoning(pacedStreamingReasoning))
+                                                    }
+                                                    if (pacedStreamingText.isNotEmpty()) {
+                                                        add(ChatPart.Text(pacedStreamingText))
+                                                    }
                                                 }
-                                                if (pacedStreamingText.isNotEmpty()) {
-                                                    add(ChatPart.Text(pacedStreamingText))
-                                                }
-                                            }
-                                            MessageItem(
-                                                msg = ChatMessage(
-                                                    id = "active_assistant_turn",
-                                                    type = "assistant",
+                                                MessageItem(
+                                                    msg = ChatMessage(
+                                                        id = "active_assistant_turn",
+                                                        type = "assistant",
+                                                        agent = liveAgent,
+                                                        modelId = state.resolvedModelLabel,
+                                                        parts = liveParts,
+                                                        isStreaming = true,
+                                                    ),
+                                                    showReasoning = state.settings.showReasoning,
+                                                    contextLimit = state.activeContextLimit,
+                                                    models = state.models,
+                                                )
+                                            } else {
+                                                TypingIndicatorRow(
                                                     agent = liveAgent,
                                                     modelId = state.resolvedModelLabel,
-                                                    parts = liveParts,
-                                                    isStreaming = true,
-                                                ),
-                                                showReasoning = state.settings.showReasoning,
-                                                contextLimit = state.activeContextLimit,
-                                                models = state.models,
-                                            )
-                                        } else {
-                                            TypingIndicatorRow(
-                                                agent = liveAgent,
-                                                modelId = state.resolvedModelLabel,
-                                            )
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                                // Sentinel anchor item so Scroll-to-Bottom ALWAYS reaches the very bottom of tall messages
+                                // Dynamic Claude/Gemini turn spacer (shrinks to 2.dp naturally as reply fills the viewport!)
                                 item(key = "bottom_anchor") {
-                                    Spacer(Modifier.height(2.dp))
+                                    Spacer(Modifier.height(if (reservedSpacerDp > 2.dp) reservedSpacerDp else 2.dp))
                                 }
                             }
 
