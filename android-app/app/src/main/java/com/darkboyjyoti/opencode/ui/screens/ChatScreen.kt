@@ -401,15 +401,11 @@ fun ChatScreen(
         }
     }
 
-    // Pace rapid SSE token updates (~45ms cadence) so Markdown re-parsing never drops animation frames
-    val latestStreamingTextState = androidx.compose.runtime.rememberUpdatedState(state.streamingText)
-    val latestStreamingReasoningState = androidx.compose.runtime.rememberUpdatedState(state.streamingReasoning)
+    // Pace rapid SSE token updates (~45ms cadence) from dedicated liveStream flow (zero MainActivity/Drawer recomposition!)
     var pacedStreamingText by remember(state.currentSession?.id) { mutableStateOf("") }
     var pacedStreamingReasoning by remember(state.currentSession?.id) { mutableStateOf("") }
     LaunchedEffect(state.currentSession?.id) {
-        androidx.compose.runtime.snapshotFlow {
-            latestStreamingTextState.value to latestStreamingReasoningState.value
-        }.collect { (txt, reas) ->
+        vm.liveStream.collect { (txt, reas) ->
             if (txt.isEmpty() && reas.isEmpty()) {
                 pacedStreamingText = ""
                 pacedStreamingReasoning = ""
@@ -477,8 +473,8 @@ fun ChatScreen(
             val total = info.totalItemsCount
             if (total == 0) return@derivedStateOf true
             val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
-            // Last item is the bottom_anchor spacer; total - 2 is the actual last message
-            val lastMsgIdx = (total - 2).coerceAtLeast(0)
+            val hasSpacerItem = reservedSpacerDp > 1.dp
+            val lastMsgIdx = (if (hasSpacerItem) total - 2 else total - 1).coerceAtLeast(0)
             if (lastVisible.index < lastMsgIdx) return@derivedStateOf false
             // When the live turn is pinned at top with reserved empty space below it,
             // don't treat the empty spacer itself as unread messages below the fold!
@@ -726,7 +722,7 @@ fun ChatScreen(
 
                             LazyColumn(
                                 state = listState,
-                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 28.dp),
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 14.dp),
                                 verticalArrangement = Arrangement.spacedBy(20.dp),
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -828,9 +824,11 @@ fun ChatScreen(
                                         }
                                     }
                                 }
-                                // Dynamic Claude/Gemini turn spacer (shrinks to 2.dp naturally as reply fills the viewport!)
-                                item(key = "bottom_anchor") {
-                                    Spacer(Modifier.height(if (reservedSpacerDp > 2.dp) reservedSpacerDp else 2.dp))
+                                // Dynamic Claude/Gemini turn spacer (only present while active so idle bottom gap stays a crisp ~20dp!)
+                                if (reservedSpacerDp > 1.dp) {
+                                    item(key = "bottom_anchor") {
+                                        Spacer(Modifier.height(reservedSpacerDp))
+                                    }
                                 }
                             }
 

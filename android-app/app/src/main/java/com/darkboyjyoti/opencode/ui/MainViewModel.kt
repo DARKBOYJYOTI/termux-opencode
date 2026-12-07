@@ -218,6 +218,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
+    // Dedicated high-frequency SSE token flow (collected locally inside ChatScreen so MainActivity/Drawer NEVER recompose per token!)
+    private val _liveStream = MutableStateFlow("" to "")
+    val liveStream: StateFlow<Pair<String, String>> = _liveStream.asStateFlow()
+
     private var sseJob: Job? = null
     private var refreshJob: Job? = null
     private var loadMessagesJob: Job? = null
@@ -923,7 +927,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (evSessionId == currentId) {
                     val delta = ev.data["delta"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     if (delta.isNotEmpty()) {
-                        _state.update { it.copy(streamingText = it.streamingText + delta) }
+                        _liveStream.update { (txt, reas) -> (txt + delta) to reas }
                     }
                 }
             }
@@ -936,7 +940,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (evSessionId == currentId) {
                     val delta = ev.data["delta"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     if (delta.isNotEmpty()) {
-                        _state.update { it.copy(streamingReasoning = it.streamingReasoning + delta) }
+                        _liveStream.update { (txt, reas) -> txt to (reas + delta) }
                     }
                 }
             }
@@ -965,6 +969,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else null
                 if (evSessionId != null) {
                     val wasActive = evSessionId in _state.value.activeSessionIds
+                    if (evSessionId == currentId) {
+                        _liveStream.value = "" to ""
+                    }
                     _state.update {
                         val nextMsgs = if (failErr != null && evSessionId == currentId) {
                             it.messages + ChatMessage(
@@ -1134,6 +1141,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             delay(150)
             loadMessages(sessionId)
             if (clearStreamAfterLoad && _state.value.currentSession?.id == sessionId) {
+                _liveStream.value = "" to ""
                 _state.update { it.copy(streamingText = "", streamingReasoning = "") }
             }
         }
@@ -1155,6 +1163,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fallbackPollJob?.cancel()
         refreshJob?.cancel()
         loadMessagesJob?.cancel()
+        _liveStream.value = "" to ""
         _state.update {
             it.copy(
                 currentSession = session,
@@ -1190,6 +1199,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fallbackPollJob?.cancel()
         refreshJob?.cancel()
         loadMessagesJob?.cancel()
+        _liveStream.value = "" to ""
         feedback.hapticTick(_state.value.settings.hapticFeedback)
         _state.update {
             it.copy(
@@ -1467,7 +1477,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val session = ensureActiveSession() ?: return@launch
             clearDraft(draftKeyBefore)
             clearDraft(session.id)
+            _liveStream.value = "" to ""
             feedback.hapticTick(_state.value.settings.hapticFeedback)
+            feedback.playSendPop(_state.value.settings.soundFeedback)
             val promptText = text.ifBlank { "Please inspect the attached file(s)." }
             val optimistic = ChatMessage(
                 id = "local_${System.currentTimeMillis()}",
@@ -2002,6 +2014,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fallbackPollJob?.cancel()
         refreshJob?.cancel()
         loadMessagesJob?.cancel()
+        _liveStream.value = "" to ""
         feedback.hapticTick(_state.value.settings.hapticFeedback)
         viewModelScope.launch { prefs.setWorkingDirectory(clean) }
         _state.update {

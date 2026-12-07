@@ -214,9 +214,6 @@ class MainActivity : ComponentActivity() {
                 var sessionsExpandedFolders by remember(activeDirNorm) {
                     mutableStateOf(if (activeDirNorm.isNotBlank()) setOf(activeDirNorm) else emptySet())
                 }
-                val density = LocalDensity.current
-                val imeThresholdPx = with(density) { 28.dp.roundToPx() }
-                val isKeyboardOpen = WindowInsets.ime.getBottom(density) > imeThresholdPx
                 val isPrimaryTab = state.screen in setOf(
                     AppScreen.CHAT,
                     AppScreen.MCPS,
@@ -230,11 +227,18 @@ class MainActivity : ComponentActivity() {
                         drawerState = drawerState,
                         gesturesEnabled = (state.screen == AppScreen.CHAT) || drawerState.isOpen,
                         drawerContent = {
-                            SessionDrawerContent(
-                                state = state,
-                                vm = vm,
-                                onCloseDrawer = { scope.launch { drawerState.close() } },
-                            )
+                            if (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open) {
+                                SessionDrawerContent(
+                                    state = state,
+                                    vm = vm,
+                                    onCloseDrawer = { scope.launch { drawerState.close() } },
+                                )
+                            } else {
+                                androidx.compose.material3.ModalDrawerSheet(
+                                    drawerContainerColor = androidx.compose.material3.MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {}
+                            }
                         },
                     ) {
                         Box(
@@ -264,18 +268,21 @@ class MainActivity : ComponentActivity() {
                                             AppScreen.SETTINGS,
                                         )
                                         val bothPrimary = targetState in primaryTabs && initialState in primaryTabs
-                                        val easing = FastOutSlowInEasing
+                                        val slideSpring = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntOffset>(
+                                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                                        )
                                         if (!bothPrimary) {
-                                            fadeIn(tween(150, easing = easing)) togetherWith
-                                                fadeOut(tween(100, easing = easing))
+                                            fadeIn(tween(150, easing = FastOutSlowInEasing)) togetherWith
+                                                fadeOut(tween(100, easing = FastOutSlowInEasing))
                                         } else {
                                             val forward = targetState.tabOrder() > initialState.tabOrder()
                                             if (forward) {
-                                                (slideInHorizontally(tween(180, easing = easing)) { it / 14 } + fadeIn(tween(160, easing = easing))) togetherWith
-                                                    (slideOutHorizontally(tween(140, easing = easing)) { -it / 14 } + fadeOut(tween(110, easing = easing)))
+                                                (slideInHorizontally(slideSpring) { it / 16 } + fadeIn(tween(150))) togetherWith
+                                                    (slideOutHorizontally(slideSpring) { -it / 16 } + fadeOut(tween(100)))
                                             } else {
-                                                (slideInHorizontally(tween(180, easing = easing)) { -it / 14 } + fadeIn(tween(160, easing = easing))) togetherWith
-                                                    (slideOutHorizontally(tween(140, easing = easing)) { it / 14 } + fadeOut(tween(110, easing = easing)))
+                                                (slideInHorizontally(slideSpring) { -it / 16 } + fadeIn(tween(150))) togetherWith
+                                                    (slideOutHorizontally(slideSpring) { it / 16 } + fadeOut(tween(100)))
                                             }
                                         }.using(SizeTransform(clip = false))
                                     },
@@ -333,13 +340,12 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
 
-                                // Stationary bottom nav bar (no vertical expand/shrink animation so returning from secondary pages never jumps Chat!)
-                                if (isPrimaryTab && !isKeyboardOpen) {
-                                    ClaudeBottomNavBar(
-                                        current = state.screen,
-                                        onNavigate = { vm.navigate(it) },
-                                    )
-                                }
+                                // Isolated BottomNavBar slot: reads WindowInsets.ime locally so IME frames NEVER recompose MainActivity/ChatScreen!
+                                BottomNavBarSlot(
+                                    visible = isPrimaryTab,
+                                    current = state.screen,
+                                    onNavigate = { vm.navigate(it) },
+                                )
                             }
 
                             SnackbarHost(
@@ -394,5 +400,30 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+}
+
+@androidx.compose.runtime.Composable
+private fun BottomNavBarSlot(
+    visible: Boolean,
+    current: AppScreen,
+    onNavigate: (AppScreen) -> Unit,
+) {
+    val density = LocalDensity.current
+    val imeThresholdPx = with(density) { 28.dp.roundToPx() }
+    val isKeyboardOpen = WindowInsets.ime.getBottom(density) > imeThresholdPx
+    val barSpring = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntSize>(
+        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+    )
+    AnimatedVisibility(
+        visible = visible && !isKeyboardOpen,
+        enter = fadeIn(tween(140)) + androidx.compose.animation.expandVertically(barSpring),
+        exit = fadeOut(tween(90)) + androidx.compose.animation.shrinkVertically(barSpring),
+    ) {
+        ClaudeBottomNavBar(
+            current = current,
+            onNavigate = onNavigate,
+        )
     }
 }
