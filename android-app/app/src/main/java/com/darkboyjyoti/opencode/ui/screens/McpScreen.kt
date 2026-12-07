@@ -112,7 +112,7 @@ fun McpScreen(
                         ) {
                             Text("No MCP servers configured", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
                             Text(
-                                "Tap + to add a local stdio or remote MCP server.",
+                                "Configure MCP servers in your OpenCode config file.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                             )

@@ -326,8 +326,6 @@ class MainActivity : ComponentActivity() {
                                 if (isPrimaryTab && !isKeyboardOpen) {
                                     ClaudeBottomNavBar(
                                         current = state.screen,
-                                        mcpCount = state.mcpServers.size,
-                                        skillsCount = state.skills.size,
                                         onNavigate = { vm.navigate(it) },
                                     )
                                 }

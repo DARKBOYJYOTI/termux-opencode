@@ -1280,8 +1280,6 @@ fun CircularChromeButton(
 @Composable
 fun ClaudeBottomNavBar(
     current: AppScreen,
-    mcpCount: Int = 0,
-    skillsCount: Int = 0,
     onNavigate: (AppScreen) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1294,11 +1292,11 @@ fun ClaudeBottomNavBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        data class NavTab(val screen: AppScreen, val icon: androidx.compose.ui.graphics.vector.ImageVector, val desc: String, val badge: Int = 0)
+        data class NavTab(val screen: AppScreen, val icon: androidx.compose.ui.graphics.vector.ImageVector, val desc: String)
         val tabs = listOf(
             NavTab(AppScreen.CHAT, Icons.Rounded.ChatBubbleOutline, "Chat"),
-            NavTab(AppScreen.MCPS, Icons.Rounded.Extension, "Connectors", mcpCount),
-            NavTab(AppScreen.SKILLS, Icons.Rounded.AutoAwesome, "Skills", skillsCount),
+            NavTab(AppScreen.MCPS, Icons.Rounded.Extension, "Connectors"),
+            NavTab(AppScreen.SKILLS, Icons.Rounded.AutoAwesome, "Skills"),
             NavTab(AppScreen.TERMINAL, Icons.Rounded.Terminal, "Terminal"),
             NavTab(AppScreen.SETTINGS, Icons.Rounded.Settings, "Settings"),
         )
@@ -1312,33 +1310,12 @@ fun ClaudeBottomNavBar(
                     .padding(horizontal = 14.dp, vertical = 9.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Box {
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = tab.desc,
-                        tint = if (active) colors.onSurface else colors.onSurfaceVariant,
-                        modifier = Modifier.size(23.dp),
-                    )
-                    if (tab.badge > 0) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = 9.dp, y = (-5).dp)
-                                .clip(CircleShape)
-                                .background(colors.primary)
-                                .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (tab.badge > 99) "99+" else tab.badge.toString(),
-                                fontSize = 9.5.sp,
-                                lineHeight = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                            )
-                        }
-                    }
-                }
+                Icon(
+                    imageVector = tab.icon,
+                    contentDescription = tab.desc,
+                    tint = if (active) colors.onSurface else colors.onSurfaceVariant,
+                    modifier = Modifier.size(23.dp),
+                )
             }
         }
     }
@@ -1897,13 +1874,25 @@ private fun MessageItem(
             @Suppress("UNCHECKED_CAST")
             val leadingSteps = segments.firstOrNull() as? List<ChatPart>
             val bodySegments = if (leadingSteps != null) segments.drop(1) else segments
-            var headerStepsExpanded by remember(msg.id) { mutableStateOf(false) }
+            val hasNormalTextReply = bodySegments.any { it is ChatPart.Text }
+            val leadingHasError = leadingSteps?.filterIsInstance<ChatPart.ToolCall>()?.any { it.status == "error" } == true
+            val leadingHasRunningTool = leadingSteps?.filterIsInstance<ChatPart.ToolCall>()?.any { it.status == "running" || it.status == "streaming" } == true
+            val leadingActive = !leadingSteps.isNullOrEmpty() && (
+                leadingHasRunningTool || (msg.isStreaming && !hasNormalTextReply)
+                )
+            var userToggledHeaderSteps by remember(msg.id) { mutableStateOf(false) }
+            var headerStepsExpanded by remember(msg.id) { mutableStateOf(leadingActive) }
+            LaunchedEffect(leadingActive, hasNormalTextReply, msg.isStreaming) {
+                if (!userToggledHeaderSteps) {
+                    headerStepsExpanded = leadingActive
+                }
+            }
             val headerChevDeg by animateFloatAsState(
                 targetValue = if (headerStepsExpanded) 90f else 0f,
-                animationSpec = tween(180),
+                animationSpec = tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
                 label = "header_steps_chev",
             )
-            val leadingSummary = remember(leadingSteps, msg.isStreaming) {
+            val leadingSummary = remember(leadingSteps, msg.isStreaming, hasNormalTextReply) {
                 if (leadingSteps.isNullOrEmpty()) null
                 else {
                     val thoughtCount = leadingSteps.count { it is ChatPart.Reasoning }
@@ -1914,7 +1903,7 @@ private fun MessageItem(
                             val preview = extractToolPreview(runningTool.name, runningTool.inputSummary)
                             if (!preview.isNullOrBlank()) "${runningTool.name} · $preview" else "Running ${runningTool.name}..."
                         }
-                        msg.isStreaming && thoughtCount > 0 && toolCalls.isEmpty() && bodySegments.isEmpty() -> "Thinking..."
+                        msg.isStreaming && thoughtCount > 0 && toolCalls.isEmpty() && !hasNormalTextReply -> "Thinking..."
                         else -> buildList {
                             if (thoughtCount > 0) add("$thoughtCount thought${if (thoughtCount == 1) "" else "s"}")
                             if (toolCalls.isNotEmpty()) add("${toolCalls.size} tool${if (toolCalls.size == 1) "" else "s"}")
@@ -1922,11 +1911,6 @@ private fun MessageItem(
                     }
                 }
             }
-            val leadingHasError = leadingSteps?.filterIsInstance<ChatPart.ToolCall>()?.any { it.status == "error" } == true
-            val leadingActive = !leadingSteps.isNullOrEmpty() && (
-                leadingSteps.filterIsInstance<ChatPart.ToolCall>().any { it.status == "running" || it.status == "streaming" } ||
-                    (msg.isStreaming && bodySegments.isEmpty())
-                )
 
             Column(
                 modifier = Modifier
@@ -1940,7 +1924,10 @@ private fun MessageItem(
                         .clip(RoundedCornerShape(10.dp))
                         .then(
                             if (leadingSteps != null) {
-                                Modifier.clickable { headerStepsExpanded = !headerStepsExpanded }
+                                Modifier.clickable {
+                                    userToggledHeaderSteps = true
+                                    headerStepsExpanded = !headerStepsExpanded
+                                }
                             } else {
                                 Modifier
                             }
@@ -2004,8 +1991,10 @@ private fun MessageItem(
                 if (leadingSteps != null) {
                     AnimatedVisibility(
                         visible = headerStepsExpanded,
-                        enter = fadeIn(tween(140)) + expandVertically(tween(180)),
-                        exit = fadeOut(tween(100)) + shrinkVertically(tween(150)),
+                        enter = fadeIn(tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                            expandVertically(tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing)),
+                        exit = fadeOut(tween(160, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                            shrinkVertically(tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing)),
                     ) {
                         Column(
                             modifier = Modifier
@@ -2157,18 +2146,24 @@ private fun GroupedStepsAccordion(
     isStreaming: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
-    var expanded by remember { mutableStateOf(false) }
-    val chevronDeg by animateFloatAsState(
-        targetValue = if (expanded) 90f else 0f,
-        animationSpec = tween(180),
-        label = "group_chev",
-    )
-
     val thoughtCount = steps.count { it is ChatPart.Reasoning }
     val toolCalls = steps.filterIsInstance<ChatPart.ToolCall>()
     val runningTool = toolCalls.lastOrNull { it.status == "running" || it.status == "streaming" }
     val hasError = toolCalls.any { it.status == "error" }
     val isActive = isStreaming || runningTool != null
+
+    var userToggled by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(isActive) }
+    LaunchedEffect(isActive) {
+        if (!userToggled) {
+            expanded = isActive
+        }
+    }
+    val chevronDeg by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "group_chev",
+    )
 
     val summaryLabel = remember(thoughtCount, toolCalls, runningTool, isStreaming) {
         if (runningTool != null) {
@@ -2208,7 +2203,10 @@ private fun GroupedStepsAccordion(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
-                .clickable { expanded = !expanded }
+                .clickable {
+                    userToggled = true
+                    expanded = !expanded
+                }
                 .padding(horizontal = 13.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -2241,8 +2239,10 @@ private fun GroupedStepsAccordion(
 
         AnimatedVisibility(
             visible = expanded,
-            enter = fadeIn(tween(140)) + expandVertically(tween(180)),
-            exit = fadeOut(tween(100)) + shrinkVertically(tween(150)),
+            enter = fadeIn(tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                expandVertically(tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing)),
+            exit = fadeOut(tween(160, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                shrinkVertically(tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing)),
         ) {
             Column(
                 modifier = Modifier
