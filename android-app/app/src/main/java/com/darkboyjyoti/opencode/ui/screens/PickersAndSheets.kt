@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -849,6 +850,7 @@ private fun rememberConsumeVerticalScroll(): androidx.compose.ui.input.nestedscr
 private fun PickerModalDialog(
     title: String,
     badge: String? = null,
+    dismissOnClickOutside: Boolean = true,
     onDismiss: () -> Unit,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
@@ -858,59 +860,79 @@ private fun PickerModalDialog(
         properties = androidx.compose.ui.window.DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
+            dismissOnClickOutside = dismissOnClickOutside,
         ),
     ) {
-        Surface(
-            color = colors.surface,
-            shape = RoundedCornerShape(24.dp),
-            shadowElevation = 10.dp,
+        Box(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .imePadding()
-                .heightIn(max = 600.dp)
-                .border(1.dp, colors.outline, RoundedCornerShape(24.dp)),
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.54f))
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null,
+                    onClick = { if (dismissOnClickOutside) onDismiss() },
+                )
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
+            contentAlignment = Alignment.Center,
         ) {
-            Column(
+            Surface(
+                color = colors.surface,
+                shape = RoundedCornerShape(24.dp),
+                shadowElevation = 10.dp,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .fillMaxWidth(0.92f)
+                    .heightIn(max = 600.dp)
+                    .border(1.dp, colors.outline, RoundedCornerShape(24.dp))
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (!badge.isNullOrBlank()) {
-                        Text(
-                            text = badge,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(colors.surfaceVariant)
-                            .clickable(onClick = onDismiss),
-                        contentAlignment = Alignment.Center,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close",
-                            tint = colors.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.onSurface,
+                            modifier = Modifier.weight(1f),
                         )
+                        if (!badge.isNullOrBlank()) {
+                            Text(
+                                text = badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(colors.surfaceVariant)
+                                .clickable(onClick = onDismiss),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
+                    content()
                 }
-                content()
             }
         }
     }
@@ -1300,45 +1322,43 @@ fun AgentPickerSheet(state: AppUiState, vm: MainViewModel) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PermissionSheet(req: PermissionRequest, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
     var rejectMessage by remember(req.id) { mutableStateOf("") }
     var showRejectReason by remember(req.id) { mutableStateOf(false) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = { vm.replyPermission(req, "reject") },
-        sheetState = sheetState,
-        containerColor = colors.surface,
+    PickerModalDialog(
+        title = "Permission Required",
+        badge = req.action,
+        dismissOnClickOutside = false,
+        onDismiss = { vm.replyPermission(req, "reject") },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Surface(
                     color = AmberWarn.copy(alpha = 0.16f),
                     shape = CircleShape,
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(32.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Shield, null, tint = AmberWarn, modifier = Modifier.size(19.dp))
+                        Icon(Icons.Rounded.Shield, null, tint = AmberWarn, modifier = Modifier.size(18.dp))
                     }
                 }
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Permission Required", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-                    Text(
-                        text = req.action,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.primary,
-                    )
-                }
+                Text(
+                    text = "Action: ${req.action}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.primary,
+                )
             }
 
             if (req.resources.isNotEmpty()) {
@@ -1396,59 +1416,58 @@ fun PermissionSheet(req: PermissionRequest, vm: MainViewModel) {
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+        }
 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = { vm.replyPermission(req, "once") },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.secondary,
-                            contentColor = colors.onSecondary,
-                        ),
-                        shape = RoundedCornerShape(20.dp),
-                    ) { Text("Allow Once") }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = { vm.replyPermission(req, "once") },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.secondary,
+                        contentColor = colors.onSecondary,
+                    ),
+                    shape = RoundedCornerShape(20.dp),
+                ) { Text("Allow Once") }
 
-                    Button(
-                        onClick = { vm.replyPermission(req, "always") },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = EmeraldOk,
-                            contentColor = Color.White,
-                        ),
-                        shape = RoundedCornerShape(20.dp),
-                    ) { Text("Allow Always") }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            if (!showRejectReason) {
-                                showRejectReason = true
-                            } else {
-                                vm.replyPermission(req, "reject", rejectMessage.trim().ifBlank { null })
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
-                    ) { Text(if (showRejectReason) "Send Rejection" else "Reject with Note") }
-
-                    OutlinedButton(
-                        onClick = { vm.replyPermission(req, "reject") },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
-                    ) { Text("Reject") }
-                }
+                Button(
+                    onClick = { vm.replyPermission(req, "always") },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EmeraldOk,
+                        contentColor = Color.White,
+                    ),
+                    shape = RoundedCornerShape(20.dp),
+                ) { Text("Allow Always") }
             }
-            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        if (!showRejectReason) {
+                            showRejectReason = true
+                        } else {
+                            vm.replyPermission(req, "reject", rejectMessage.trim().ifBlank { null })
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
+                ) { Text(if (showRejectReason) "Send Rejection" else "Reject with Note") }
+
+                OutlinedButton(
+                    onClick = { vm.replyPermission(req, "reject") },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
+                ) { Text("Reject") }
+            }
         }
     }
 }

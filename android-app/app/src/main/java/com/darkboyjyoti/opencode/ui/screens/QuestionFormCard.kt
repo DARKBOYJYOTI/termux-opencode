@@ -42,7 +42,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -347,6 +349,21 @@ fun QuestionFormCard(
                                                 )
                                             }
                                             if (field.custom) {
+                                                val customFocusRequester = remember(field.key) {
+                                                    androidx.compose.ui.focus.FocusRequester()
+                                                }
+                                                val kbController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+                                                LaunchedEffect(isCustomActive) {
+                                                    if (isCustomActive) {
+                                                        kotlinx.coroutines.delay(90)
+                                                        runCatching {
+                                                            customFocusRequester.requestFocus()
+                                                            kbController?.show()
+                                                        }
+                                                    } else {
+                                                        kbController?.hide()
+                                                    }
+                                                }
                                                 OptionSelectionTile(
                                                     label = "Type your own answer",
                                                     description = null,
@@ -368,7 +385,9 @@ fun QuestionFormCard(
                                                         singleLine = false,
                                                         maxLines = 3,
                                                         shape = RoundedCornerShape(14.dp),
-                                                        modifier = Modifier.fillMaxWidth(),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .focusRequester(customFocusRequester),
                                                     )
                                                 }
                                             }

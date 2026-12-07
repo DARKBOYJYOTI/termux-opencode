@@ -1074,23 +1074,37 @@ fun ChatScreen(
                     }
                 }
 
-                // Interactive Question / Form Card for pending OpenCode v2 questions (floats cleanly above composer)
+                // Interactive Question / Form Modal Dialog with smooth dimmed backdrop
                 val activePendingForm = remember(state.pendingForms, state.currentSession?.id) {
                     val curId = state.currentSession?.id
                     if (curId != null) state.pendingForms.firstOrNull { it.sessionID == curId }
                     else state.pendingForms.firstOrNull()
                 }
-                AnimatedVisibility(
-                    visible = activePendingForm != null,
-                    enter = fadeIn(tween(160)) + expandVertically(tween(200), expandFrom = Alignment.Bottom),
-                    exit = fadeOut(tween(120)) + shrinkVertically(tween(160), shrinkTowards = Alignment.Bottom),
-                ) {
-                    activePendingForm?.let { form ->
-                        QuestionFormCard(
-                            form = form,
-                            onSubmit = { answer -> vm.submitFormReply(form, answer) },
-                            onCancel = { vm.cancelForm(form) },
-                        )
+                activePendingForm?.let { form ->
+                    androidx.compose.ui.window.Dialog(
+                        onDismissRequest = { vm.cancelForm(form) },
+                        properties = androidx.compose.ui.window.DialogProperties(
+                            usePlatformDefaultWidth = false,
+                            decorFitsSystemWindows = false,
+                            dismissOnClickOutside = false,
+                        ),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.54f))
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
+                                .imePadding(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            QuestionFormCard(
+                                form = form,
+                                onSubmit = { answer -> vm.submitFormReply(form, answer) },
+                                onCancel = { vm.cancelForm(form) },
+                                modifier = Modifier.fillMaxWidth(0.92f),
+                            )
+                        }
                     }
                 }
 
