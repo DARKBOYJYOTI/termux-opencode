@@ -199,11 +199,23 @@ fun ChatScreen(
     val draftKey = state.currentSession?.id ?: "__new_chat__"
     var hydratedDraftKey by remember { mutableStateOf<String?>(null) }
 
-    // Restore per-session saved prompt draft when switching chats or reopening app
-    LaunchedEffect(draftKey, state.setupStep) {
+    // Restore per-session saved prompt draft when switching chats (never wipe what user is actively typing in a New Chat!)
+    LaunchedEffect(draftKey) {
         val saved = vm.getDraftText(draftKey)
-        if (textFieldState.text.toString() != saved) {
-            textFieldState.edit { replace(0, length, saved) }
+        val current = textFieldState.text.toString()
+        val prevKey = hydratedDraftKey
+        when {
+            // First composition on launch: if user already started typing before hydration, keep their text
+            prevKey == null && current.isNotEmpty() && saved.isEmpty() -> {
+                vm.updateDraftText(draftKey, current)
+            }
+            // Migrating from New Blank Chat -> newly created session (e.g. picking model/agent before send): keep text!
+            prevKey == "__new_chat__" && draftKey != "__new_chat__" && saved.isEmpty() && current.isNotEmpty() -> {
+                vm.updateDraftText(draftKey, current)
+            }
+            current != saved -> {
+                textFieldState.edit { replace(0, length, saved) }
+            }
         }
         hydratedDraftKey = draftKey
     }
@@ -748,13 +760,26 @@ fun ChatScreen(
                             // Dedicated Prompt-to-Top scroll coroutine (keyed on monotonic token so local_->msg_ swap NEVER cancels it!)
                             LaunchedEffect(pendingScrollToTopToken) {
                                 if (pendingScrollToTopToken <= 0) return@LaunchedEffect
-                                withTimeoutOrNull(260) {
+                                withTimeoutOrNull(380) {
                                     androidx.compose.runtime.snapshotFlow { !isKeyboardOpenState.value }.first { it }
                                 }
-                                delay(32)
+                                // Wait for full post-keyboard viewportHeightPx + bottom_anchor spacer layout pass
+                                delay(60)
                                 val targetIdx = displayMessagesState.value.indexOfLast { it.type == "user" }
                                 if (targetIdx >= 0 && targetIdx < listState.layoutInfo.totalItemsCount) {
-                                    listState.animateScrollToItem(targetIdx)
+                                    listState.animateScrollToItem(targetIdx, scrollOffset = 0)
+                                }
+                                // One safety settle in case IME finished expanding viewportHeightPx slightly late
+                                delay(140)
+                                val settleIdx = displayMessagesState.value.indexOfLast { it.type == "user" }
+                                if (
+                                    userPinnedToBottom &&
+                                    !listState.isScrollInProgress &&
+                                    settleIdx >= 0 &&
+                                    settleIdx < listState.layoutInfo.totalItemsCount &&
+                                    (listState.firstVisibleItemIndex != settleIdx || listState.firstVisibleItemScrollOffset != 0)
+                                ) {
+                                    listState.animateScrollToItem(settleIdx, scrollOffset = 0)
                                 }
                             }
 
