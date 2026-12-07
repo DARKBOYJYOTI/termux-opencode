@@ -24,6 +24,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -36,7 +37,6 @@ import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -201,6 +201,8 @@ fun ChatScreen(
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val density = LocalDensity.current
     val imeThresholdPx = with(density) { 28.dp.roundToPx() }
     val isKeyboardOpen = WindowInsets.ime.getBottom(density) > imeThresholdPx
@@ -385,7 +387,7 @@ fun ChatScreen(
 
     val showScrollDownArrow by remember {
         derivedStateOf {
-            !userPinnedToBottom && !isAtBottom
+            !isAtBottom
         }
     }
 
@@ -428,46 +430,6 @@ fun ChatScreen(
                 if (state.messages.isNotEmpty() || hasLiveItem) {
                     scrollToAbsoluteBottom(animate = false)
                 }
-            }
-        }
-    }
-
-    // Smooth bottom follower once the active turn fills the viewport (reservedSpacerDp == 0dp):
-    // Uses a unique Triple so snapshotFlow NEVER deduplicates consecutive growth events,
-    // and accounts for afterContentPadding so bottom tracking is pixel-exact!
-    LaunchedEffect(state.currentSession?.id) {
-        androidx.compose.runtime.snapshotFlow {
-            if (state.isLoadingMessages || !userPinnedToBottom || listState.isScrollInProgress) {
-                null
-            } else if (reservedSpacerDp > 4.dp) {
-                null
-            } else {
-                val info = listState.layoutInfo
-                val total = info.totalItemsCount
-                if (total == 0) {
-                    null
-                } else {
-                    val lastVisible = info.visibleItemsInfo.lastOrNull()
-                    val contentEnd = info.viewportEndOffset - info.afterContentPadding
-                    val growthKey = pacedStreamingText.length + pacedStreamingReasoning.length + state.messages.size
-                    when {
-                        lastVisible == null -> null
-                        lastVisible.index < total - 1 -> Triple(-1f, lastVisible.index, growthKey)
-                        else -> {
-                            val overflow = (lastVisible.offset + lastVisible.size) - contentEnd
-                            if (overflow > 2) Triple(overflow.toFloat(), lastVisible.offset, growthKey) else null
-                        }
-                    }
-                }
-            }
-        }.collect { event ->
-            if (event == null) return@collect
-            val delta = event.first
-            if (delta < 0f) {
-                val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                listState.scrollToItem(lastIdx)
-            } else if (delta > 0f) {
-                listState.scrollBy(delta)
             }
         }
     }
@@ -652,7 +614,7 @@ fun ChatScreen(
                             ) {
                                 items(
                                     items = displayMessages,
-                                    key = { msg -> if (msg.isStreaming) "active_assistant_turn" else msg.id },
+                                    key = { msg -> msg.id },
                                 ) { msg ->
                                     val isAnchoredUser = anchoredUserMsgId != null && msg.id == anchoredUserMsgId
                                     val isAnchoredAssistant = anchoredUserIdx >= 0 &&
@@ -1203,6 +1165,8 @@ fun ChatScreen(
                                             val toSend = textFieldState.text.toString()
                                             textFieldState.setTextAndPlaceCursorAtEnd("")
                                             voiceBaseText = ""
+                                            keyboardController?.hide()
+                                            focusManager.clearFocus()
                                             userPinnedToBottom = true
                                             vm.submitInput(toSend)
                                         },
@@ -1971,8 +1935,7 @@ private fun MessageItem(
             val hasNormalTextReply = textParts.isNotEmpty()
             val stepsHasError = allSteps.filterIsInstance<ChatPart.ToolCall>().any { it.status == "error" }
             val stepsHasRunningTool = allSteps.filterIsInstance<ChatPart.ToolCall>().any { it.status == "running" || it.status == "streaming" }
-            val stepsActive = hasSteps && (stepsHasRunningTool || (msg.isStreaming && !hasNormalTextReply))
-            val stepsStateKey = if (msg.isStreaming) "active_assistant_turn" else msg.id
+            val stepsStateKey = msg.id
             // Auto-expand disabled: always starts collapsed, expands cleanly only when user taps the header
             var headerStepsExpanded by remember(stepsStateKey) { mutableStateOf(false) }
             val headerChevDeg by animateFloatAsState(
@@ -1980,25 +1943,30 @@ private fun MessageItem(
                 animationSpec = tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
                 label = "header_steps_chev",
             )
-            val stepsSummary = remember(allSteps, msg.isStreaming, hasNormalTextReply) {
+            val liveActivityLabel = remember(allSteps, msg.isStreaming, hasNormalTextReply) {
+                val toolCalls = allSteps.filterIsInstance<ChatPart.ToolCall>()
+                val runningTool = toolCalls.lastOrNull { it.status == "running" || it.status == "streaming" }
+                when {
+                    runningTool != null -> {
+                        val preview = extractToolPreview(runningTool.name, runningTool.inputSummary)
+                        if (!preview.isNullOrBlank()) "${runningTool.name} · $preview" else "Running ${runningTool.name}..."
+                    }
+                    msg.isStreaming && !hasNormalTextReply && allSteps.any { it is ChatPart.Reasoning } -> "Thinking..."
+                    else -> null
+                }
+            }
+            val stepsCountLabel = remember(allSteps) {
                 if (allSteps.isEmpty()) null
                 else {
                     val thoughtCount = allSteps.count { it is ChatPart.Reasoning }
                     val toolCalls = allSteps.filterIsInstance<ChatPart.ToolCall>()
-                    val runningTool = toolCalls.lastOrNull { it.status == "running" || it.status == "streaming" }
-                    when {
-                        runningTool != null -> {
-                            val preview = extractToolPreview(runningTool.name, runningTool.inputSummary)
-                            if (!preview.isNullOrBlank()) "${runningTool.name} · $preview" else "Running ${runningTool.name}..."
-                        }
-                        msg.isStreaming && thoughtCount > 0 && toolCalls.isEmpty() && !hasNormalTextReply -> "Thinking..."
-                        else -> buildList {
-                            if (thoughtCount > 0) add("$thoughtCount thought${if (thoughtCount == 1) "" else "s"}")
-                            if (toolCalls.isNotEmpty()) add("${toolCalls.size} tool${if (toolCalls.size == 1) "" else "s"}")
-                        }.joinToString(", ").ifBlank { "Steps" }
-                    }
+                    buildList {
+                        if (thoughtCount > 0) add("$thoughtCount thought${if (thoughtCount == 1) "" else "s"}")
+                        if (toolCalls.isNotEmpty()) add("${toolCalls.size} tool${if (toolCalls.size == 1) "" else "s"}")
+                    }.joinToString(", ").ifBlank { "Steps" }
                 }
             }
+            val isWorking = msg.isStreaming || stepsHasRunningTool
 
             Column(
                 modifier = Modifier
@@ -2027,37 +1995,64 @@ private fun MessageItem(
                             .clip(CircleShape)
                             .background(if (stepsHasError) CoralError else colors.primary)
                     )
-                    Text(
-                        text = msg.agent ?: "opencode",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.primary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    displayModelName?.let {
-                        Text(
-                            "· $it",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
+                    androidx.compose.animation.AnimatedContent(
+                        targetState = liveActivityLabel,
+                        modifier = Modifier.weight(1f, fill = false),
+                        transitionSpec = {
+                            (fadeIn(tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                                androidx.compose.animation.slideInVertically(tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { it / 3 }) togetherWith
+                                (fadeOut(tween(140, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                                    androidx.compose.animation.slideOutVertically(tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { -it / 3 })
+                        },
+                        label = "header_activity_anim",
+                    ) { activity ->
+                        if (activity != null) {
+                            Text(
+                                text = activity,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (stepsHasError) CoralError else colors.primary,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = msg.agent ?: "opencode",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                                displayModelName?.let {
+                                    Text(
+                                        text = "· $it",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                }
+                                if (stepsCountLabel != null) {
+                                    Text(
+                                        text = "· $stepsCountLabel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (stepsHasError) CoralError else colors.onSurfaceVariant.copy(alpha = 0.9f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
                     }
-                    if (stepsSummary != null) {
-                        Text(
-                            text = "· $stepsSummary",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (stepsHasError) CoralError else colors.onSurfaceVariant.copy(alpha = 0.9f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (stepsActive) {
-                        DotsWaveIndicator()
-                    } else if (msg.isStreaming) {
+                    if (isWorking) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(13.dp),
-                            strokeWidth = 1.6.dp,
+                            strokeWidth = 1.7.dp,
                             color = colors.primary,
                         )
                     }
@@ -2179,40 +2174,6 @@ private fun formatTokenCount(tokens: Int): String = when {
     tokens >= 1_000_000 -> String.format("%.2fM", tokens / 1_000_000.0)
     tokens >= 1_000 -> String.format("%.1fK", tokens / 1_000.0)
     else -> tokens.toString()
-}
-
-@Composable
-private fun DotsWaveIndicator() {
-    val colors = MaterialTheme.colorScheme
-    val transition = rememberInfiniteTransition(label = "dots_wave")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 3f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "dots_phase",
-    )
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        for (idx in 0 until 3) {
-            val dist = kotlin.math.abs(((phase - idx) % 3f + 3f) % 3f)
-            val closeness = (1f - (dist.coerceAtMost(3f - dist) / 1.25f)).coerceIn(0f, 1f)
-            val dy = -2.8f * closeness
-            val alphaVal = 0.3f + 0.7f * closeness
-            Box(
-                modifier = Modifier
-                    .offset(y = dy.dp)
-                    .size(4.5.dp)
-                    .alpha(alphaVal)
-                    .clip(CircleShape)
-                    .background(colors.primary),
-            )
-        }
-    }
 }
 
 @Composable

@@ -208,6 +208,12 @@ class MainActivity : ComponentActivity() {
                 colorTheme = state.settings.colorTheme,
             ) {
                 var showLaunchSplash by rememberSaveable { mutableStateOf(true) }
+                val sessionsListState = androidx.compose.foundation.lazy.rememberLazyListState()
+                var sessionsSearchQuery by rememberSaveable { mutableStateOf("") }
+                val activeDirNorm = state.activeWorkingDir.trim().trimEnd('/', '\\').lowercase()
+                var sessionsExpandedFolders by remember(activeDirNorm) {
+                    mutableStateOf(if (activeDirNorm.isNotBlank()) setOf(activeDirNorm) else emptySet())
+                }
                 val density = LocalDensity.current
                 val imeThresholdPx = with(density) { 28.dp.roundToPx() }
                 val isKeyboardOpen = WindowInsets.ime.getBottom(density) > imeThresholdPx
@@ -310,6 +316,11 @@ class MainActivity : ComponentActivity() {
                                         AppScreen.SESSIONS -> SessionsScreen(
                                             state = state,
                                             vm = vm,
+                                            listState = sessionsListState,
+                                            searchQuery = sessionsSearchQuery,
+                                            onSearchQueryChange = { sessionsSearchQuery = it },
+                                            expandedFolders = sessionsExpandedFolders,
+                                            onExpandedFoldersChange = { sessionsExpandedFolders = it },
                                         )
                                         AppScreen.FOLDERS -> FolderPickerScreen(
                                             state = state,

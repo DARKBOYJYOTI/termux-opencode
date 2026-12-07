@@ -56,14 +56,29 @@ import com.darkboyjyoti.opencode.ui.MainViewModel
 fun SessionsScreen(
     state: AppUiState,
     vm: MainViewModel,
+    listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+    searchQuery: String = "",
+    onSearchQueryChange: (String) -> Unit = {},
+    expandedFolders: Set<String>? = null,
+    onExpandedFoldersChange: ((Set<String>) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    var searchQuery by remember { mutableStateOf("") }
+    var localSearchQuery by remember { mutableStateOf(searchQuery) }
+    val effectiveSearchQuery = if (onExpandedFoldersChange != null) searchQuery else localSearchQuery
+    val updateSearch: (String) -> Unit = {
+        localSearchQuery = it
+        onSearchQueryChange(it)
+    }
     var menuSessionId by remember { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<SessionInfo?>(null) }
     val activeDirNorm = state.activeWorkingDir.trim().trimEnd('/', '\\').lowercase()
-    var expandedFolders by remember(activeDirNorm) {
+    var localExpandedFolders by remember(activeDirNorm) {
         mutableStateOf(if (activeDirNorm.isNotBlank()) setOf(activeDirNorm) else emptySet())
+    }
+    val currentExpandedFolders = expandedFolders ?: localExpandedFolders
+    val updateExpandedFolders: (Set<String>) -> Unit = { next ->
+        localExpandedFolders = next
+        onExpandedFoldersChange?.invoke(next)
     }
 
     val projectById = remember(state.projects) {
@@ -81,14 +96,14 @@ fun SessionsScreen(
     }
 
     val pinnedIds = state.settings.pinnedSessionIds
-    val filtered = remember(searchQuery, state.sessions, projectById) {
-        if (searchQuery.isBlank()) state.sessions
+    val filtered = remember(effectiveSearchQuery, state.sessions, projectById) {
+        if (effectiveSearchQuery.isBlank()) state.sessions
         else state.sessions.filter { s ->
             val (fName, fDir) = folderLabelFor(s)
-            (s.title ?: s.id).contains(searchQuery, ignoreCase = true) ||
-                s.id.contains(searchQuery, ignoreCase = true) ||
-                fName.contains(searchQuery, ignoreCase = true) ||
-                (fDir?.contains(searchQuery, ignoreCase = true) == true)
+            (s.title ?: s.id).contains(effectiveSearchQuery, ignoreCase = true) ||
+                s.id.contains(effectiveSearchQuery, ignoreCase = true) ||
+                fName.contains(effectiveSearchQuery, ignoreCase = true) ||
+                (fDir?.contains(effectiveSearchQuery, ignoreCase = true) == true)
         }
     }
     val pinnedList = remember(filtered, pinnedIds) { filtered.filter { it.id in pinnedIds } }
@@ -148,8 +163,8 @@ fun SessionsScreen(
                 Spacer(Modifier.height(14.dp))
 
                 OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
+                    value = effectiveSearchQuery,
+                    onValueChange = updateSearch,
                     placeholder = { Text("Search sessions or folders...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.onSurfaceVariant) },
                     singleLine = true,
@@ -160,7 +175,7 @@ fun SessionsScreen(
                 Spacer(Modifier.height(8.dp))
 
                 Text(
-                    text = if (searchQuery.isBlank()) {
+                    text = if (effectiveSearchQuery.isBlank()) {
                         "${state.sessions.size} sessions · ${groupedFolders.size} folder${if (groupedFolders.size == 1) "" else "s"} · Tap + on a folder for new chat"
                     } else {
                         "Showing ${filtered.size} of ${state.sessions.size} sessions"
@@ -185,6 +200,7 @@ fun SessionsScreen(
                     }
                 } else {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -209,7 +225,7 @@ fun SessionsScreen(
                                     SessionDrawerRow(
                                         session = session,
                                         selected = session.id == state.currentSession?.id,
-                                        active = session.id in state.activeSessionIds,
+                                        active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
                                         pinned = true,
                                         menuExpanded = menuSessionId == session.id,
                                         onSelect = { vm.selectSession(session, fromAllSessions = true) },
@@ -240,7 +256,7 @@ fun SessionsScreen(
                             .forEach { (folderPair, folderSessions) ->
                             val (folderName, folderDir) = folderPair
                             val folderKey = (folderDir ?: folderName).trim().trimEnd('/', '\\').lowercase()
-                            val isCollapsed = searchQuery.isBlank() && folderKey !in expandedFolders
+                            val isCollapsed = effectiveSearchQuery.isBlank() && folderKey !in currentExpandedFolders
 
                             item(key = "folder_hdr_$folderKey") {
                                 Surface(
@@ -255,11 +271,13 @@ fun SessionsScreen(
                                         .padding(top = 4.dp)
                                         .clip(RoundedCornerShape(14.dp))
                                         .clickable {
-                                            expandedFolders = if (folderKey in expandedFolders) {
-                                                expandedFolders - folderKey
-                                            } else {
-                                                expandedFolders + folderKey
-                                            }
+                                            updateExpandedFolders(
+                                                if (folderKey in currentExpandedFolders) {
+                                                    currentExpandedFolders - folderKey
+                                                } else {
+                                                    currentExpandedFolders + folderKey
+                                                }
+                                            )
                                         },
                                 ) {
                                     Row(
@@ -338,7 +356,7 @@ fun SessionsScreen(
                                         SessionDrawerRow(
                                             session = session,
                                             selected = session.id == state.currentSession?.id,
-                                            active = session.id in state.activeSessionIds,
+                                            active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
                                             pinned = false,
                                             menuExpanded = menuSessionId == session.id,
                                             onSelect = { vm.selectSession(session, fromAllSessions = true) },

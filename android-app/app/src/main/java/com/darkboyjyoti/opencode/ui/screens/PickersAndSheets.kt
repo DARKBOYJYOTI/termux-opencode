@@ -256,7 +256,7 @@ fun SessionDrawerContent(
                     SessionDrawerRow(
                         session = session,
                         selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
-                        active = session.id in state.activeSessionIds,
+                        active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
                         pinned = true,
                         menuExpanded = menuSessionId == session.id,
                         onSelect = {
@@ -294,7 +294,7 @@ fun SessionDrawerContent(
                         SessionDrawerRow(
                             session = session,
                             selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
-                            active = session.id in state.activeSessionIds,
+                            active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
                             pinned = false,
                             menuExpanded = menuSessionId == session.id,
                             onSelect = {
@@ -337,7 +337,7 @@ fun SessionDrawerContent(
                         SessionDrawerRow(
                             session = session,
                             selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
-                            active = session.id in state.activeSessionIds,
+                            active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
                             pinned = false,
                             menuExpanded = menuSessionId == session.id,
                             onSelect = {
@@ -501,15 +501,7 @@ fun SessionDrawerRow(
                 .padding(horizontal = 12.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (active) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(EmeraldOk)
-                )
-                Spacer(Modifier.width(10.dp))
-            } else if (pinned) {
+            if (pinned) {
                 Icon(
                     imageVector = Icons.Rounded.PushPin,
                     contentDescription = "Pinned",
@@ -527,6 +519,14 @@ fun SessionDrawerRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (active) {
+                Spacer(Modifier.width(8.dp))
+                androidx.compose.material3.CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 1.8.dp,
+                    color = colors.primary,
+                )
+            }
         }
 
         // Claude-style Long-Press Floating Context Menu anchored on the RIGHT side
