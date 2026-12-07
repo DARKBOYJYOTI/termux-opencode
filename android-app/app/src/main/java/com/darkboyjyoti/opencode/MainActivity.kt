@@ -19,8 +19,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -82,18 +80,6 @@ import com.darkboyjyoti.opencode.ui.screens.VariantPickerSheet
 import com.darkboyjyoti.opencode.ui.theme.OpenCodeTheme
 import com.darkboyjyoti.opencode.ui.theme.resolveIsDarkTheme
 import kotlinx.coroutines.launch
-
-private fun AppScreen.tabOrder(): Int = when (this) {
-    AppScreen.CHAT -> 0
-    AppScreen.MCPS -> 1
-    AppScreen.SKILLS -> 2
-    AppScreen.TERMINAL -> 3
-    AppScreen.SETTINGS -> 4
-    AppScreen.SESSIONS -> 5
-    AppScreen.CONNECT -> 6
-    AppScreen.FOLDERS -> 7
-    AppScreen.DIFF -> 8
-}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -260,31 +246,11 @@ class MainActivity : ComponentActivity() {
                                         .weight(1f)
                                         .fillMaxWidth(),
                                     transitionSpec = {
-                                        val primaryTabs = setOf(
-                                            AppScreen.CHAT,
-                                            AppScreen.MCPS,
-                                            AppScreen.SKILLS,
-                                            AppScreen.TERMINAL,
-                                            AppScreen.SETTINGS,
-                                        )
-                                        val bothPrimary = targetState in primaryTabs && initialState in primaryTabs
-                                        val slideSpring = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntOffset>(
-                                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-                                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
-                                        )
-                                        if (!bothPrimary) {
-                                            fadeIn(tween(150, easing = FastOutSlowInEasing)) togetherWith
-                                                fadeOut(tween(100, easing = FastOutSlowInEasing))
-                                        } else {
-                                            val forward = targetState.tabOrder() > initialState.tabOrder()
-                                            if (forward) {
-                                                (slideInHorizontally(slideSpring) { it / 16 } + fadeIn(tween(150))) togetherWith
-                                                    (slideOutHorizontally(slideSpring) { -it / 16 } + fadeOut(tween(100)))
-                                            } else {
-                                                (slideInHorizontally(slideSpring) { -it / 16 } + fadeIn(tween(150))) togetherWith
-                                                    (slideOutHorizontally(slideSpring) { it / 16 } + fadeOut(tween(100)))
-                                            }
-                                        }.using(SizeTransform(clip = false))
+                                        // Material 3 / Gemini standard: crisp zero-slide crossfade for top-level tabs
+                                        // (eliminates dual-tree horizontal slide jitter and AndroidView clipping stutter)
+                                        fadeIn(tween(130, easing = FastOutSlowInEasing)) togetherWith
+                                            fadeOut(tween(80, easing = androidx.compose.animation.core.LinearEasing)) using
+                                            SizeTransform(clip = false)
                                     },
                                     label = "screen_transition",
                                 ) { targetScreen ->

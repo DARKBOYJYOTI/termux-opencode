@@ -1571,10 +1571,20 @@ fun ClaudeBottomNavBar(
         )
         tabs.forEach { tab ->
             val active = tab.screen == current
+            val pillBg by androidx.compose.animation.animateColorAsState(
+                targetValue = if (active) colors.secondaryContainer else Color.Transparent,
+                animationSpec = tween(150, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                label = "nav_pill_bg",
+            )
+            val iconTint by androidx.compose.animation.animateColorAsState(
+                targetValue = if (active) colors.onSurface else colors.onSurfaceVariant,
+                animationSpec = tween(150, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                label = "nav_icon_tint",
+            )
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(22.dp))
-                    .background(if (active) colors.secondaryContainer else Color.Transparent)
+                    .background(pillBg)
                     .clickable { onNavigate(tab.screen) }
                     .padding(horizontal = 14.dp, vertical = 9.dp),
                 contentAlignment = Alignment.Center,
@@ -1582,7 +1592,7 @@ fun ClaudeBottomNavBar(
                 Icon(
                     imageVector = tab.icon,
                     contentDescription = tab.desc,
-                    tint = if (active) colors.onSurface else colors.onSurfaceVariant,
+                    tint = iconTint,
                     modifier = Modifier.size(23.dp),
                 )
             }
