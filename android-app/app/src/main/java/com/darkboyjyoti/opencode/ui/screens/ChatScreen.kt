@@ -1870,63 +1870,34 @@ private fun MessageItem(
             val displayModelName = matchedModel?.name?.ifBlank { msg.modelId } ?: msg.modelId
             val effectiveContextLimit = matchedModel?.contextLimit?.takeIf { it > 0 } ?: contextLimit
 
-            // Group consecutive Thinking + ToolCall steps while preserving middle ChatPart.Text in exact order!
-            val segments = remember(msg.parts, showReasoning) {
-                buildList<Any> {
-                    val currentSteps = mutableListOf<ChatPart>()
-                    fun flushSteps() {
-                        if (currentSteps.isNotEmpty()) {
-                            add(currentSteps.toList())
-                            currentSteps.clear()
-                        }
-                    }
-                    msg.parts.forEach { part ->
-                        when (part) {
-                            is ChatPart.Reasoning -> {
-                                if (showReasoning && part.text.isNotBlank()) {
-                                    currentSteps.add(part)
-                                }
-                            }
-                            is ChatPart.ToolCall -> currentSteps.add(part)
-                            is ChatPart.Text -> {
-                                if (part.text.isNotBlank()) {
-                                    flushSteps()
-                                    add(part)
-                                }
-                            }
-                        }
-                    }
-                    flushSteps()
+            // Collect ALL thoughts & tool calls of this turn into ONE single unified header dropdown (never two!)
+            val allSteps = remember(msg.parts, showReasoning) {
+                msg.parts.filter { part ->
+                    (part is ChatPart.Reasoning && showReasoning && part.text.isNotBlank()) ||
+                        part is ChatPart.ToolCall
                 }
             }
-
-            @Suppress("UNCHECKED_CAST")
-            val leadingSteps = segments.firstOrNull() as? List<ChatPart>
-            val bodySegments = if (leadingSteps != null) segments.drop(1) else segments
-            val hasNormalTextReply = bodySegments.any { it is ChatPart.Text }
-            val leadingHasError = leadingSteps?.filterIsInstance<ChatPart.ToolCall>()?.any { it.status == "error" } == true
-            val leadingHasRunningTool = leadingSteps?.filterIsInstance<ChatPart.ToolCall>()?.any { it.status == "running" || it.status == "streaming" } == true
-            val leadingActive = !leadingSteps.isNullOrEmpty() && (
-                leadingHasRunningTool || (msg.isStreaming && !hasNormalTextReply)
-                )
+            val textParts = remember(msg.parts) {
+                msg.parts.filterIsInstance<ChatPart.Text>().filter { it.text.isNotBlank() }
+            }
+            val hasSteps = allSteps.isNotEmpty()
+            val hasNormalTextReply = textParts.isNotEmpty()
+            val stepsHasError = allSteps.filterIsInstance<ChatPart.ToolCall>().any { it.status == "error" }
+            val stepsHasRunningTool = allSteps.filterIsInstance<ChatPart.ToolCall>().any { it.status == "running" || it.status == "streaming" }
+            val stepsActive = hasSteps && (stepsHasRunningTool || (msg.isStreaming && !hasNormalTextReply))
             val stepsStateKey = if (msg.isStreaming) "active_assistant_turn" else msg.id
-            var userToggledHeaderSteps by remember(stepsStateKey) { mutableStateOf(false) }
-            var headerStepsExpanded by remember(stepsStateKey) { mutableStateOf(leadingActive) }
-            LaunchedEffect(leadingActive, hasNormalTextReply, msg.isStreaming) {
-                if (!userToggledHeaderSteps) {
-                    headerStepsExpanded = leadingActive
-                }
-            }
+            // Auto-expand disabled: always starts collapsed, expands cleanly only when user taps the header
+            var headerStepsExpanded by remember(stepsStateKey) { mutableStateOf(false) }
             val headerChevDeg by animateFloatAsState(
                 targetValue = if (headerStepsExpanded) 90f else 0f,
                 animationSpec = tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
                 label = "header_steps_chev",
             )
-            val leadingSummary = remember(leadingSteps, msg.isStreaming, hasNormalTextReply) {
-                if (leadingSteps.isNullOrEmpty()) null
+            val stepsSummary = remember(allSteps, msg.isStreaming, hasNormalTextReply) {
+                if (allSteps.isEmpty()) null
                 else {
-                    val thoughtCount = leadingSteps.count { it is ChatPart.Reasoning }
-                    val toolCalls = leadingSteps.filterIsInstance<ChatPart.ToolCall>()
+                    val thoughtCount = allSteps.count { it is ChatPart.Reasoning }
+                    val toolCalls = allSteps.filterIsInstance<ChatPart.ToolCall>()
                     val runningTool = toolCalls.lastOrNull { it.status == "running" || it.status == "streaming" }
                     when {
                         runningTool != null -> {
@@ -1953,11 +1924,8 @@ private fun MessageItem(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .then(
-                            if (leadingSteps != null) {
-                                Modifier.clickable {
-                                    userToggledHeaderSteps = true
-                                    headerStepsExpanded = !headerStepsExpanded
-                                }
+                            if (hasSteps) {
+                                Modifier.clickable { headerStepsExpanded = !headerStepsExpanded }
                             } else {
                                 Modifier
                             }
@@ -1970,7 +1938,7 @@ private fun MessageItem(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(if (leadingHasError) CoralError else colors.primary)
+                            .background(if (stepsHasError) CoralError else colors.primary)
                     )
                     Text(
                         text = msg.agent ?: "opencode",
@@ -1988,16 +1956,16 @@ private fun MessageItem(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                     }
-                    if (leadingSummary != null) {
+                    if (stepsSummary != null) {
                         Text(
-                            text = "· $leadingSummary",
+                            text = "· $stepsSummary",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (leadingHasError) CoralError else colors.onSurfaceVariant.copy(alpha = 0.9f),
+                            color = if (stepsHasError) CoralError else colors.onSurfaceVariant.copy(alpha = 0.9f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (leadingActive) {
+                    if (stepsActive) {
                         DotsWaveIndicator()
                     } else if (msg.isStreaming) {
                         CircularProgressIndicator(
@@ -2006,7 +1974,7 @@ private fun MessageItem(
                             color = colors.primary,
                         )
                     }
-                    if (leadingSteps != null) {
+                    if (hasSteps) {
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = if (headerStepsExpanded) "Hide steps" else "Show steps",
@@ -2018,15 +1986,7 @@ private fun MessageItem(
                     }
                 }
 
-                if (leadingSteps != null) {
-                    val liveStepsScroll = rememberScrollState()
-                    if (leadingActive && headerStepsExpanded) {
-                        LaunchedEffect(liveStepsScroll.maxValue) {
-                            if (liveStepsScroll.maxValue > 0) {
-                                liveStepsScroll.scrollTo(liveStepsScroll.maxValue)
-                            }
-                        }
-                    }
+                if (hasSteps) {
                     AnimatedVisibility(
                         visible = headerStepsExpanded,
                         enter = fadeIn(tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
@@ -2040,19 +2000,10 @@ private fun MessageItem(
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(colors.surfaceVariant.copy(alpha = 0.52f))
                                 .border(1.dp, colors.outline.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                                .then(
-                                    if (leadingActive && !userToggledHeaderSteps) {
-                                        Modifier
-                                            .heightIn(max = 156.dp)
-                                            .verticalScroll(liveStepsScroll)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            leadingSteps.forEach { step ->
+                            allSteps.forEach { step ->
                                 when (step) {
                                     is ChatPart.Reasoning -> ReasoningBlock(step.text)
                                     is ChatPart.ToolCall -> ToolCallCard(step)
@@ -2063,18 +2014,8 @@ private fun MessageItem(
                     }
                 }
 
-                bodySegments.forEach { seg ->
-                    when (seg) {
-                        is ChatPart.Text -> MarkdownText(markdown = seg.text)
-                        is List<*> -> {
-                            @Suppress("UNCHECKED_CAST")
-                            val stepList = seg as List<ChatPart>
-                            GroupedStepsAccordion(
-                                steps = stepList,
-                                isStreaming = msg.isStreaming,
-                            )
-                        }
-                    }
+                textParts.forEach { part ->
+                    MarkdownText(markdown = part.text)
                 }
 
                 if (!msg.warningText.isNullOrBlank()) {
@@ -2183,128 +2124,6 @@ private fun DotsWaveIndicator() {
                     .clip(CircleShape)
                     .background(colors.primary),
             )
-        }
-    }
-}
-
-@Composable
-private fun GroupedStepsAccordion(
-    steps: List<ChatPart>,
-    isStreaming: Boolean,
-) {
-    val colors = MaterialTheme.colorScheme
-    val thoughtCount = steps.count { it is ChatPart.Reasoning }
-    val toolCalls = steps.filterIsInstance<ChatPart.ToolCall>()
-    val runningTool = toolCalls.lastOrNull { it.status == "running" || it.status == "streaming" }
-    val hasError = toolCalls.any { it.status == "error" }
-    val isActive = isStreaming || runningTool != null
-
-    var userToggled by remember { mutableStateOf(false) }
-    var expanded by remember { mutableStateOf(isActive) }
-    LaunchedEffect(isActive) {
-        if (!userToggled) {
-            expanded = isActive
-        }
-    }
-    val chevronDeg by animateFloatAsState(
-        targetValue = if (expanded) 90f else 0f,
-        animationSpec = tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-        label = "group_chev",
-    )
-
-    val summaryLabel = remember(thoughtCount, toolCalls, runningTool, isStreaming) {
-        if (runningTool != null) {
-            val preview = extractToolPreview(runningTool.name, runningTool.inputSummary)
-            if (!preview.isNullOrBlank()) {
-                "${runningTool.name} · $preview"
-            } else {
-                "Running ${runningTool.name}..."
-            }
-        } else if (isStreaming && thoughtCount > 0 && toolCalls.isEmpty()) {
-            "Thinking..."
-        } else {
-            buildList {
-                if (thoughtCount > 0) add("$thoughtCount thought${if (thoughtCount == 1) "" else "s"}")
-                if (toolCalls.isNotEmpty()) add("${toolCalls.size} tool${if (toolCalls.size == 1) "" else "s"}")
-            }.joinToString(", ").ifBlank { "Steps" }
-        }
-    }
-
-    // Claude-style subtle translucent container
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.surfaceVariant.copy(alpha = 0.52f))
-            .border(
-                width = 1.dp,
-                color = when {
-                    hasError -> CoralError.copy(alpha = 0.5f)
-                    isActive -> colors.primary.copy(alpha = 0.42f)
-                    else -> colors.outline.copy(alpha = 0.65f)
-                },
-                shape = RoundedCornerShape(14.dp),
-            ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .clickable {
-                    userToggled = true
-                    expanded = !expanded
-                }
-                .padding(horizontal = 13.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-        ) {
-            if (isActive) {
-                DotsWaveIndicator()
-            } else if (hasError) {
-                Icon(Icons.Rounded.Error, null, tint = CoralError, modifier = Modifier.size(15.dp))
-            }
-
-            Text(
-                text = summaryLabel,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
-                color = if (hasError) CoralError else colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = if (expanded) "Hide steps" else "Show steps",
-                tint = colors.onSurfaceVariant.copy(alpha = 0.85f),
-                modifier = Modifier
-                    .size(18.dp)
-                    .rotate(chevronDeg),
-            )
-        }
-
-        AnimatedVisibility(
-            visible = expanded,
-            enter = fadeIn(tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
-                expandVertically(tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing)),
-            exit = fadeOut(tween(160, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
-                shrinkVertically(tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing)),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                steps.forEach { step ->
-                    when (step) {
-                        is ChatPart.Reasoning -> ReasoningBlock(step.text)
-                        is ChatPart.ToolCall -> ToolCallCard(step)
-                        else -> Unit
-                    }
-                }
-            }
         }
     }
 }
