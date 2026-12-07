@@ -716,6 +716,10 @@ fun ChatScreen(
                                     )
                                 }
                             }
+                            // Stable key bridge so replacing optimistic "local_..." user message with server "msg_..." NEVER blinks or loses scroll anchor!
+                            var localToServerUserId by remember(state.currentSession?.id) {
+                                mutableStateOf<Pair<String, String>?>(null)
+                            }
                             // Detect newly sent user prompt and smoothly pin it to the TOP of the viewport (Claude/Gemini style!)
                             val latestUserIdx = remember(displayMessages) {
                                 displayMessages.indexOfLast { it.type == "user" }
@@ -723,25 +727,31 @@ fun ChatScreen(
                             val latestUserId = if (latestUserIdx >= 0) displayMessages[latestUserIdx].id else null
                             LaunchedEffect(latestUserId, state.isLoadingMessages) {
                                 if (!state.isLoadingMessages && initialHistorySynced && latestUserId != null && latestUserId != lastKnownUserMsgId) {
+                                    // If server just replaced our optimistic "local_..." user message with the real "msg_..." ID,
+                                    // seamlessly migrate the anchor & preserve the LazyColumn key (zero blink, zero jump to old message!)
+                                    val prevAnchored = anchoredUserMsgId
+                                    if (
+                                        prevAnchored != null &&
+                                        prevAnchored.startsWith("local_") &&
+                                        !latestUserId.startsWith("local_") &&
+                                        displayMessages.none { it.id == prevAnchored }
+                                    ) {
+                                        localToServerUserId = prevAnchored to latestUserId
+                                        anchoredUserMsgId = latestUserId
+                                        lastKnownUserMsgId = latestUserId
+                                        return@LaunchedEffect
+                                    }
                                     lastKnownUserMsgId = latestUserId
                                     anchoredUserMsgId = latestUserId
                                     anchoredUserHeightPx = 0
                                     anchoredAssistantHeightPx = 0
                                     userPinnedToBottom = true
-                                    // Wait for the instant spacer + keyboard dismiss layout pass, then glide prompt to top
-                                    delay(80)
-                                    if (latestUserIdx >= 0 && latestUserIdx < listState.layoutInfo.totalItemsCount) {
-                                        listState.animateScrollToItem(latestUserIdx)
+                                    // Wait for soft keyboard dismissal first, then execute ONE single smooth glide to top (zero double-jerk!)
+                                    withTimeoutOrNull(260) {
+                                        androidx.compose.runtime.snapshotFlow { !isKeyboardOpenState.value }.first { it }
                                     }
-                                    // Re-verify once IME close animation finishes expanding viewportHeightPx
-                                    delay(180)
-                                    if (
-                                        userPinnedToBottom &&
-                                        !listState.isScrollInProgress &&
-                                        latestUserIdx >= 0 &&
-                                        latestUserIdx < listState.layoutInfo.totalItemsCount &&
-                                        (listState.firstVisibleItemIndex != latestUserIdx || listState.firstVisibleItemScrollOffset != 0)
-                                    ) {
+                                    delay(24)
+                                    if (latestUserIdx >= 0 && latestUserIdx < listState.layoutInfo.totalItemsCount) {
                                         listState.animateScrollToItem(latestUserIdx)
                                     }
                                 }
@@ -763,7 +773,10 @@ fun ChatScreen(
                             ) {
                                 items(
                                     items = displayMessages,
-                                    key = { msg -> msg.id },
+                                    key = { msg ->
+                                        val bridge = localToServerUserId
+                                        if (bridge != null && msg.id == bridge.second) bridge.first else msg.id
+                                    },
                                 ) { msg ->
                                     val isAnchoredUser = anchoredUserMsgId != null && msg.id == anchoredUserMsgId
                                     val isAnchoredAssistant = anchoredUserIdx >= 0 &&

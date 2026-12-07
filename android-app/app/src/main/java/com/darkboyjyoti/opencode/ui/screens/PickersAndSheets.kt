@@ -845,7 +845,77 @@ private fun rememberConsumeVerticalScroll(): androidx.compose.ui.input.nestedscr
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PickerModalDialog(
+    title: String,
+    badge: String? = null,
+    onDismiss: () -> Unit,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Surface(
+            color = colors.surface,
+            shape = RoundedCornerShape(24.dp),
+            shadowElevation = 10.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .imePadding()
+                .heightIn(max = 600.dp)
+                .border(1.dp, colors.outline, RoundedCornerShape(24.dp)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!badge.isNullOrBlank()) {
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(colors.surfaceVariant)
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                content()
+            }
+        }
+    }
+}
+
 @Composable
 fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
@@ -889,40 +959,12 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
 
     val isSearching = search.isNotBlank()
 
-    val sheetState = rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
-        confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden },
-    )
-    ModalBottomSheet(
-        onDismissRequest = { vm.toggleModelPicker(false) },
-        sheetState = sheetState,
-        dragHandle = null,
-        containerColor = colors.surface,
-        contentWindowInsets = { WindowInsets(0) },
+    PickerModalDialog(
+        title = "Select Model",
+        badge = "${state.models.size} models",
+        onDismiss = { vm.toggleModelPicker(false) },
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Select Model", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-                Text(
-                    text = "${state.models.size} models",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
-                )
-            }
-
-            OutlinedTextField(
+        OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
                 placeholder = { Text("Search e.g. openai luna, deepseek...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -1067,12 +1109,9 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
                     }
                 }
             }
-            Spacer(Modifier.height(14.dp))
-        }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VariantPickerSheet(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
@@ -1082,31 +1121,63 @@ fun VariantPickerSheet(state: AppUiState, vm: MainViewModel) {
         state.activeModelVariants.forEach { v -> if (v !in list) list.add(v) }
         list
     }
-    val sheetState = rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
-        confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden },
-    )
-    ModalBottomSheet(
-        onDismissRequest = { vm.toggleVariantPicker(false) },
-        sheetState = sheetState,
-        dragHandle = null,
-        containerColor = colors.surface,
+    PickerModalDialog(
+        title = "Reasoning Effort",
+        onDismiss = { vm.toggleVariantPicker(false) },
     ) {
-        Column(
+        Text(
+            text = "Model: ${state.resolvedModelLabel}",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+        )
+        variants.forEach { variant ->
+            val isSelected = variant.equals(currentVariant, ignoreCase = true)
+            Surface(
+                color = if (isSelected) colors.primaryContainer else colors.surfaceVariant,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, if (isSelected) colors.primary else colors.outline, RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { vm.selectVariant(if (variant == "default") null else variant) },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = variant.replaceFirstChar { it.uppercase() },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isSelected) colors.primary else colors.onSurface,
+                    )
+                    if (isSelected) {
+                        Text("Active", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AgentPickerSheet(state: AppUiState, vm: MainViewModel) {
+    val colors = MaterialTheme.colorScheme
+    PickerModalDialog(
+        title = "Switch Agent",
+        badge = "${state.agents.size} agents",
+        onDismiss = { vm.toggleAgentPicker(false) },
+    ) {
+        LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .heightIn(max = 460.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 6.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Reasoning Effort", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-            Text(
-                text = "Model: ${state.resolvedModelLabel}",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
-            variants.forEach { variant ->
-                val isSelected = variant.equals(currentVariant, ignoreCase = true)
+            items(state.agents, key = { it.id }) { agent ->
+                val isSelected = agent.id == (state.currentSession?.agent ?: "build")
                 Surface(
                     color = if (isSelected) colors.primaryContainer else colors.surfaceVariant,
                     shape = RoundedCornerShape(14.dp),
@@ -1114,94 +1185,17 @@ fun VariantPickerSheet(state: AppUiState, vm: MainViewModel) {
                         .fillMaxWidth()
                         .border(1.dp, if (isSelected) colors.primary else colors.outline, RoundedCornerShape(14.dp))
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable { vm.selectVariant(if (variant == "default") null else variant) },
+                        .clickable { vm.selectAgent(agent) },
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
                         Text(
-                            text = variant.replaceFirstChar { it.uppercase() },
+                            "@${agent.name}",
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (isSelected) colors.primary else colors.onSurface,
+                            fontWeight = FontWeight.SemiBold,
                         )
-                        if (isSelected) {
-                            Text("Active", style = MaterialTheme.typography.labelSmall, color = colors.primary)
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun AgentPickerSheet(state: AppUiState, vm: MainViewModel) {
-    val colors = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
-        confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden },
-    )
-    ModalBottomSheet(
-        onDismissRequest = { vm.toggleAgentPicker(false) },
-        sheetState = sheetState,
-        dragHandle = null,
-        containerColor = colors.surface,
-        contentWindowInsets = { WindowInsets(0) },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Switch Agent", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-                Text(
-                    text = "${state.agents.size} agents",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
-                )
-            }
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 500.dp)
-                    .nestedScroll(rememberConsumeVerticalScroll()),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(state.agents, key = { it.id }) { agent ->
-                    val isSelected = agent.id == (state.currentSession?.agent ?: "build")
-                    Surface(
-                        color = if (isSelected) colors.primaryContainer else colors.surfaceVariant,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, if (isSelected) colors.primary else colors.outline, RoundedCornerShape(14.dp))
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { vm.selectAgent(agent) },
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Text(
-                                "@${agent.name}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (isSelected) colors.primary else colors.onSurface,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            if (!agent.description.isNullOrBlank()) {
-                                Text(agent.description, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                            }
+                        if (!agent.description.isNullOrBlank()) {
+                            Text(agent.description, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         }
                     }
                 }
@@ -1620,38 +1614,23 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UndoPickerSheet(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
-        confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden },
-    )
     var revertFiles by remember { mutableStateOf(true) }
     val userMessages = remember(state.messages) {
         state.messages.filter { it.type == "user" }.reversed()
     }
 
-    ModalBottomSheet(
-        onDismissRequest = { vm.closeUndoPicker() },
-        sheetState = sheetState,
-        dragHandle = null,
-        containerColor = colors.surface,
+    PickerModalDialog(
+        title = "Undo / Revert",
+        onDismiss = { vm.closeUndoPicker() },
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text("Undo / Revert", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-            Text(
-                text = "Choose a message to undo back to (reverts that message and everything after it).",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
+        Text(
+            text = "Choose a message to undo back to (reverts that message and everything after it).",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+        )
 
             // If a revert is already staged, offer immediate /redo (Restore) or Keep
             if (state.stagedRevertMessageId != null) {
@@ -1782,7 +1761,5 @@ fun UndoPickerSheet(state: AppUiState, vm: MainViewModel) {
                     }
                 }
             }
-            Spacer(Modifier.height(6.dp))
-        }
     }
 }
