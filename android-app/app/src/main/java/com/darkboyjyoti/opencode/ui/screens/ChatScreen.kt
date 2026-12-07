@@ -390,7 +390,7 @@ fun ChatScreen(
     LaunchedEffect(state.currentSession?.id) {
         androidx.compose.runtime.snapshotFlow {
             latestStreamingTextState.value to latestStreamingReasoningState.value
-        }.conflate().collect { (txt, reas) ->
+        }.collect { (txt, reas) ->
             if (txt.isEmpty() && reas.isEmpty()) {
                 pacedStreamingText = ""
                 pacedStreamingReasoning = ""
