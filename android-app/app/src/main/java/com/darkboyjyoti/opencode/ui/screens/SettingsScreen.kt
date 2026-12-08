@@ -100,6 +100,7 @@ fun SettingsScreen(
     var editingServer by remember { mutableStateOf<ServerProfile?>(null) }
     var deletingServer by remember { mutableStateOf<ServerProfile?>(null) }
     var addingServer by remember { mutableStateOf(false) }
+    var showLocalEnvModal by remember { mutableStateOf(false) }
     var confirmRemoveEnv by remember { mutableStateOf(false) }
     var selectedBundleIds by remember {
         mutableStateOf(
@@ -385,10 +386,10 @@ fun SettingsScreen(
                                     }
                                 }
 
-                                // Compact Termux Local Server Controls (shown only when Termux local server is active)
+                                // Compact Local Engine Controls (shown only when built-in local server is active)
                                 if (activeServer?.isTermuxLocal == true) {
                                     HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
-                                    Text("Termux Local Engine", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                                    Text("Built-in Local Engine (:4097)", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                         Button(
                                             onClick = { vm.startTermuxServer() },
@@ -401,231 +402,104 @@ fun SettingsScreen(
                                             colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
                                         ) { Text("Stop") }
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        FilledTonalButton(onClick = { vm.installOrUpgradeOpenCode(reinstall = false) }, modifier = Modifier.weight(1f)) {
-                                            Text("Install / Upgrade")
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                clipboard.setText(AnnotatedString(TermuxBridge.ALLOW_EXTERNAL_CMD))
-                                                TermuxBridge.openTermux(ctx)
-                                            },
-                                            modifier = Modifier.weight(1f),
-                                        ) { Text("Enable External") }
-                                    }
-                                    if (!state.hasTermuxPermission) {
-                                        OutlinedButton(onClick = onRequestTermuxPermission, modifier = Modifier.fillMaxWidth()) {
-                                            Text("Grant RUN_COMMAND Permission")
-                                        }
-                                    }
-                                    ToggleRow("Auto-start Termux server on launch", state.settings.autoStartTermux) { vm.setAutoStart(it) }
+                                    ToggleRow("Auto-start local server on launch", state.settings.autoStartTermux) { vm.setAutoStart(it) }
                                 }
                             }
                         }
 
-                        // ── Built-In Standalone Linux Environment (Kai-inspired) ──
+                        // ── Compact Local Environment Summary Card (opens full modal) ──
                         SectionCard("Local Environment") {
                             val env = state.standaloneEnv
-                            // Environment Backend Selector (Termux active now; Debian architected for next)
+                            val envReady = env.isBootstrapped && env.isOpenCodeInstalled
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(colors.background)
                                     .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
-                                    .padding(4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    .clickable { showLocalEnvModal = true }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(colors.secondary)
-                                        .padding(vertical = 9.dp),
-                                    contentAlignment = Alignment.Center,
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                state.standaloneBusy -> AmberWarn
+                                                envReady -> EmeraldOk
+                                                else -> colors.onSurfaceVariant.copy(alpha = 0.45f)
+                                            }
+                                        )
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Text(
-                                        text = "Termux",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.onSecondary,
+                                        text = if (envReady) "Termux • OpenCode ${env.openCodeVersion.ifBlank { "Ready" }}" else "Termux / Debian Environment",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = when {
+                                            state.standaloneBusy -> state.standaloneStepText.ifBlank { "Setting up..." }
+                                            envReady -> "${env.diskUsageMb} MB • Cloudflare CDN • Files app access"
+                                            else -> "Tap to install Termux + latest OpenCode & dev tools"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { vm.showToast("Debian (proot) backend coming soon") }
-                                        .padding(vertical = 9.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically,
+                                Surface(
+                                    color = colors.primaryContainer,
+                                    shape = RoundedCornerShape(10.dp),
                                 ) {
                                     Text(
-                                        text = "Debian",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.onSurfaceVariant,
+                                        text = if (envReady) "Manage" else "Set Up",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.primary,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                                     )
-                                    Spacer(Modifier.width(5.dp))
-                                    Surface(
-                                        color = colors.secondaryContainer,
-                                        shape = RoundedCornerShape(6.dp),
+                                }
+                            }
+
+                            if (state.standaloneBusy) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Text(
-                                            text = "Soon",
+                                            text = "${state.standaloneStepText} (${(state.standaloneProgress * 100).toInt()}%)",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.primary,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
                                         )
-                                    }
-                                }
-                            }
-
-                            if (!env.isBootstrapped || !env.isOpenCodeInstalled) {
-                                Text(
-                                    text = "Downloads official Termux bootstrap + latest OpenCode release & dev tools inside the app (no external Termux needed).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant,
-                                )
-                                com.darkboyjyoti.opencode.data.StandaloneRuntime.DEFAULT_PACKAGE_BUNDLES.forEach { bundle ->
-                                    val checked = bundle.id in selectedBundleIds
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(colors.background)
-                                            .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
-                                            .clickable(enabled = !state.standaloneBusy) {
-                                                selectedBundleIds = if (checked) selectedBundleIds - bundle.id else selectedBundleIds + bundle.id
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Checkbox(
-                                            checked = checked,
-                                            enabled = !state.standaloneBusy,
-                                            onCheckedChange = { c ->
-                                                selectedBundleIds = if (c) selectedBundleIds + bundle.id else selectedBundleIds - bundle.id
-                                            },
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(bundle.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = colors.onSurface)
-                                            Text(bundle.subtitle, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                        TextButton(
+                                            onClick = { vm.cancelStandaloneOperation() },
+                                        ) {
+                                            Text("Cancel", color = CoralError, style = MaterialTheme.typography.labelMedium)
                                         }
                                     }
-                                }
-                                Button(
-                                    onClick = {
-                                        val pkgs = com.darkboyjyoti.opencode.data.StandaloneRuntime.DEFAULT_PACKAGE_BUNDLES
-                                            .filter { it.id in selectedBundleIds }
-                                            .flatMap { it.packages }
-                                        vm.setupStandaloneEnvironment(pkgs)
-                                    },
-                                    enabled = !state.standaloneBusy,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
-                                ) {
-                                    Text(if (state.standaloneBusy) "Setting up..." else "Install Termux + Latest OpenCode")
-                                }
-                            } else {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Termux Ready • OpenCode ${env.openCodeVersion.ifBlank { "installed" }}",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            color = colors.onSurface,
-                                        )
-                                        Text(
-                                            text = "${env.diskUsageMb} MB • ~/ accessible via Files app",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.onSurfaceVariant,
-                                        )
-                                    }
-                                    Surface(
-                                        color = if (state.standaloneEngineRunning) EmeraldOk.copy(alpha = 0.16f) else colors.secondaryContainer,
-                                        shape = RoundedCornerShape(8.dp),
-                                    ) {
-                                        Text(
-                                            text = if (state.standaloneEngineRunning) "Running" else "Stopped",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (state.standaloneEngineRunning) EmeraldOk else colors.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        )
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    FilledTonalButton(
-                                        onClick = { vm.updateStandaloneOpenCode() },
-                                        enabled = !state.standaloneBusy,
-                                        modifier = Modifier.weight(1f),
-                                    ) { Text("Update OpenCode") }
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && !android.os.Environment.isExternalStorageManager()) {
-                                                runCatching {
-                                                    val intent = android.content.Intent(
-                                                        android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                                        android.net.Uri.parse("package:${ctx.packageName}"),
-                                                    )
-                                                    ctx.startActivity(intent)
-                                                }
-                                            }
-                                            vm.setupStandaloneStorage()
-                                        },
-                                        enabled = !state.standaloneBusy,
-                                        modifier = Modifier.weight(1f),
-                                    ) { Text(if (env.hasAllFilesAccess && env.isStorageLinked) "Storage Linked" else "Setup Storage") }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    OutlinedButton(
-                                        onClick = { vm.installStandalonePackages(listOf("python", "nodejs-lts")) },
-                                        enabled = !state.standaloneBusy,
-                                        modifier = Modifier.weight(1f),
-                                    ) { Text("Install Py/Node") }
-                                    OutlinedButton(
-                                        onClick = { confirmRemoveEnv = true },
-                                        enabled = !state.standaloneBusy,
-                                        modifier = Modifier.weight(1f),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
-                                    ) { Text("Remove Env") }
-                                }
-                            }
-
-                            if (state.standaloneBusy || state.standaloneLogs.isNotEmpty()) {
-                                if (state.standaloneBusy) {
                                     LinearProgressIndicator(
                                         progress = { state.standaloneProgress.coerceIn(0f, 1f) },
-                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)),
-                                    )
-                                }
-                                if (state.standaloneStepText.isNotBlank()) {
-                                    Text(
-                                        text = state.standaloneStepText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.primary,
-                                    )
-                                }
-                                if (state.standaloneLogs.isNotEmpty()) {
-                                    Surface(
-                                        color = colors.background,
-                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .border(1.dp, colors.outline, RoundedCornerShape(10.dp)),
-                                    ) {
-                                        Text(
-                                            text = state.standaloneLogs.takeLast(6).joinToString("\n"),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                            color = colors.onSurfaceVariant,
-                                            modifier = Modifier.padding(10.dp),
-                                        )
-                                    }
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(6.dp)),
+                                    )
                                 }
                             }
                         }
@@ -774,6 +648,35 @@ fun SettingsScreen(
         )
     }
 
+    if (showLocalEnvModal) {
+        LocalEnvironmentModal(
+            state = state,
+            selectedBundleIds = selectedBundleIds,
+            onToggleBundle = { id ->
+                selectedBundleIds = if (id in selectedBundleIds) selectedBundleIds - id else selectedBundleIds + id
+            },
+            onInstallEnv = { pkgs -> vm.setupStandaloneEnvironment(pkgs) },
+            onUpdateOpenCode = { vm.updateStandaloneOpenCode() },
+            onInstallExtraPackages = { pkgs -> vm.installStandalonePackages(pkgs) },
+            onSetupStorage = {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && !android.os.Environment.isExternalStorageManager()) {
+                    runCatching {
+                        val intent = android.content.Intent(
+                            android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            android.net.Uri.parse("package:${ctx.packageName}"),
+                        )
+                        ctx.startActivity(intent)
+                    }
+                }
+                vm.setupStandaloneStorage()
+            },
+            onCancelOperation = { vm.cancelStandaloneOperation() },
+            onRequestRemoveEnv = { confirmRemoveEnv = true },
+            onDebianClick = { vm.showToast("Debian (proot) backend coming soon") },
+            onDismiss = { showLocalEnvModal = false },
+        )
+    }
+
     if (confirmRemoveEnv) {
         AlertDialog(
             onDismissRequest = { confirmRemoveEnv = false },
@@ -805,6 +708,288 @@ fun SettingsScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun LocalEnvironmentModal(
+    state: AppUiState,
+    selectedBundleIds: Set<String>,
+    onToggleBundle: (String) -> Unit,
+    onInstallEnv: (List<String>) -> Unit,
+    onUpdateOpenCode: () -> Unit,
+    onInstallExtraPackages: (List<String>) -> Unit,
+    onSetupStorage: () -> Unit,
+    onCancelOperation: () -> Unit,
+    onRequestRemoveEnv: () -> Unit,
+    onDebianClick: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val env = state.standaloneEnv
+    val envReady = env.isBootstrapped && env.isOpenCodeInstalled
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.56f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                )
+                .padding(horizontal = 18.dp, vertical = 28.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                color = colors.surface,
+                shape = RoundedCornerShape(24.dp),
+                shadowElevation = 14.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, colors.outline, RoundedCornerShape(24.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Header
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 16.dp, top = 18.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Local Environment",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                            )
+                            Text(
+                                text = if (envReady) "OpenCode ${env.openCodeVersion.ifBlank { "installed" }} • ${env.diskUsageMb} MB" else "Self-contained Linux runtime",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(colors.secondaryContainer)
+                                .clickable(onClick = onDismiss),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Close, "Close", tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                        }
+                    }
+
+                    HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
+
+                    // Scrollable Content
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        // Runtime Backend Selector
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.background)
+                                .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.secondary)
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("Termux", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = colors.onSecondary)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(onClick = onDebianClick)
+                                    .padding(vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Debian", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                Spacer(Modifier.width(5.dp))
+                                Surface(color = colors.secondaryContainer, shape = RoundedCornerShape(6.dp)) {
+                                    Text(
+                                        text = "Soon",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.primary,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!envReady) {
+                            Text(
+                                text = "Downloads official Termux bootstrap, switches to Cloudflare CDN mirror, runs non-interactive upgrade, and installs latest OpenCode + selected dev tools.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                            com.darkboyjyoti.opencode.data.StandaloneRuntime.DEFAULT_PACKAGE_BUNDLES.forEach { bundle ->
+                                val checked = bundle.id in selectedBundleIds
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(colors.background)
+                                        .border(1.dp, if (checked) colors.primary.copy(alpha = 0.55f) else colors.outline, RoundedCornerShape(12.dp))
+                                        .clickable(enabled = !state.standaloneBusy) { onToggleBundle(bundle.id) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        enabled = !state.standaloneBusy,
+                                        onCheckedChange = { onToggleBundle(bundle.id) },
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(bundle.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = colors.onSurface)
+                                        Text(bundle.subtitle, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    val pkgs = com.darkboyjyoti.opencode.data.StandaloneRuntime.DEFAULT_PACKAGE_BUNDLES
+                                        .filter { it.id in selectedBundleIds }
+                                        .flatMap { it.packages }
+                                    onInstallEnv(pkgs)
+                                },
+                                enabled = !state.standaloneBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
+                            ) {
+                                Text(if (state.standaloneBusy) "Installing..." else "Install Termux + Latest OpenCode")
+                            }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                FilledTonalButton(
+                                    onClick = onUpdateOpenCode,
+                                    enabled = !state.standaloneBusy,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) { Text("Update OpenCode") }
+                                OutlinedButton(
+                                    onClick = onSetupStorage,
+                                    enabled = !state.standaloneBusy,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) { Text(if (env.hasAllFilesAccess && env.isStorageLinked) "Storage Linked" else "Setup Storage") }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = { onInstallExtraPackages(listOf("python", "nodejs-lts")) },
+                                    enabled = !state.standaloneBusy,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) { Text("Install Py / Node") }
+                                OutlinedButton(
+                                    onClick = onRequestRemoveEnv,
+                                    enabled = !state.standaloneBusy,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
+                                ) { Text("Remove Env") }
+                            }
+                            Text(
+                                text = "Home directory (~/) is also directly accessible from Android's Files app under OpenCode.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    // Bottom Progress Bar + Live Log + Cancel Area
+                    if (state.standaloneBusy || state.standaloneLogs.isNotEmpty()) {
+                        HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.background.copy(alpha = 0.65f))
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = if (state.standaloneBusy) {
+                                        "${state.standaloneStepText} • ${(state.standaloneProgress * 100).toInt()}%"
+                                    } else {
+                                        state.standaloneStepText.ifBlank { "Log" }
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (state.standaloneBusy) colors.primary else colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (state.standaloneBusy) {
+                                    TextButton(onClick = onCancelOperation) {
+                                        Text("Cancel", color = CoralError, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                            if (state.standaloneBusy) {
+                                LinearProgressIndicator(
+                                    progress = { state.standaloneProgress.coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(6.dp)),
+                                )
+                            }
+                            if (state.standaloneLogs.isNotEmpty()) {
+                                Surface(
+                                    color = colors.surface,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, colors.outline, RoundedCornerShape(10.dp)),
+                                ) {
+                                    Text(
+                                        text = state.standaloneLogs.takeLast(5).joinToString("\n"),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                        color = colors.onSurfaceVariant,
+                                        modifier = Modifier.padding(10.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -893,8 +1078,8 @@ private fun ServerEditModal(
                                 .clickable {
                                     if (!isTermux) {
                                         isTermux = true
-                                        if (name.isBlank()) name = "Termux (Local)"
-                                        url = "http://127.0.0.1:4096"
+                                        if (name.isBlank()) name = "OpenCode (Built-in)"
+                                        url = "http://127.0.0.1:4097"
                                     } else {
                                         isTermux = false
                                     }

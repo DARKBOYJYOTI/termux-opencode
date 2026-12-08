@@ -33,7 +33,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class OpenCodeApi(
-    @Volatile var baseUrl: String = "http://127.0.0.1:4096",
+    @Volatile var baseUrl: String = "http://127.0.0.1:4097",
     @Volatile var password: String = "",
 ) {
     private val json = Json {

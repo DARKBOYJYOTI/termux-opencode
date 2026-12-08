@@ -77,7 +77,7 @@ class StandaloneEngineService : Service() {
                 return START_NOT_STICKY
             }
             else -> {
-                val port = intent?.getIntExtra(EXTRA_PORT, 4096) ?: 4096
+                val port = intent?.getIntExtra(EXTRA_PORT, 4097) ?: 4097
                 val password = intent?.getStringExtra(EXTRA_PASSWORD).orEmpty()
                 startForegroundCompat(buildNotification(port))
                 startEngine(port, password)

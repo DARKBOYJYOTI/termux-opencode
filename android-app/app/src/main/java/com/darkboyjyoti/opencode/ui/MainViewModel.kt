@@ -454,8 +454,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val existingLocal = _state.value.settings.servers.find { it.id == com.darkboyjyoti.opencode.data.LOCAL_TERMUX_SERVER_ID }
             val profile = (existingLocal ?: com.darkboyjyoti.opencode.data.ServerProfile(
                 id = com.darkboyjyoti.opencode.data.LOCAL_TERMUX_SERVER_ID,
-                name = "Termux (Local)",
-                url = "http://127.0.0.1:4096",
+                name = "OpenCode (Built-in)",
+                url = "http://127.0.0.1:4097",
                 isTermuxLocal = true,
                 isPinned = true,
             )).copy(password = clean)
@@ -812,6 +812,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val standaloneRuntime = com.darkboyjyoti.opencode.data.StandaloneRuntime(getApplication())
+    private var standaloneSetupJob: Job? = null
+
+    fun cancelStandaloneOperation() {
+        standaloneRuntime.cancelActiveOperation()
+        standaloneSetupJob?.cancel()
+        standaloneSetupJob = null
+        viewModelScope.launch(Dispatchers.IO) {
+            val env = standaloneRuntime.inspectStatus()
+            _state.update {
+                it.copy(
+                    standaloneEnv = env,
+                    standaloneBusy = false,
+                    standaloneStepText = "Cancelled",
+                    standaloneProgress = 0f,
+                    standaloneLogs = (it.standaloneLogs + "Cancelled by user.").takeLast(60),
+                    toastMessage = "Operation cancelled",
+                )
+            }
+        }
+    }
 
     fun refreshStandaloneStatus() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -827,7 +847,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setupStandaloneEnvironment(selectedPackages: List<String>) {
         if (_state.value.standaloneBusy) return
-        viewModelScope.launch {
+        standaloneSetupJob?.cancel()
+        standaloneSetupJob = viewModelScope.launch {
             _state.update {
                 it.copy(
                     standaloneBusy = true,
@@ -859,6 +880,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException || e is java.util.concurrent.CancellationException) return@onFailure
                 _state.update {
                     it.copy(
                         standaloneEnv = env,
@@ -873,7 +895,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateStandaloneOpenCode() {
         if (_state.value.standaloneBusy) return
-        viewModelScope.launch {
+        standaloneSetupJob?.cancel()
+        standaloneSetupJob = viewModelScope.launch {
             val wasRunning = com.darkboyjyoti.opencode.data.StandaloneEngineService.isRunning.value
             if (wasRunning) {
                 com.darkboyjyoti.opencode.data.StandaloneEngineService.stop(getApplication())
@@ -908,6 +931,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (wasRunning) startTermuxServer()
             }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException || e is java.util.concurrent.CancellationException) return@onFailure
                 _state.update {
                     it.copy(
                         standaloneEnv = env,
@@ -921,7 +945,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun installStandalonePackages(packages: List<String>) {
         if (_state.value.standaloneBusy || packages.isEmpty()) return
-        viewModelScope.launch {
+        standaloneSetupJob?.cancel()
+        standaloneSetupJob = viewModelScope.launch {
             _state.update {
                 it.copy(
                     standaloneBusy = true,
@@ -951,6 +976,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException || e is java.util.concurrent.CancellationException) return@onFailure
                 _state.update {
                     it.copy(
                         standaloneEnv = env,
@@ -2482,6 +2508,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val activeShellRunIds = mutableMapOf<String, String>()
     private var ptyUnsupportedOnServer = false
     private var terminalInitJob: Job? = null
+    private var isCreatingPty = false
+    private val ptyCursorControlRegex = Regex("""^\u0000?\s*\{\s*"cursor"\s*:\s*\d+\s*\}\s*$""")
+    private val ptyLeadingCursorRegex = Regex("""^\u0000?\{\s*"cursor"\s*:\s*\d+\s*\}""")
     private var terminalCols = 64
     private var terminalRows = 28
     private var hasMeasuredTerminalSize = false
@@ -2632,33 +2661,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createPtySession() {
+        if (isCreatingPty) return
+        isCreatingPty = true
         viewModelScope.launch {
-            val dir = effectiveDir()
-            val idx = _state.value.ptySessions.size + 1
-            if (ptyUnsupportedOnServer) {
-                feedback.hapticTick(_state.value.settings.hapticFeedback)
-                createVirtualShellTab(dir)
-                return@launch
-            }
-            runCatching { api.createPty(cwd = dir, title = "term-$idx", directory = dir) }
-                .onSuccess { created ->
-                    feedback.hapticTick(_state.value.settings.hapticFeedback)
-                    _state.update { st ->
-                        st.copy(
-                            ptySessions = st.ptySessions + created,
-                            activePtyId = created.id,
-                            ptyOutputs = st.ptyOutputs + (created.id to ""),
-                        )
-                    }
-                    connectPtyIfNeeded(created.id)
-                }
-                .onFailure {
-                    // OpenCode v2 Termux native binary returns HTTP 500 on /api/pty (musl librust_pty dlopen on bionic).
-                    // Automatically fall back to OpenCode v2's native /api/shell engine with zero error!
-                    ptyUnsupportedOnServer = true
+            try {
+                val dir = effectiveDir()
+                val idx = _state.value.ptySessions.size + 1
+                if (ptyUnsupportedOnServer) {
                     feedback.hapticTick(_state.value.settings.hapticFeedback)
                     createVirtualShellTab(dir)
+                    return@launch
                 }
+                runCatching { api.createPty(cwd = dir, title = "term-$idx", directory = dir) }
+                    .onSuccess { created ->
+                        feedback.hapticTick(_state.value.settings.hapticFeedback)
+                        _state.update { st ->
+                            st.copy(
+                                ptySessions = st.ptySessions + created,
+                                activePtyId = created.id,
+                                ptyOutputs = st.ptyOutputs + (created.id to ""),
+                            )
+                        }
+                        connectPtyIfNeeded(created.id)
+                    }
+                    .onFailure {
+                        // OpenCode v2 Termux native binary returns HTTP 500 on /api/pty (musl librust_pty dlopen on bionic).
+                        // Automatically fall back to OpenCode v2's native /api/shell engine with zero error!
+                        ptyUnsupportedOnServer = true
+                        feedback.hapticTick(_state.value.settings.hapticFeedback)
+                        createVirtualShellTab(dir)
+                    }
+            } finally {
+                isCreatingPty = false
+            }
         }
     }
 
@@ -3140,11 +3175,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
-                    appendPtyChunk(ptyId, text)
+                    if (ptyCursorControlRegex.matches(text)) return
+                    val clean = ptyLeadingCursorRegex.replaceFirst(text, "")
+                    if (clean.isNotEmpty()) appendPtyChunk(ptyId, clean)
                 }
 
                 override fun onMessage(webSocket: okhttp3.WebSocket, bytes: okio.ByteString) {
-                    appendPtyChunk(ptyId, bytes.utf8())
+                    // OpenCode v2 sends 0x00-prefixed JSON cursor metadata frames (e.g. \0{"cursor":11})
+                    if (bytes.size > 0 && bytes[0] == 0.toByte()) return
+                    val text = bytes.utf8()
+                    if (ptyCursorControlRegex.matches(text)) return
+                    val clean = ptyLeadingCursorRegex.replaceFirst(text, "")
+                    if (clean.isNotEmpty()) appendPtyChunk(ptyId, clean)
                 }
 
                 override fun onClosing(webSocket: okhttp3.WebSocket, code: Int, reason: String) {

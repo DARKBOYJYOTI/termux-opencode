@@ -83,6 +83,26 @@ class StandaloneRuntime(private val context: Context) {
         .followRedirects(true)
         .build()
 
+    @Volatile
+    private var activeProcess: Process? = null
+    @Volatile
+    private var activeCall: okhttp3.Call? = null
+    @Volatile
+    private var cancelled = false
+
+    fun cancelActiveOperation() {
+        cancelled = true
+        runCatching { activeCall?.cancel() }
+        activeCall = null
+        runCatching { activeProcess?.destroy() }
+        runCatching { activeProcess?.destroyForcibly() }
+        activeProcess = null
+    }
+
+    private fun checkNotCancelled() {
+        if (cancelled) throw java.util.concurrent.CancellationException("Cancelled by user")
+    }
+
     val rootfsDir: File get() = File(context.filesDir, "rootfs")
     val usrDir: File get() = File(rootfsDir, "usr")
     val homeDir: File get() = File(rootfsDir, "home")
@@ -192,72 +212,107 @@ class StandaloneRuntime(private val context: Context) {
         extraEnv: Map<String, String> = emptyMap(),
         onLine: (String) -> Unit = {},
     ): Int = withContext(Dispatchers.IO) {
+        checkNotCancelled()
         val pb = buildProotProcess(
             command = listOf("$TERMUX_PREFIX_VIRTUAL/bin/bash", "-lc", shellCmd),
             extraEnv = extraEnv,
         )
         val proc = pb.start()
-        BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
-            var line: String?
-            while (reader.readLine().also { line = it } != null) {
-                line?.let(onLine)
+        activeProcess = proc
+        try {
+            BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    if (cancelled) {
+                        runCatching { proc.destroyForcibly() }
+                        break
+                    }
+                    line?.let(onLine)
+                }
             }
+            val code = proc.waitFor()
+            checkNotCancelled()
+            code
+        } finally {
+            if (activeProcess === proc) activeProcess = null
         }
-        proc.waitFor()
     }
 
     suspend fun bootstrapAndSetup(
         selectedPackages: List<String>,
         onProgress: (step: String, progress: Float, log: String) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        cancelled = false
         runCatching {
             if (!isProotAvailable()) {
                 error("Embedded proot runtime is missing from this APK build.")
             }
 
             if (!isBootstrapped()) {
-                onProgress("Resolving latest Termux bootstrap...", 0.05f, "Fetching termux-packages latest release...")
+                checkNotCancelled()
+                onProgress("Resolving latest Termux bootstrap...", 0.04f, "Fetching termux-packages latest release...")
                 val bootstrapUrl = fetchLatestReleaseAssetUrl(
                     apiUrl = TERMUX_BOOTSTRAP_RELEASE_API,
                     assetMatcher = { it == "bootstrap-aarch64.zip" },
                 ) ?: error("Could not find bootstrap-aarch64.zip in Termux releases")
 
                 val zipFile = File(context.cacheDir, "bootstrap-aarch64.zip")
-                onProgress("Downloading Termux bootstrap...", 0.12f, "Downloading $bootstrapUrl")
+                onProgress("Downloading Termux bootstrap...", 0.08f, "Downloading $bootstrapUrl")
                 downloadFile(bootstrapUrl, zipFile) { dlPct ->
-                    onProgress("Downloading Termux bootstrap...", 0.12f + dlPct * 0.28f, "")
+                    onProgress("Downloading Termux bootstrap...", 0.08f + dlPct * 0.24f, "")
                 }
 
-                onProgress("Extracting Termux environment...", 0.42f, "Extracting bootstrap archive...")
+                checkNotCancelled()
+                onProgress("Extracting Termux environment...", 0.34f, "Extracting bootstrap archive...")
                 extractTermuxBootstrap(zipFile)
                 zipFile.delete()
                 ensureDnsConfig()
-                onProgress("Termux bootstrap ready", 0.55f, "Bootstrap extracted successfully.")
+                configureCloudflareMirror()
+                onProgress("Configured Cloudflare mirror", 0.42f, "Set apt repo -> packages-cf.termux.dev")
             } else {
-                onProgress("Termux base already installed", 0.50f, "Reusing existing Termux bootstrap.")
+                configureCloudflareMirror()
+                onProgress("Termux base already installed", 0.40f, "Using Cloudflare Termux mirror (packages-cf.termux.dev).")
             }
 
             setupStorageSymlinks()
+            checkNotCancelled()
 
-            // Install latest OpenCode release from GitHub
-            onProgress("Downloading latest OpenCode...", 0.60f, "Checking DARKBOYJYOTI/termux-opencode latest release...")
-            installLatestOpenCodeInternal { line ->
-                onProgress("Installing OpenCode...", 0.72f, line)
+            // Safe non-interactive apt-get update & upgrade using Cloudflare mirror (zero prompts, keeps conffiles)
+            onProgress("Updating & upgrading Termux packages...", 0.46f, "apt-get update && apt-get upgrade -y (Cloudflare CDN)...")
+            val upgradeCode = runInProot(
+                "DEBIAN_FRONTEND=noninteractive apt-get update -y </dev/null && " +
+                    "DEBIAN_FRONTEND=noninteractive apt-get upgrade -y " +
+                    "-o Dpkg::Options::=\"--force-confdef\" " +
+                    "-o Dpkg::Options::=\"--force-confold\" </dev/null"
+            ) { line ->
+                onProgress("Upgrading base packages...", 0.56f, line)
+            }
+            if (upgradeCode != 0) {
+                onProgress("Base upgrade finished (code $upgradeCode)", 0.58f, "Continuing setup...")
             }
 
+            checkNotCancelled()
+            // Install latest OpenCode release from GitHub
+            onProgress("Downloading latest OpenCode...", 0.62f, "Checking DARKBOYJYOTI/termux-opencode latest release...")
+            installLatestOpenCodeInternal { line ->
+                onProgress("Installing OpenCode...", 0.74f, line)
+            }
+
+            checkNotCancelled()
             // Install selected Termux packages
             val cleanPkgs = selectedPackages.map { it.trim() }.filter { it.isNotBlank() }.distinct()
             if (cleanPkgs.isNotEmpty()) {
-                onProgress("Installing dev tools (${cleanPkgs.size})...", 0.78f, "apt-get update && apt-get install ${cleanPkgs.joinToString(" ")}")
+                onProgress("Installing dev tools (${cleanPkgs.size})...", 0.80f, "apt-get install -y ${cleanPkgs.joinToString(" ")}")
                 val pkgList = cleanPkgs.joinToString(" ")
                 val code = runInProot(
-                    "DEBIAN_FRONTEND=noninteractive apt-get update -y && " +
-                        "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $pkgList"
+                    "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends " +
+                        "-o Dpkg::Options::=\"--force-confdef\" " +
+                        "-o Dpkg::Options::=\"--force-confold\" $pkgList </dev/null"
                 ) { line ->
-                    onProgress("Installing dev tools...", 0.85f, line)
+                    onProgress("Installing dev tools...", 0.90f, line)
                 }
                 if (code != 0) {
-                    onProgress("Packages finished with warnings (exit $code)", 0.95f, "Some optional packages exited with code $code")
+                    onProgress("Packages finished with warnings (exit $code)", 0.96f, "Some optional packages exited with code $code")
                 }
             }
 
@@ -266,8 +321,10 @@ class StandaloneRuntime(private val context: Context) {
     }
 
     suspend fun installLatestOpenCode(onLog: (String) -> Unit = {}): Result<String> = withContext(Dispatchers.IO) {
+        cancelled = false
         runCatching {
             if (!isBootstrapped()) error("Termux environment is not installed yet.")
+            configureCloudflareMirror()
             installLatestOpenCodeInternal(onLog)
         }
     }
@@ -406,6 +463,17 @@ class StandaloneRuntime(private val context: Context) {
         }
     }
 
+    /** Configure Termux APT to use the fast Cloudflare-cached mirror. */
+    private fun configureCloudflareMirror() {
+        val aptDir = File(usrDir, "etc/apt")
+        aptDir.mkdirs()
+        val sources = File(aptDir, "sources.list")
+        sources.writeText(
+            "# Official Termux Cloudflare-cached repository\n" +
+                "deb https://packages-cf.termux.dev/apt/termux-main stable main\n"
+        )
+    }
+
     private fun fetchLatestReleaseAssetUrl(
         apiUrl: String,
         assetMatcher: (String) -> Boolean,
@@ -439,27 +507,35 @@ class StandaloneRuntime(private val context: Context) {
     }
 
     private fun downloadFile(url: String, dest: File, onProgress: (Float) -> Unit) {
+        checkNotCancelled()
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", "OpenCode-Android-Standalone")
             .build()
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("Download failed: HTTP ${resp.code}")
-            val body = resp.body ?: error("Empty download body")
-            val total = body.contentLength().coerceAtLeast(1L)
-            var downloaded = 0L
-            dest.parentFile?.mkdirs()
-            body.byteStream().use { input ->
-                FileOutputStream(dest).use { output ->
-                    val buf = ByteArray(32 * 1024)
-                    var n: Int
-                    while (input.read(buf).also { n = it } != -1) {
-                        output.write(buf, 0, n)
-                        downloaded += n
-                        onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+        val call = http.newCall(req)
+        activeCall = call
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) error("Download failed: HTTP ${resp.code}")
+                val body = resp.body ?: error("Empty download body")
+                val total = body.contentLength().coerceAtLeast(1L)
+                var downloaded = 0L
+                dest.parentFile?.mkdirs()
+                body.byteStream().use { input ->
+                    FileOutputStream(dest).use { output ->
+                        val buf = ByteArray(32 * 1024)
+                        var n: Int
+                        while (input.read(buf).also { n = it } != -1) {
+                            checkNotCancelled()
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                        }
                     }
                 }
             }
+        } finally {
+            if (activeCall === call) activeCall = null
         }
     }
 

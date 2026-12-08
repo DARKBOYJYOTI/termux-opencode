@@ -38,7 +38,7 @@ data class ServerProfile(
 
 fun normalizeServerUrl(raw: String): String {
     val trimmed = raw.trim().trimEnd('/')
-    if (trimmed.isEmpty()) return "http://127.0.0.1:4096"
+    if (trimmed.isEmpty()) return "http://127.0.0.1:4097"
     return if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
         trimmed
     } else {
@@ -46,7 +46,7 @@ fun normalizeServerUrl(raw: String): String {
     }
 }
 
-fun extractPortFromUrl(url: String, fallback: Int = 4096): Int {
+fun extractPortFromUrl(url: String, fallback: Int = 4097): Int {
     return runCatching {
         val uri = URI(normalizeServerUrl(url))
         if (uri.port > 0) uri.port
@@ -61,15 +61,15 @@ fun isLocalhostUrl(url: String): Boolean {
 }
 
 data class UserSettings(
-    val serverUrl: String = "http://127.0.0.1:4096",
-    val serverPort: Int = 4096,
+    val serverUrl: String = "http://127.0.0.1:4097",
+    val serverPort: Int = 4097,
     val serverPassword: String = "",
     val workingDirectory: String = "",
     val servers: List<ServerProfile> = listOf(
         ServerProfile(
             id = LOCAL_TERMUX_SERVER_ID,
-            name = "Termux (Local)",
-            url = "http://127.0.0.1:4096",
+            name = "OpenCode (Built-in)",
+            url = "http://127.0.0.1:4097",
             isTermuxLocal = true,
             isPinned = true,
         )
@@ -114,7 +114,7 @@ class AppPrefs(private val context: Context) {
     }
 
     private fun resolveServers(p: Preferences): Triple<List<ServerProfile>, String, String> {
-        val legacyPort = p[Keys.SERVER_PORT] ?: 4096
+        val legacyPort = p[Keys.SERVER_PORT] ?: 4097
         val legacyUrl = normalizeServerUrl(p[Keys.SERVER_URL] ?: "http://127.0.0.1:$legacyPort")
         val legacyPass = p[Keys.SERVER_PASSWORD] ?: ""
         val legacyDir = p[Keys.WORKING_DIR] ?: ""
@@ -130,7 +130,7 @@ class AppPrefs(private val context: Context) {
                 listOf(
                     ServerProfile(
                         id = LOCAL_TERMUX_SERVER_ID,
-                        name = "Termux (Local)",
+                        name = "OpenCode (Built-in)",
                         url = legacyUrl,
                         password = legacyPass,
                         workingDirectory = legacyDir,
@@ -142,8 +142,8 @@ class AppPrefs(private val context: Context) {
                 listOf(
                     ServerProfile(
                         id = LOCAL_TERMUX_SERVER_ID,
-                        name = "Termux (Local)",
-                        url = "http://127.0.0.1:4096",
+                        name = "OpenCode (Built-in)",
+                        url = "http://127.0.0.1:4097",
                         isTermuxLocal = true,
                         isPinned = true,
                     ),
