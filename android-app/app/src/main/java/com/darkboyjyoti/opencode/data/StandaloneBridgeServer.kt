@@ -187,6 +187,11 @@ class StandaloneBridgeServer(private val context: Context) {
                     pathOnly == "/sms" && method == "GET" -> handleSmsRead(s, q)
                     pathOnly == "/sms" && method == "POST" -> handleSmsSend(s, q, bodyText)
                     pathOnly == "/call" -> handleCall(s, q, bodyText)
+                    pathOnly == "/media" -> handleMedia(s, q)
+                    pathOnly == "/calendar" && method == "GET" -> handleCalendarRead(s, q)
+                    pathOnly == "/calendar" && method == "POST" -> handleCalendarAdd(s, q, bodyText)
+                    pathOnly == "/dnd" -> handleDnd(s, q)
+                    pathOnly == "/termux" -> handleTermuxRun(s, q, bodyText)
                     else -> writeResponse(s, 404, "Not Found")
                 }
             }
@@ -764,6 +769,165 @@ class StandaloneBridgeServer(private val context: Context) {
         val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:${Uri.encode(number)}"))
         val ok = AiPermissionManager.startActivitySafely(context, intent)
         writeResponse(s, if (ok) 200 else 500, if (ok) "Calling $number" else "Failed to place call")
+    }
+
+    private fun handleMedia(s: Socket, q: Map<String, String>) {
+        val action = q["action"]?.lowercase() ?: "toggle"
+        val keyCode = when (action) {
+            "play" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> android.view.KeyEvent.KEYCODE_MEDIA_PAUSE
+            "next" -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+            "prev", "previous" -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> android.view.KeyEvent.KEYCODE_MEDIA_STOP
+            else -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        }
+        if (!checkGate(s, AiCapability.MEDIA_CONTROL, "Media Playback Control", "Action: $action")) return
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, keyCode))
+        am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, keyCode))
+        writeResponse(s, 200, "Media $action sent")
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleCalendarRead(s: Socket, q: Map<String, String>) {
+        val days = q["days"]?.toLongOrNull()?.coerceIn(1L, 90L) ?: 7L
+        if (!checkGate(s, AiCapability.CALENDAR_EVENTS, "Read Calendar Events", "Upcoming $days day(s)", requireSystemPerm = true)) return
+        val now = System.currentTimeMillis()
+        val end = now + days * 24L * 3600L * 1000L
+        val uri = android.provider.CalendarContract.Instances.CONTENT_URI.buildUpon()
+            .appendPath(now.toString())
+            .appendPath(end.toString())
+            .build()
+        val lines = mutableListOf<String>()
+        context.contentResolver.query(
+            uri,
+            arrayOf(
+                android.provider.CalendarContract.Instances.TITLE,
+                android.provider.CalendarContract.Instances.BEGIN,
+                android.provider.CalendarContract.Instances.END,
+                android.provider.CalendarContract.Instances.EVENT_LOCATION,
+            ),
+            null,
+            null,
+            "${android.provider.CalendarContract.Instances.BEGIN} ASC",
+        )?.use { c ->
+            while (c.moveToNext() && lines.size < 30) {
+                val title = c.getString(0).orEmpty()
+                val begin = c.getLong(1)
+                val endMs = c.getLong(2)
+                val loc = c.getString(3).orEmpty()
+                lines.add("$begin-$endMs\t$title" + if (loc.isNotBlank()) " @ $loc" else "")
+            }
+        }
+        writeResponse(s, 200, lines.joinToString("\n"))
+    }
+
+    private fun handleCalendarAdd(s: Socket, q: Map<String, String>, bodyText: String) {
+        val title = (q["title"]?.takeIf { it.isNotBlank() } ?: bodyText).trim()
+        if (title.isBlank()) {
+            writeResponse(s, 400, "Missing event title")
+            return
+        }
+        val startMs = q["start_ms"]?.toLongOrNull() ?: (System.currentTimeMillis() + 3600_000L)
+        val endMs = q["end_ms"]?.toLongOrNull() ?: (startMs + 3600_000L)
+        val desc = q["desc"]?.trim().orEmpty()
+        if (!checkGate(s, AiCapability.CALENDAR_EVENTS, "Add Calendar Event", title)) return
+        val intent = Intent(Intent.ACTION_INSERT).apply {
+            data = android.provider.CalendarContract.Events.CONTENT_URI
+            putExtra(android.provider.CalendarContract.Events.TITLE, title)
+            putExtra(android.provider.CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMs)
+            putExtra(android.provider.CalendarContract.EXTRA_EVENT_END_TIME, endMs)
+            if (desc.isNotBlank()) putExtra(android.provider.CalendarContract.Events.DESCRIPTION, desc)
+        }
+        val ok = AiPermissionManager.startActivitySafely(context, intent)
+        writeResponse(s, if (ok) 200 else 500, if (ok) "Opened calendar event editor" else "Failed to open calendar")
+    }
+
+    private fun handleDnd(s: Socket, q: Map<String, String>) {
+        val state = q["state"]?.lowercase() ?: "on"
+        val turnOn = state in setOf("on", "1", "true", "priority", "silent")
+        if (!checkGate(s, AiCapability.DND_CONTROL, "Do Not Disturb", if (turnOn) "Turn DND ON" else "Turn DND OFF", requireSystemPerm = true)) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val ok = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                nm.setInterruptionFilter(
+                    if (turnOn) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                    else NotificationManager.INTERRUPTION_FILTER_ALL
+                )
+                true
+            } else false
+        }.getOrDefault(false)
+        writeResponse(s, if (ok) 200 else 500, if (ok) "DND ${if (turnOn) "ON" else "OFF"}" else "Failed to set DND")
+    }
+
+    private fun handleTermuxRun(s: Socket, q: Map<String, String>, bodyText: String) {
+        if (!TermuxBridge.isTermuxInstalled(context)) {
+            writeResponse(s, 404, "Termux is not installed on this device.")
+            return
+        }
+        val script = (q["cmd"]?.takeIf { it.isNotBlank() } ?: bodyText).trim()
+        if (script.isBlank()) {
+            writeResponse(s, 400, "Missing Termux command")
+            return
+        }
+        if (!checkGate(s, AiCapability.TERMUX_RUN, "Run Command in Termux", script, requireSystemPerm = true)) return
+
+        val action = "com.darkboyjyoti.opencode.TERMUX_BRIDGE_${System.currentTimeMillis()}"
+        val appCtx = context.applicationContext
+        val latch = CountDownLatch(1)
+        val outRef = AtomicReference("")
+        val errRef = AtomicReference("")
+        val codeRef = AtomicInteger(-1)
+
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                runCatching { appCtx.unregisterReceiver(this) }
+                val bundle = intent?.getBundleExtra("result")
+                outRef.set(bundle?.getString("stdout").orEmpty())
+                errRef.set(bundle?.getString("stderr").orEmpty())
+                codeRef.set(bundle?.getInt("exitCode", -1) ?: -1)
+                latch.countDown()
+            }
+        }
+        val filter = IntentFilter(action)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            appCtx.registerReceiver(receiver, filter)
+        }
+        val callbackIntent = Intent(action).setPackage(appCtx.packageName)
+        val flags = android.app.PendingIntent.FLAG_ONE_SHOT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) android.app.PendingIntent.FLAG_MUTABLE else 0
+        val pi = android.app.PendingIntent.getBroadcast(appCtx, (System.currentTimeMillis() % 100000).toInt(), callbackIntent, flags)
+
+        val launched = TermuxBridge.runCommand(
+            context = appCtx,
+            script = script,
+            workDir = "/data/data/com.termux/files/home",
+            background = true,
+            label = "OpenCode AI",
+            pendingIntent = pi,
+        )
+        if (launched.isFailure) {
+            runCatching { appCtx.unregisterReceiver(receiver) }
+            writeResponse(s, 500, "Failed to invoke Termux: ${launched.exceptionOrNull()?.message}. Ensure allow-external-apps=true in ~/.termux/termux.properties.")
+            return
+        }
+        val completed = latch.await(45, TimeUnit.SECONDS)
+        if (!completed) {
+            runCatching { appCtx.unregisterReceiver(receiver) }
+            writeResponse(s, 504, "Termux command timed out (or allow-external-apps=true is not enabled in ~/.termux/termux.properties).")
+            return
+        }
+        val combined = buildString {
+            val o = outRef.get().trimEnd()
+            val e = errRef.get().trimEnd()
+            if (o.isNotBlank()) appendLine(o)
+            if (e.isNotBlank()) appendLine("stderr: $e")
+        }.trim()
+        val exitCode = codeRef.get()
+        writeResponse(s, if (exitCode == 0) 200 else 500, combined.ifBlank { "Exit code: $exitCode" })
     }
 
     private fun resolveDebianPathToAndroidFile(virtualPath: String): File {

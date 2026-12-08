@@ -43,6 +43,7 @@ enum class AndroidPermKind {
     RUNTIME,
     MANAGE_STORAGE,
     WRITE_SETTINGS,
+    NOTIFICATION_POLICY,
 }
 
 enum class AiCapability(
@@ -119,6 +120,14 @@ enum class AiCapability(
         risk = PermissionRisk.SAFE,
         defaultPolicy = PermissionPolicy.ASK,
     ),
+    MEDIA_CONTROL(
+        id = "media_control",
+        title = "Media Playback Control",
+        description = "Play, pause, resume, or skip tracks in your active Android music/media player.",
+        cliHint = "android-media play|pause|next|prev",
+        risk = PermissionRisk.SAFE,
+        defaultPolicy = PermissionPolicy.ASK,
+    ),
 
     // ── Medium Risk ───────────────────────────────────────────────
     OPEN_URLS(
@@ -191,6 +200,29 @@ enum class AiCapability(
         androidPermKind = AndroidPermKind.WRITE_SETTINGS,
         onboardingTitle = "Modify System Settings?",
         onboardingMessage = "Grant 'Modify system settings' in Android Settings so AI can change screen brightness, timeout, or auto-rotate when approved.",
+    ),
+    CALENDAR_EVENTS(
+        id = "calendar_events",
+        title = "Calendar Events",
+        description = "Read upcoming calendar events or open Android Calendar to create a new event.",
+        cliHint = "android-calendar-read, android-calendar-add",
+        risk = PermissionRisk.MEDIUM,
+        defaultPolicy = PermissionPolicy.ASK,
+        androidPermKind = AndroidPermKind.RUNTIME,
+        androidPermName = Manifest.permission.READ_CALENDAR,
+        onboardingTitle = "Allow Calendar Access?",
+        onboardingMessage = "Allow OpenCode to read upcoming calendar events when you approve a calendar request.",
+    ),
+    DND_CONTROL(
+        id = "dnd_control",
+        title = "Do Not Disturb (DND)",
+        description = "Toggle Android's Do Not Disturb mode on or off.",
+        cliHint = "android-dnd on|off",
+        risk = PermissionRisk.MEDIUM,
+        defaultPolicy = PermissionPolicy.ASK,
+        androidPermKind = AndroidPermKind.NOTIFICATION_POLICY,
+        onboardingTitle = "Allow Do Not Disturb Access?",
+        onboardingMessage = "Grant Do Not Disturb access in Android Settings so AI can silence or restore notifications when approved.",
     ),
 
     // ── High Risk ─────────────────────────────────────────────────
@@ -274,6 +306,18 @@ enum class AiCapability(
         onboardingTitle = "Allow Phone Calls?",
         onboardingMessage = "Allow OpenCode to place outgoing calls directly when you approve a call request.",
     ),
+    TERMUX_RUN(
+        id = "termux_run",
+        title = "Run Commands in Termux",
+        description = "Execute shell commands inside your installed Termux app via RUN_COMMAND and return stdout/stderr.",
+        cliHint = "android-termux <command>",
+        risk = PermissionRisk.HIGH,
+        defaultPolicy = PermissionPolicy.DENY,
+        androidPermKind = AndroidPermKind.RUNTIME,
+        androidPermName = TermuxBridge.RUN_COMMAND_PERMISSION,
+        onboardingTitle = "Allow Running Termux Commands?",
+        onboardingMessage = "Allow OpenCode to execute commands inside Termux when approved. Make sure 'allow-external-apps=true' is enabled in ~/.termux/termux.properties.",
+    ),
 }
 
 enum class ApprovalDecision {
@@ -345,6 +389,26 @@ object AiPermissionManager {
         return getPolicy(context, AiCapability.STORAGE_SDCARD) == PermissionPolicy.ALLOW_ALWAYS
     }
 
+    fun isCapabilityAvailable(context: Context, capability: AiCapability): Boolean {
+        return when (capability) {
+            AiCapability.TERMUX_RUN -> TermuxBridge.isTermuxInstalled(context)
+            else -> true
+        }
+    }
+
+    fun resetAllToDefaults(context: Context) {
+        init(context)
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        val defaults = AiCapability.entries.associateWith { cap ->
+            editor.putString(cap.id, cap.defaultPolicy.key)
+            cap.defaultPolicy
+        }
+        editor.apply()
+        _policies.value = defaults
+        runCatching { StandaloneRuntime(context.applicationContext).syncManagedAgentsSection() }
+    }
+
     fun setForegroundActivity(activity: Activity?) {
         foregroundActivityRef = activity?.let { WeakReference(it) }
     }
@@ -402,6 +466,12 @@ object AiPermissionManager {
                     Settings.System.canWrite(context)
                 } else true
             }
+            AndroidPermKind.NOTIFICATION_POLICY -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                    nm?.isNotificationPolicyAccessGranted == true
+                } else true
+            }
             AndroidPermKind.RUNTIME -> {
                 val perm = capability.androidPermName ?: return true
                 if (perm == Manifest.permission.POST_NOTIFICATIONS && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
@@ -435,6 +505,9 @@ object AiPermissionManager {
                     Settings.ACTION_MANAGE_WRITE_SETTINGS,
                     Uri.parse("package:${context.packageName}"),
                 )
+            }
+            AndroidPermKind.NOTIFICATION_POLICY -> {
+                Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
             }
             else -> {
                 Intent(

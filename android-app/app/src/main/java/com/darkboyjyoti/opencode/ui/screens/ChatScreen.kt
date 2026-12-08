@@ -826,7 +826,9 @@ fun ChatScreen(
                                 ) { index ->
                                     val msg = displayMessages[index]
                                     val isAnchoredUser = anchoredUserIdx >= 0 && index == anchoredUserIdx
-                                    val isAnchoredReply = anchoredUserIdx >= 0 && index == anchoredUserIdx + 1
+                                    val isAnchoredReply = anchoredUserIdx >= 0 &&
+                                        index == anchoredUserIdx + 1 &&
+                                        index == displayMessages.lastIndex
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()

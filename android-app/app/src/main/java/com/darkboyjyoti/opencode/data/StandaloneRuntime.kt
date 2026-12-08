@@ -727,6 +727,57 @@ _bridge_req -X POST --data-raw "${'$'}1" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/call
 """
         )
 
+        writeBin(
+            "android-media",
+            """#!/bin/sh
+ACT="${'$'}{1:-toggle}"
+$guard
+$curlHelper
+_bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/media?action=${'$'}ACT"
+"""
+        )
+
+        writeBin(
+            "android-calendar-read",
+            """#!/bin/sh
+DAYS="${'$'}{1:-7}"
+$guard
+$curlHelper
+_bridge_req "${'$'}OPENCODE_ANDROID_BRIDGE_URL/calendar?days=${'$'}DAYS"
+"""
+        )
+
+        writeBin(
+            "android-calendar-add",
+            """#!/bin/sh
+[ -z "${'$'}1" ] && { echo "Usage: android-calendar-add <title> [start_ms] [end_ms] [desc]" >&2; exit 1; }
+TITLE="${'$'}1"; START="${'$'}{2:-}"; END="${'$'}{3:-}"; DESC="${'$'}{4:-}"
+$guard
+$curlHelper
+_bridge_req -X POST -G --data-urlencode "title=${'$'}TITLE" --data-urlencode "start_ms=${'$'}START" --data-urlencode "end_ms=${'$'}END" --data-urlencode "desc=${'$'}DESC" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/calendar"
+"""
+        )
+
+        writeBin(
+            "android-dnd",
+            """#!/bin/sh
+STATE="${'$'}{1:-on}"
+$guard
+$curlHelper
+_bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/dnd?state=${'$'}STATE"
+"""
+        )
+
+        writeBin(
+            "android-termux",
+            """#!/bin/sh
+[ -z "${'$'}1" ] && { echo "Usage: android-termux <shell-command>" >&2; exit 1; }
+$guard
+$curlHelper
+_bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/termux"
+"""
+        )
+
         listOf("open", "termux-open", "termux-open-url").forEach { alias ->
             val link = File(localBin, alias)
             runCatching {
@@ -742,7 +793,7 @@ _bridge_req -X POST --data-raw "${'$'}1" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/call
         AiPermissionManager.init(context)
         val sdcardOn = AiPermissionManager.isSdcardEnabled(context)
         val enabledLines = AiCapability.entries
-            .filter { !it.isToggleOnly }
+            .filter { !it.isToggleOnly && AiPermissionManager.isCapabilityAvailable(context, it) }
             .mapNotNull { cap ->
                 when (AiPermissionManager.getPolicy(context, cap)) {
                     PermissionPolicy.ALLOW_ALWAYS -> "  - `${cap.cliHint}` — ${cap.title} (Allowed)"

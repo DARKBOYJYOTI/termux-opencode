@@ -280,7 +280,8 @@ fun AndroidPermissionOnboardingDialog(
                 val label = when {
                     permanentlyDenied -> "Open Settings"
                     capability.androidPermKind == AndroidPermKind.MANAGE_STORAGE ||
-                        capability.androidPermKind == AndroidPermKind.WRITE_SETTINGS -> "Open Settings"
+                        capability.androidPermKind == AndroidPermKind.WRITE_SETTINGS ||
+                        capability.androidPermKind == AndroidPermKind.NOTIFICATION_POLICY -> "Open Settings"
                     else -> "Allow Permission"
                 }
                 Text(label)
@@ -313,6 +314,7 @@ fun AiPermissionsModal(
     var sdcardChanged by remember { mutableStateOf(false) }
     var onboardingTarget by remember { mutableStateOf<Pair<AiCapability, PermissionPolicy>?>(null) }
     var permanentlyDenied by remember { mutableStateOf(false) }
+    var confirmResetDefaults by remember { mutableStateOf(false) }
 
     // Re-check OS permissions when returning from Android Settings
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
@@ -423,7 +425,9 @@ fun AiPermissionsModal(
 
             listOf(PermissionRisk.SAFE, PermissionRisk.MEDIUM, PermissionRisk.HIGH).forEach { risk ->
                 val accent = riskColor(risk)
-                val caps = AiCapability.entries.filter { it.risk == risk }
+                val caps = AiCapability.entries.filter {
+                    it.risk == risk && AiPermissionManager.isCapabilityAvailable(ctx, it)
+                }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -579,6 +583,45 @@ fun AiPermissionsModal(
                 }
             }
         }
+
+        OutlinedButton(
+            onClick = { confirmResetDefaults = true },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
+        ) {
+            Text("Reset All Permissions to Default")
+        }
+    }
+
+    if (confirmResetDefaults) {
+        AlertDialog(
+            onDismissRequest = { confirmResetDefaults = false },
+            containerColor = colors.surfaceVariant,
+            title = { Text("Reset AI Permissions?") },
+            text = {
+                Text(
+                    text = "This resets all AI bridge permissions to safe defaults (Medium Risk → Ask, High Risk → Deny, /sdcard → Off) and updates AGENTS.md.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val wasSdcard = AiPermissionManager.isSdcardEnabled(ctx)
+                        AiPermissionManager.resetAllToDefaults(ctx)
+                        if (wasSdcard) sdcardChanged = true
+                        confirmResetDefaults = false
+                        android.widget.Toast.makeText(ctx, "AI permissions reset to defaults", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CoralError, contentColor = Color.White),
+                ) { Text("Reset") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmResetDefaults = false }) { Text("Cancel") }
+            },
+        )
     }
 
     onboardingTarget?.let { (cap, desiredPolicy) ->
