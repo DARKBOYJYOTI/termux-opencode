@@ -105,6 +105,11 @@ BIN_NAME="opencode"
 # handling, the runtime lives under lib/opencode2/runtime/.
 install -D -m755 "$NATIVE_BIN" "$DEB_ROOT$PREFIX/lib/opencode2/runtime/opencode"
 install -D -m755 "$ROOT_DIR/scripts/opencode-launcher.sh" "$DEB_ROOT$PREFIX/bin/opencode"
+PTY_LIB="${PTY_LIB:-$TRANSPLANT_ROOT/pty/librust_pty.so}"
+if [[ -f "$PTY_LIB" ]]; then
+	install -D -m755 "$PTY_LIB" "$DEB_ROOT$PREFIX/lib/opencode2/runtime/librust_pty.so"
+	echo "Packaged bionic librust_pty.so (native /api/pty support)"
+fi
 # The `opencode upgrade` subcommand is served by the launcher from the shipped
 # installer — it installs this repository's releases, never upstream's.
 [[ -f "$ROOT_DIR/install.sh" ]] || {

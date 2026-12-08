@@ -11,7 +11,7 @@ on:
       version:
         description: "Upstream v2 OpenCode version"
         required: true
-        default: "2.4.5"
+        default: "2.4.6"
         type: string
       pkg_sha1:
         description: "Optional SHA-1 for @opencode/cli-linux-arm64 tarball (auto-pinned for 2.4.5)"
@@ -77,6 +77,16 @@ jobs:
           WORKDIR: ${{ env.CACHE_ROOT }}/opentui-build
           STRIP_BIN: aarch64-linux-gnu-strip
         run: tools/transplant/build-libopentui-0.9.13.sh
+
+      - name: Build bionic librust_pty.so (native /api/pty)
+        run: |
+          mkdir -p artifacts/transplant/pty
+          CC="$CACHE_ROOT/ndk/android-ndk-$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang"
+          "$CC" -shared -fPIC -O2 -Wall -Wextra -pthread \
+            patches/pty/bun_pty_bionic.c \
+            -o artifacts/transplant/pty/librust_pty.so
+          aarch64-linux-gnu-strip --strip-unneeded artifacts/transplant/pty/librust_pty.so
+          ls -lh artifacts/transplant/pty/librust_pty.so
 
       - name: Fetch Android Bun base ${{ env.BUN_VERSION }}
         run: |
