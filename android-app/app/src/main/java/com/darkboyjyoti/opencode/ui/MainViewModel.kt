@@ -953,9 +953,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             "session.text.ended" -> {
-                if (evSessionId == currentId && currentId != null) {
-                    scheduleMessageRefresh(currentId, clearStreamAfterLoad = true)
-                }
+                // Do not trigger a premature mid-turn reload here; session.execution.succeeded /
+                // session.idle arrives right after with final token/duration stats for ONE atomic swap.
             }
             "session.reasoning.delta" -> {
                 if (evSessionId == currentId) {
@@ -1169,29 +1168,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (markIdleAfterLoad) pendingMarkIdleSessionId = sessionId
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            // Coalesce bursty end-of-turn SSE events (text.ended + execution.succeeded + idle)
-            // into ONE single loadMessages() fetch instead of 2-3 back-to-back reloads.
-            delay(240)
-            loadMessages(sessionId)
+            // Coalesce bursty end-of-turn SSE events into ONE single fetch + ONE atomic state swap
+            // so the UI never flickers across 2-3 intermediate frames!
+            delay(220)
+            val msgs = runCatching { api.getSessionMessages(sessionId) }.getOrNull()
+            val sessionForms = runCatching { api.listPendingForms(sessionId) }.getOrNull()
             val isSameSession = _state.value.currentSession?.id == sessionId
             val shouldMarkIdle = pendingMarkIdleSessionId == sessionId
             if (shouldMarkIdle) pendingMarkIdleSessionId = null
+            val hasPersistedAssistant = (msgs ?: _state.value.messages).lastOrNull()?.type == "assistant"
             val shouldClearStream = pendingStreamClear && isSameSession && (
-                shouldMarkIdle ||
-                    _state.value.messages.lastOrNull()?.type == "assistant" ||
-                    sessionId !in _state.value.activeSessionIds
+                shouldMarkIdle || hasPersistedAssistant || sessionId !in _state.value.activeSessionIds
             )
             if (shouldClearStream) {
                 pendingStreamClear = false
                 _liveStream.value = "" to ""
             }
-            if (shouldClearStream || shouldMarkIdle) {
+            if (isSameSession && (msgs != null || shouldClearStream || shouldMarkIdle)) {
                 _state.update { st ->
-                    st.copy(
-                        activeSessionIds = if (shouldMarkIdle) st.activeSessionIds - sessionId else st.activeSessionIds,
-                        streamingText = if (shouldClearStream) "" else st.streamingText,
-                        streamingReasoning = if (shouldClearStream) "" else st.streamingReasoning,
-                    )
+                    val updatedForms = if (sessionForms != null) {
+                        st.pendingForms.filterNot { it.sessionID == sessionId } + sessionForms
+                    } else {
+                        st.pendingForms
+                    }
+                    val nextActive = if (shouldMarkIdle) st.activeSessionIds - sessionId else st.activeSessionIds
+                    val nextMsgs = if (msgs != null) {
+                        val lastLocal = st.messages.lastOrNull()
+                        if (
+                            lastLocal != null &&
+                            lastLocal.id.startsWith("local_") &&
+                            sessionId in nextActive &&
+                            msgs.size < st.messages.size
+                        ) {
+                            msgs + lastLocal
+                        } else {
+                            msgs
+                        }
+                    } else {
+                        st.messages
+                    }
+                    val nextStreamText = if (shouldClearStream) "" else st.streamingText
+                    val nextStreamReas = if (shouldClearStream) "" else st.streamingReasoning
+                    if (
+                        st.messages == nextMsgs &&
+                        st.pendingForms == updatedForms &&
+                        st.activeSessionIds == nextActive &&
+                        st.streamingText == nextStreamText &&
+                        st.streamingReasoning == nextStreamReas
+                    ) {
+                        st
+                    } else {
+                        st.copy(
+                            messages = nextMsgs,
+                            pendingForms = updatedForms,
+                            activeSessionIds = nextActive,
+                            streamingText = nextStreamText,
+                            streamingReasoning = nextStreamReas,
+                        )
+                    }
                 }
             }
         }
@@ -2124,6 +2158,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val activeShellRunIds = mutableMapOf<String, String>()
     private var ptyUnsupportedOnServer = false
     private var terminalInitJob: Job? = null
+    private var terminalCols = 64
+    private var terminalRows = 28
 
     private fun formatPromptDir(rawDir: String): String {
         val d = rawDir.trim().trimEnd('/', '\\')
@@ -2246,10 +2282,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resizeActivePty(cols: Int, rows: Int) {
+        if (cols >= 20) terminalCols = cols
+        if (rows >= 8) terminalRows = rows
         val ptyId = _state.value.activePtyId ?: return
         if (ptyId.startsWith("shell_")) return
         viewModelScope.launch {
-            api.resizePty(ptyId, cols = cols, rows = rows, directory = effectiveDir())
+            api.resizePty(ptyId, cols = terminalCols, rows = terminalRows, directory = effectiveDir())
         }
     }
 
@@ -2596,13 +2634,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 //   (aliases like `la`, functions like `z`/zoxide, dircolors, and 256-color/truecolor)
                 // - Strips any startup clear/MOTD emitted before startMarker
                 // - Never prints "exit" (lets bash finish naturally without an explicit exit command)
+                val cols = terminalCols.coerceAtLeast(20)
+                val rows = terminalRows.coerceAtLeast(8)
                 val innerScript = buildString {
+                    append("stty cols ").append(cols).append(" rows ").append(rows).append(" 2>/dev/null || true\n")
                     append("printf '%s\\n' '").append(startMarker).append("'\n")
                     append(cmd).append('\n')
                     append("printf '\\n%s%s\\n' '").append(pwdMarker).append("' \"\$PWD\"\n")
                 }
                 val escapedInner = innerScript.replace("'", "'\"'\"'")
-                val envPrefix = "TERM=xterm-256color COLORTERM=truecolor CLICOLOR=1 CLICOLOR_FORCE=1 FORCE_COLOR=1 _ZO_DOCTOR=0"
+                val envPrefix = "TERM=xterm-256color COLORTERM=truecolor COLUMNS=$cols LINES=$rows CLICOLOR=1 CLICOLOR_FORCE=1 FORCE_COLOR=1 _ZO_DOCTOR=0"
                 val bashCall = "bash -ic '$escapedInner'"
                 val escapedBashCall = bashCall.replace("'", "'\"'\"'")
                 "if command -v script >/dev/null 2>&1 && command -v bash >/dev/null 2>&1; then " +

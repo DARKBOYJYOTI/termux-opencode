@@ -182,6 +182,7 @@ import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
 import com.darkboyjyoti.opencode.ui.theme.VioletSkill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -416,11 +417,12 @@ fun ChatScreen(
         }
     }
 
-    // Pace rapid SSE token updates (~45ms cadence) from dedicated liveStream flow (zero MainActivity/Drawer recomposition!)
+    // Pace rapid SSE token updates (~45ms cadence) using collectLatest so clearing liveStream ("" to "")
+    // cancels any pending delay immediately in 0ms (zero stale-text flicker on turn completion!).
     var pacedStreamingText by remember(state.currentSession?.id) { mutableStateOf("") }
     var pacedStreamingReasoning by remember(state.currentSession?.id) { mutableStateOf("") }
     LaunchedEffect(state.currentSession?.id) {
-        vm.liveStream.collect { (txt, reas) ->
+        vm.liveStream.collectLatest { (txt, reas) ->
             if (txt.isEmpty() && reas.isEmpty()) {
                 pacedStreamingText = ""
                 pacedStreamingReasoning = ""
@@ -698,23 +700,29 @@ fun ChatScreen(
                                     )
                                 } else {
                                     val last = baseMessages.last()
+                                    val persistedReas = last.parts.filterIsInstance<ChatPart.Reasoning>().joinToString("") { it.text }.trim()
+                                    val persistedTxt = last.parts.filterIsInstance<ChatPart.Text>().joinToString("") { it.text }.trim()
                                     val extraParts = buildList {
+                                        val liveReasTrim = pacedStreamingReasoning.trim()
                                         if (
-                                            pacedStreamingReasoning.isNotEmpty() &&
-                                            last.parts.none { it is ChatPart.Reasoning && it.text.trim() == pacedStreamingReasoning.trim() }
+                                            liveReasTrim.isNotEmpty() &&
+                                            persistedReas != liveReasTrim &&
+                                            !persistedReas.contains(liveReasTrim)
                                         ) {
                                             add(ChatPart.Reasoning(pacedStreamingReasoning))
                                         }
+                                        val liveTxtTrim = pacedStreamingText.trim()
                                         if (
-                                            pacedStreamingText.isNotEmpty() &&
-                                            last.parts.none { it is ChatPart.Text && it.text.trim() == pacedStreamingText.trim() }
+                                            liveTxtTrim.isNotEmpty() &&
+                                            persistedTxt != liveTxtTrim &&
+                                            !persistedTxt.contains(liveTxtTrim)
                                         ) {
                                             add(ChatPart.Text(pacedStreamingText))
                                         }
                                     }
                                     baseMessages.dropLast(1) + last.copy(
                                         parts = last.parts + extraParts,
-                                        isStreaming = true,
+                                        isStreaming = state.isCurrentSessionBusy,
                                     )
                                 }
                             }
@@ -2127,6 +2135,14 @@ private fun summarizeStepGroup(steps: List<ChatPart>): Pair<String, String?> {
         val title = if (!preview.isNullOrBlank()) "${runningTool.name} · $preview" else runningTool.name
         return title to null
     }
+    val failedTools = tools.filter { it.status == "error" }
+    if (failedTools.isNotEmpty()) {
+        val lastFailed = failedTools.last()
+        val preview = extractToolPreview(lastFailed.name, lastFailed.inputSummary)
+        val title = if (!preview.isNullOrBlank()) "${lastFailed.name} failed · $preview" else "${lastFailed.name} failed"
+        val badge = if (failedTools.size > 1) "· +${failedTools.size - 1} failed" else null
+        return title to badge
+    }
     val reasoningList = steps.filterIsInstance<ChatPart.Reasoning>()
     val headline = reasoningList.firstNotNullOfOrNull { extractReasoningHeadline(it.text) }
     if (headline != null) {
@@ -2620,7 +2636,18 @@ private fun MessageItem(
             val hasSteps = allSteps.isNotEmpty()
             val hasHeaderSteps = hasSteps && !isDeepInterleaved
             val hasNormalTextReply = textParts.isNotEmpty()
-            val stepsHasError = allSteps.filterIsInstance<ChatPart.ToolCall>().any { it.status == "error" }
+            val failedTools = remember(allSteps) {
+                allSteps.filterIsInstance<ChatPart.ToolCall>().filter { it.status == "error" }
+            }
+            val failedToolLabel = remember(failedTools) {
+                if (failedTools.isEmpty()) null
+                else {
+                    val last = failedTools.last()
+                    if (failedTools.size == 1) "${last.name} failed"
+                    else "${last.name} failed (+${failedTools.size - 1})"
+                }
+            }
+            val stepsHasError = failedTools.isNotEmpty()
             val stepsHasRunningTool = allSteps.filterIsInstance<ChatPart.ToolCall>().any { it.status == "running" || it.status == "streaming" }
             val stepsStateKey = msg.id
             // Auto-expand disabled: always starts collapsed, expands cleanly only when user taps the header
@@ -2654,9 +2681,10 @@ private fun MessageItem(
                 }
             }
             val isWorking = msg.isStreaming || stepsHasRunningTool
-            val rightStatusText = remember(liveActivityLabel, stepsCountLabel, isDeepInterleaved) {
+            val rightStatusText = remember(liveActivityLabel, failedToolLabel, stepsCountLabel, isDeepInterleaved) {
                 when {
                     liveActivityLabel != null -> "($liveActivityLabel)"
+                    !isDeepInterleaved && failedToolLabel != null -> "· $failedToolLabel"
                     !isDeepInterleaved && stepsCountLabel != null -> "· $stepsCountLabel"
                     else -> null
                 }
@@ -2692,7 +2720,7 @@ private fun MessageItem(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(if (stepsHasError) CoralError else colors.primary)
+                            .background(colors.primary)
                     )
                     Text(
                         text = msg.agent ?: "opencode",

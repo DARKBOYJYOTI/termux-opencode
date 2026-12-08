@@ -342,7 +342,7 @@ fun TerminalScreen(
             }
         }
 
-        // Ultra-Clean Minimal Terminal Header (Sessions live in the Termux-style Sidebar!)
+        // Ultra-Clean Minimal Terminal Header (≡ opens Terminal Sessions Sidebar directly!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -356,10 +356,10 @@ fun TerminalScreen(
                     .size(32.dp)
                     .clip(CircleShape)
                     .background(TermKeyBg)
-                    .clickable(onClick = onOpenDrawer),
+                    .clickable { showSessionsSidebar = true },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Menu, "Menu", tint = TermTextDefault, modifier = Modifier.size(17.dp))
+                Icon(Icons.Rounded.Menu, "Terminal Sessions", tint = TermTextDefault, modifier = Modifier.size(17.dp))
             }
 
             // Sessions Sidebar Trigger ([1] / count)
