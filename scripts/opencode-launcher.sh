@@ -285,4 +285,9 @@ if [ "$_cmd" = "uninstall" ]; then
 	exit 0
 fi
 
+_pty_lib="$(dirname "$RT")/librust_pty.so"
+if [ -z "${BUN_PTY_LIB:-}" ] && [ -f "$_pty_lib" ]; then
+	export BUN_PTY_LIB="$_pty_lib"
+fi
+
 exec "$RT" "$@"
