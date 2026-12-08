@@ -108,7 +108,14 @@ fun TerminalScreen(
     val defaultTextSizePx = remember(context) {
         (12f * context.resources.displayMetrics.density).toInt().coerceIn(24, 38)
     }
-    var textSizePx by remember { mutableIntStateOf(defaultTextSizePx) }
+    val persistedTextSize = state.settings.terminalFontSizePx.takeIf { it in 20..60 }
+    var textSizePx by remember { mutableIntStateOf(persistedTextSize ?: defaultTextSizePx) }
+    var lastAppliedTextSizePx by remember { mutableIntStateOf(textSizePx) }
+    LaunchedEffect(persistedTextSize) {
+        if (persistedTextSize != null && persistedTextSize != textSizePx) {
+            textSizePx = persistedTextSize
+        }
+    }
     var scaleFactor by remember { mutableFloatStateOf(1f) }
 
     var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }
@@ -245,10 +252,13 @@ fun TerminalScreen(
         object : TerminalViewClient {
             override fun onScale(scale: Float): Float {
                 if (scale < 0.9f || scale > 1.1f) {
-                    val next = (textSizePx * scale).toInt().coerceIn(22, 58)
+                    val step = if (scale > 1f) 2 else -2
+                    val next = (textSizePx + step).coerceIn(20, 60)
                     if (next != textSizePx) {
                         textSizePx = next
+                        lastAppliedTextSizePx = next
                         terminalViewRef?.setTextSize(next)
+                        vm.setTerminalFontSize(next)
                     }
                     scaleFactor = 1f
                     return 1f
@@ -487,6 +497,10 @@ fun TerminalScreen(
                 },
                 update = { tv ->
                     terminalViewRef = tv
+                    if (lastAppliedTextSizePx != textSizePx) {
+                        tv.setTextSize(textSizePx)
+                        lastAppliedTextSizePx = textSizePx
+                    }
                 },
             )
         }

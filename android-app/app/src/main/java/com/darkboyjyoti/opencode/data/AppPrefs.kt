@@ -85,6 +85,7 @@ data class UserSettings(
     val notificationsEnabled: Boolean = true,
     val pinnedSessionIds: Set<String> = emptySet(),
     val onboardingCompleted: Boolean = false,
+    val terminalFontSizePx: Int = 0,
 ) {
     val activeServer: ServerProfile?
         get() = servers.find { it.id == activeServerId } ?: servers.firstOrNull()
@@ -109,6 +110,7 @@ class AppPrefs(private val context: Context) {
         val NOTIFICATIONS = booleanPreferencesKey("notifications_enabled")
         val PINNED_SESSIONS = stringSetPreferencesKey("pinned_sessions")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
+        val TERMINAL_FONT_SIZE = intPreferencesKey("terminal_font_size_px")
     }
 
     private fun resolveServers(p: Preferences): Triple<List<ServerProfile>, String, String> {
@@ -194,6 +196,7 @@ class AppPrefs(private val context: Context) {
             notificationsEnabled = p[Keys.NOTIFICATIONS] ?: true,
             pinnedSessionIds = p[Keys.PINNED_SESSIONS] ?: emptySet(),
             onboardingCompleted = p[Keys.ONBOARDING_DONE] ?: active.password.isNotBlank(),
+            terminalFontSizePx = p[Keys.TERMINAL_FONT_SIZE] ?: 0,
         )
     }
 
@@ -250,6 +253,12 @@ class AppPrefs(private val context: Context) {
             p[Keys.SERVERS_JSON] = prefsJson.encodeToString(current)
             p[Keys.ACTIVE_SERVER_ID] = curActive
             p[Keys.DEFAULT_SERVER_ID] = serverId
+        }
+    }
+
+    suspend fun setTerminalFontSize(sizePx: Int) {
+        context.dataStore.edit { p ->
+            p[Keys.TERMINAL_FONT_SIZE] = sizePx.coerceIn(20, 60)
         }
     }
 

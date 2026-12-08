@@ -1150,6 +1150,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "session.agent.selected", "session.model.selected" -> {
                 refreshSessionsOnly()
             }
+            "pty.exited", "pty.deleted" -> {
+                val ptyId = ev.data["id"]?.jsonPrimitive?.contentOrNull
+                    ?: ev.data["info"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
+                if (!ptyId.isNullOrBlank()) {
+                    handleRemotePtyExited(ptyId, deleteOnServer = ev.type == "pty.exited")
+                }
+            }
             "permission.asked" -> {
                 val id = ev.data["id"]?.jsonPrimitive?.contentOrNull ?: return
                 val sid = evSessionId ?: return
@@ -2239,8 +2246,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var terminalInitJob: Job? = null
     private var terminalCols = 64
     private var terminalRows = 28
+    private var hasMeasuredTerminalSize = false
     private var ptyResizeJob: Job? = null
     private val lastSentPtySize = mutableMapOf<String, Pair<Int, Int>>()
+
+    fun setTerminalFontSize(sizePx: Int) {
+        viewModelScope.launch { prefs.setTerminalFontSize(sizePx) }
+    }
 
     private fun formatPromptDir(rawDir: String): String {
         val d = rawDir.trim().trimEnd('/', '\\')
@@ -2365,6 +2377,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resizeActivePty(cols: Int, rows: Int) {
         if (cols >= 20) terminalCols = cols
         if (rows >= 8) terminalRows = rows
+        if (cols >= 20 && rows >= 8) hasMeasuredTerminalSize = true
         val ptyId = _state.value.activePtyId ?: return
         if (ptyId.startsWith("shell_")) return
         val targetCols = terminalCols.coerceAtLeast(20)
@@ -2850,6 +2863,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (ptyId to resetContent)) }
     }
 
+    private fun handleRemotePtyExited(ptyId: String, deleteOnServer: Boolean = false) {
+        ptySockets.remove(ptyId)?.close(1000, "closed")
+        lastSentPtySize.remove(ptyId)
+        val existed = _state.value.ptySessions.any { it.id == ptyId }
+        if (!existed) return
+        _state.update { st ->
+            val remaining = st.ptySessions.filterNot { it.id == ptyId }
+            val nextActive = if (st.activePtyId == ptyId) remaining.lastOrNull()?.id else st.activePtyId
+            st.copy(
+                ptySessions = remaining,
+                activePtyId = nextActive,
+                ptyOutputs = st.ptyOutputs - ptyId,
+            )
+        }
+        if (deleteOnServer && !ptyId.startsWith("shell_")) {
+            viewModelScope.launch { api.deletePty(ptyId, effectiveDir()) }
+        }
+    }
+
     private fun connectPtyIfNeeded(ptyId: String) {
         if (ptySockets.containsKey(ptyId)) return
         val dir = effectiveDir()
@@ -2858,6 +2890,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             directory = dir,
             listener = object : okhttp3.WebSocketListener() {
                 override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) {
+                    // Only send an initial resize once TerminalView has measured its actual cols/rows.
+                    // Sending a premature 64x28 resize before measurement causes a double-resize on ConPTY.
+                    if (!hasMeasuredTerminalSize) return
                     val cols = terminalCols.coerceAtLeast(20)
                     val rows = terminalRows.coerceAtLeast(8)
                     if (lastSentPtySize[ptyId] != (cols to rows)) {
@@ -2874,13 +2909,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     appendPtyChunk(ptyId, bytes.utf8())
                 }
 
+                override fun onClosing(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
+                    if (ptySockets[ptyId] === webSocket) {
+                        handleRemotePtyExited(ptyId, deleteOnServer = true)
+                    }
+                }
+
                 override fun onClosed(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
-                    ptySockets.remove(ptyId)
+                    if (ptySockets[ptyId] === webSocket) {
+                        handleRemotePtyExited(ptyId, deleteOnServer = true)
+                    }
                 }
 
                 override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) {
-                    ptySockets.remove(ptyId)
-                    appendPtyChunk(ptyId, "\n[disconnected: ${t.message ?: "closed"}]\n")
+                    if (ptySockets[ptyId] === webSocket) {
+                        ptySockets.remove(ptyId)
+                        appendPtyChunk(ptyId, "\n[disconnected: ${t.message ?: "closed"}]\n")
+                    }
                 }
             },
         )
