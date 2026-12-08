@@ -397,39 +397,16 @@ class StandaloneBridgeServer(private val context: Context) {
         writeResponse(s, 200, "OK")
     }
 
-    private fun ensureTtsEngine(): TextToSpeech? {
-        ttsEngine?.let { return it }
-        val latch = CountDownLatch(1)
-        val created = AtomicReference<TextToSpeech?>(null)
-        Handler(Looper.getMainLooper()).post {
-            var engine: TextToSpeech? = null
-            engine = TextToSpeech(context.applicationContext) { status ->
-                if (status == TextToSpeech.SUCCESS) {
-                    ttsEngine = engine
-                    created.set(engine)
-                }
-                latch.countDown()
-            }
-        }
-        latch.await(4, TimeUnit.SECONDS)
-        return created.get() ?: ttsEngine
-    }
-
     private fun handleTts(s: Socket, q: Map<String, String>, bodyText: String) {
         if (q["list"] == "1" || q["list"] == "true") {
-            if (!checkGate(s, AiCapability.TTS, "List TTS Languages", "Query installed Android TTS locales")) return
-            val engine = ensureTtsEngine()
-            if (engine == null) {
-                writeResponse(s, 500, "TTS engine unavailable")
-                return
+            val filter = q["q"]?.trim().orEmpty()
+            if (!checkGate(s, AiCapability.TTS, "List TTS Voices", if (filter.isBlank()) "Query available Microsoft Neural TTS voices" else "Filter voices: $filter")) return
+            val res = EdgeTtsManager.fetchVoicesList(filter)
+            if (res.isSuccess) {
+                writeResponse(s, 200, res.getOrThrow())
+            } else {
+                writeResponse(s, 500, res.exceptionOrNull()?.message ?: "Failed to fetch voices")
             }
-            val langs = runCatching {
-                engine.availableLanguages.orEmpty()
-                    .map { it.toLanguageTag() }
-                    .distinct()
-                    .sorted()
-            }.getOrDefault(emptyList())
-            writeResponse(s, 200, langs.joinToString("\n"))
             return
         }
 
@@ -438,42 +415,26 @@ class StandaloneBridgeServer(private val context: Context) {
             writeResponse(s, 400, "Missing text")
             return
         }
-        val langTag = q["lang"]?.trim().orEmpty().ifBlank { AiPermissionManager.getDefaultTtsLang(context) }
+        val voiceOrLang = q["voice"]?.trim().orEmpty().ifBlank { q["lang"]?.trim().orEmpty() }
         val rate = q["rate"]?.toFloatOrNull()?.coerceIn(0.4f, 2.5f) ?: 1.0f
         val pitch = q["pitch"]?.toFloatOrNull()?.coerceIn(0.5f, 2.0f) ?: 1.0f
         val detail = buildString {
-            if (langTag.isNotBlank()) append("[$langTag] ")
+            if (voiceOrLang.isNotBlank()) append("[$voiceOrLang] ")
             append(text.take(140))
         }
         if (!checkGate(s, AiCapability.TTS, "Speak Text (TTS)", detail)) return
 
-        val engine = ensureTtsEngine()
-        if (engine == null) {
-            writeResponse(s, 500, "TTS engine unavailable")
-            return
-        }
-        val errRef = AtomicReference<String?>(null)
-        val latch = CountDownLatch(1)
-        Handler(Looper.getMainLooper()).post {
-            runCatching {
-                val locale = if (langTag.isNotBlank()) Locale.forLanguageTag(langTag) else Locale.getDefault()
-                val res = engine.setLanguage(locale)
-                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    errRef.set("TTS language '$langTag' is not installed on this device. Run 'android-tts --langs' to see installed languages.")
-                } else {
-                    engine.setSpeechRate(rate)
-                    engine.setPitch(pitch)
-                    engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "opencode_tts")
-                }
-            }.onFailure { errRef.set(it.message ?: "TTS error") }
-            latch.countDown()
-        }
-        latch.await(3, TimeUnit.SECONDS)
-        val err = errRef.get()
-        if (err != null) {
-            writeResponse(s, 400, err)
+        val res = EdgeTtsManager.speakBlocking(
+            context = context,
+            text = text,
+            voiceOrLocaleOverride = voiceOrLang,
+            rate = rate,
+            pitch = pitch,
+        )
+        if (res.isSuccess) {
+            writeResponse(s, 200, res.getOrThrow())
         } else {
-            writeResponse(s, 200, "OK")
+            writeResponse(s, 500, res.exceptionOrNull()?.message ?: "TTS error")
         }
     }
 

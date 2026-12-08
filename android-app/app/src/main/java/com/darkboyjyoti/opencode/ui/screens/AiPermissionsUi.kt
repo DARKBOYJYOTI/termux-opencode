@@ -583,18 +583,68 @@ fun AiPermissionsModal(
                             }
 
                             if (cap == AiCapability.TTS && current != PermissionPolicy.DENY) {
+                                LaunchedEffect(Unit) { com.darkboyjyoti.opencode.data.EdgeTtsManager.init(ctx) }
+                                val ttsEngine by com.darkboyjyoti.opencode.data.EdgeTtsManager.engine.collectAsStateWithLifecycle()
+                                val prefVoice by com.darkboyjyoti.opencode.data.EdgeTtsManager.preferredVoice.collectAsStateWithLifecycle()
+                                var voiceDraft by remember(prefVoice) { mutableStateOf(prefVoice) }
+
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
-                                        text = "Default TTS Language (optional BCP-47 tag)",
+                                        text = "Voice Engine (auto-falls back to Android offline when offline)",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.onSurfaceVariant,
                                     )
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        listOf("" to "Auto", "bn-IN" to "bn-IN", "hi-IN" to "hi-IN", "en-IN" to "en-IN", "en-US" to "en-US").forEach { (tag, label) ->
-                                            val isPicked = defaultTtsLang.equals(tag, ignoreCase = true)
+                                        listOf(
+                                            com.darkboyjyoti.opencode.data.EdgeTtsManager.ENGINE_EDGE to "Microsoft Neural (Free)",
+                                            com.darkboyjyoti.opencode.data.EdgeTtsManager.ENGINE_ANDROID to "Android Offline",
+                                        ).forEach { (engId, label) ->
+                                            val sel = ttsEngine == engId
+                                            Surface(
+                                                color = if (sel) colors.primaryContainer else colors.background,
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .border(
+                                                        1.dp,
+                                                        if (sel) colors.primary else colors.outline,
+                                                        RoundedCornerShape(8.dp),
+                                                    )
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable {
+                                                        com.darkboyjyoti.opencode.data.EdgeTtsManager.setEngine(ctx, engId)
+                                                    },
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(vertical = 6.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (sel) colors.primary else colors.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Text(
+                                        text = "Default Voice (Auto detects English / Bengali / Hindi)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        com.darkboyjyoti.opencode.data.EdgeTtsManager.QUICK_VOICE_PRESETS.forEach { preset ->
+                                            val isPicked = prefVoice.equals(preset.id, ignoreCase = true)
                                             Surface(
                                                 color = if (isPicked) colors.primaryContainer else colors.background,
                                                 shape = RoundedCornerShape(8.dp),
@@ -607,8 +657,8 @@ fun AiPermissionsModal(
                                                     )
                                                     .clip(RoundedCornerShape(8.dp))
                                                     .clickable {
-                                                        ttsLangDraft = tag
-                                                        AiPermissionManager.setDefaultTtsLang(ctx, tag)
+                                                        voiceDraft = preset.id
+                                                        com.darkboyjyoti.opencode.data.EdgeTtsManager.setPreferredVoice(ctx, preset.id)
                                                     },
                                             ) {
                                                 Box(
@@ -616,7 +666,7 @@ fun AiPermissionsModal(
                                                     contentAlignment = Alignment.Center,
                                                 ) {
                                                     Text(
-                                                        text = label,
+                                                        text = preset.label,
                                                         style = MaterialTheme.typography.labelSmall,
                                                         fontWeight = if (isPicked) FontWeight.SemiBold else FontWeight.Normal,
                                                         color = if (isPicked) colors.primary else colors.onSurfaceVariant,
@@ -632,9 +682,9 @@ fun AiPermissionsModal(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         OutlinedTextField(
-                                            value = ttsLangDraft,
-                                            onValueChange = { ttsLangDraft = it },
-                                            placeholder = { Text("Custom e.g. bn-BD, ja-JP, fr-FR", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            value = voiceDraft,
+                                            onValueChange = { voiceDraft = it },
+                                            placeholder = { Text("Custom voice e.g. bn-BD-PradeepNeural", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                             singleLine = true,
                                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
                                             shape = RoundedCornerShape(10.dp),
@@ -642,10 +692,10 @@ fun AiPermissionsModal(
                                         )
                                         Button(
                                             onClick = {
-                                                AiPermissionManager.setDefaultTtsLang(ctx, ttsLangDraft)
+                                                com.darkboyjyoti.opencode.data.EdgeTtsManager.setPreferredVoice(ctx, voiceDraft)
                                                 android.widget.Toast.makeText(
                                                     ctx,
-                                                    if (ttsLangDraft.isBlank()) "TTS language set to Auto" else "TTS language saved: ${ttsLangDraft.trim()}",
+                                                    if (voiceDraft.isBlank()) "Voice set to Auto-Detect" else "Voice saved: ${voiceDraft.trim()}",
                                                     android.widget.Toast.LENGTH_SHORT,
                                                 ).show()
                                             },
