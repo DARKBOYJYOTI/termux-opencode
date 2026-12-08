@@ -2244,6 +2244,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val activeShellRunIds = mutableMapOf<String, String>()
     private var ptyUnsupportedOnServer = false
     private var terminalInitJob: Job? = null
+    private var isCreatingPty = false
+    private val ptyCursorControlRegex = Regex("""^\u0000?\s*\{\s*"cursor"\s*:\s*\d+\s*\}\s*$""")
+    private val ptyLeadingCursorRegex = Regex("""^\u0000?\{\s*"cursor"\s*:\s*\d+\s*\}""")
     private var terminalCols = 64
     private var terminalRows = 28
     private var hasMeasuredTerminalSize = false
@@ -2294,7 +2297,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (terminalInitJob?.isActive == true) return
         terminalInitJob = viewModelScope.launch {
             val existing = if (ptyUnsupportedOnServer) emptyList()
-            else runCatching { api.listPtys(effectiveDir()) }.getOrDefault(emptyList())
+            else runCatching {
+                kotlinx.coroutines.withTimeoutOrNull(8_000L) { api.listPtys(effectiveDir()) } ?: emptyList()
+            }.getOrDefault(emptyList())
             if (existing.isNotEmpty()) {
                 val targetId = _state.value.activePtyId?.takeIf { id -> existing.any { it.id == id } }
                     ?: existing.first().id
@@ -2394,33 +2399,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createPtySession() {
+        if (isCreatingPty) return
+        isCreatingPty = true
         viewModelScope.launch {
-            val dir = effectiveDir()
-            val idx = _state.value.ptySessions.size + 1
-            if (ptyUnsupportedOnServer) {
-                feedback.hapticTick(_state.value.settings.hapticFeedback)
-                createVirtualShellTab(dir)
-                return@launch
-            }
-            runCatching { api.createPty(cwd = dir, title = "term-$idx", directory = dir) }
-                .onSuccess { created ->
-                    feedback.hapticTick(_state.value.settings.hapticFeedback)
-                    _state.update { st ->
-                        st.copy(
-                            ptySessions = st.ptySessions + created,
-                            activePtyId = created.id,
-                            ptyOutputs = st.ptyOutputs + (created.id to ""),
-                        )
-                    }
-                    connectPtyIfNeeded(created.id)
-                }
-                .onFailure {
-                    // OpenCode v2 Termux native binary returns HTTP 500 on /api/pty (musl librust_pty dlopen on bionic).
-                    // Automatically fall back to OpenCode v2's native /api/shell engine with zero error!
-                    ptyUnsupportedOnServer = true
+            try {
+                val dir = effectiveDir()
+                val idx = _state.value.ptySessions.size + 1
+                if (ptyUnsupportedOnServer) {
                     feedback.hapticTick(_state.value.settings.hapticFeedback)
                     createVirtualShellTab(dir)
+                    return@launch
                 }
+                runCatching {
+                    kotlinx.coroutines.withTimeout(8_000L) {
+                        api.createPty(cwd = dir, title = "term-$idx", directory = dir)
+                    }
+                }
+                    .onSuccess { created ->
+                        feedback.hapticTick(_state.value.settings.hapticFeedback)
+                        _state.update { st ->
+                            st.copy(
+                                ptySessions = st.ptySessions + created,
+                                activePtyId = created.id,
+                                ptyOutputs = st.ptyOutputs + (created.id to ""),
+                            )
+                        }
+                        connectPtyIfNeeded(created.id)
+                    }
+                    .onFailure {
+                        // OpenCode v2 Termux native binary returns HTTP 500 on /api/pty (musl librust_pty dlopen on bionic).
+                        // Automatically fall back to OpenCode v2's native /api/shell engine with zero error!
+                        ptyUnsupportedOnServer = true
+                        feedback.hapticTick(_state.value.settings.hapticFeedback)
+                        createVirtualShellTab(dir)
+                    }
+            } finally {
+                isCreatingPty = false
+            }
         }
     }
 
@@ -2902,11 +2917,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
-                    appendPtyChunk(ptyId, text)
+                    if (ptyCursorControlRegex.matches(text)) return
+                    val clean = ptyLeadingCursorRegex.replaceFirst(text, "")
+                    if (clean.isNotEmpty()) appendPtyChunk(ptyId, clean)
                 }
 
                 override fun onMessage(webSocket: okhttp3.WebSocket, bytes: okio.ByteString) {
-                    appendPtyChunk(ptyId, bytes.utf8())
+                    if (bytes.size > 0 && bytes[0] == 0.toByte()) return
+                    val text = bytes.utf8()
+                    if (ptyCursorControlRegex.matches(text)) return
+                    val clean = ptyLeadingCursorRegex.replaceFirst(text, "")
+                    if (clean.isNotEmpty()) appendPtyChunk(ptyId, clean)
                 }
 
                 override fun onClosing(webSocket: okhttp3.WebSocket, code: Int, reason: String) {

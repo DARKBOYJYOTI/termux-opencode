@@ -98,6 +98,8 @@ fun SettingsScreen(
     var editingServer by remember { mutableStateOf<ServerProfile?>(null) }
     var deletingServer by remember { mutableStateOf<ServerProfile?>(null) }
     var addingServer by remember { mutableStateOf(false) }
+    var phantomInfo by remember { mutableStateOf(com.darkboyjyoti.opencode.data.PhantomProcessHelper.inspect(ctx)) }
+    var showPhantomGuide by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         vm.probeAllServers()
@@ -411,6 +413,68 @@ fun SettingsScreen(
                             }
                         }
 
+                        // ── System & Stability (Phantom Process Killer Check) ──
+                        SectionCard("System & Stability") {
+                            val ppkOk = phantomInfo.status != com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.background)
+                                    .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        phantomInfo = com.darkboyjyoti.opencode.data.PhantomProcessHelper.inspect(ctx)
+                                        if (phantomInfo.steps.isNotEmpty()) showPhantomGuide = true
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(if (ppkOk) EmeraldOk else AmberWarn)
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "Phantom Process Killer",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        text = "${phantomInfo.androidVersionLabel} • ${
+                                            when (phantomInfo.status) {
+                                                com.darkboyjyoti.opencode.data.PhantomProcessStatus.DISABLED -> "Disabled (Optimal)"
+                                                com.darkboyjyoti.opencode.data.PhantomProcessStatus.NOT_AFFECTED -> "Not affected"
+                                                com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE -> "Active (Tap to fix)"
+                                            }
+                                        }",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (ppkOk) colors.onSurfaceVariant else AmberWarn,
+                                    )
+                                }
+                                if (phantomInfo.steps.isNotEmpty()) {
+                                    Surface(
+                                        color = if (ppkOk) colors.secondaryContainer else AmberWarn.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(10.dp),
+                                    ) {
+                                        Text(
+                                            text = if (ppkOk) "Guide" else "Fix",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (ppkOk) colors.onSurfaceVariant else AmberWarn,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         // ── Appearance & Feedback ──────────────────────────────
                         SectionCard("Appearance & Feedback") {
                             Text("Mode", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
@@ -551,6 +615,70 @@ fun SettingsScreen(
                 TextButton(onClick = { deletingServer = null }) {
                     Text("Cancel")
                 }
+            },
+        )
+    }
+
+    if (showPhantomGuide) {
+        AlertDialog(
+            onDismissRequest = { showPhantomGuide = false },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = colors.surface,
+            titleContentColor = colors.onSurface,
+            textContentColor = colors.onSurfaceVariant,
+            title = { Text("Phantom Process Killer (${phantomInfo.androidVersionLabel})") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(phantomInfo.summary, style = MaterialTheme.typography.bodySmall, color = colors.onSurface)
+                    phantomInfo.steps.forEach { step ->
+                        Text(step, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                    if (phantomInfo.adbCommands.isNotBlank()) {
+                        Surface(
+                            color = colors.background,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, colors.outline, RoundedCornerShape(12.dp)),
+                        ) {
+                            Text(
+                                text = phantomInfo.adbCommands,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                color = colors.onSurface,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FilledTonalButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(phantomInfo.adbCommands))
+                                    vm.showToast("ADB command copied")
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) { Text("Copy ADB") }
+                            if (phantomInfo.hasDeveloperToggle) {
+                                Button(
+                                    onClick = { com.darkboyjyoti.opencode.data.PhantomProcessHelper.openDeveloperOptions(ctx) },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
+                                ) { Text("Dev Options") }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        phantomInfo = com.darkboyjyoti.opencode.data.PhantomProcessHelper.inspect(ctx)
+                        showPhantomGuide = false
+                    },
+                ) { Text("Done", fontWeight = FontWeight.SemiBold) }
             },
         )
     }
