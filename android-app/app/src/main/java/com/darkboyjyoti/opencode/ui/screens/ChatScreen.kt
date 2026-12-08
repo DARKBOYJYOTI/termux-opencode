@@ -75,6 +75,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -131,6 +133,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -3119,9 +3122,16 @@ private fun MessageItem(
                     InlineErrorBanner(msg.errorText)
                 }
 
-                // OpenCode-style compact turn footer with duration, tok/s, context %, and Info (i) button
-                if (!msg.isStreaming && (msg.totalTokens > 0 || msg.durationSec != null || msg.parts.any { it !is ChatPart.Text })) {
+                // OpenCode-style compact turn footer with duration, tok/s, context %, Info (i), and Speak (🔊) button
+                val speakableText = remember(textParts) {
+                    textParts.joinToString("\n\n") { it.text }.trim()
+                }
+                if (!msg.isStreaming && (speakableText.isNotBlank() || msg.totalTokens > 0 || msg.durationSec != null || msg.parts.any { it !is ChatPart.Text })) {
                     Spacer(Modifier.height(8.dp))
+                    val ctx = LocalContext.current
+                    val speakingMsgId by com.darkboyjyoti.opencode.data.EdgeTtsManager.speakingId.collectAsState()
+                    val ttsLoading by com.darkboyjyoti.opencode.data.EdgeTtsManager.isLoading.collectAsState()
+                    val isThisSpeaking = speakingMsgId == msg.id
                     val statsText = remember(msg, effectiveContextLimit) {
                         buildList {
                             msg.durationSec?.let { add(String.format("%.1fs", it)) }
@@ -3153,19 +3163,62 @@ private fun MessageItem(
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { showTurnInfo = true }
-                                .padding(4.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Info,
-                                contentDescription = "Turn & context details",
-                                tint = colors.onSurfaceVariant.copy(alpha = 0.8f),
-                                modifier = Modifier.size(16.dp),
-                            )
+                        if (msg.totalTokens > 0 || msg.durationSec != null || msg.parts.any { it !is ChatPart.Text }) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { showTurnInfo = true }
+                                    .padding(4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Info,
+                                    contentDescription = "Turn & context details",
+                                    tint = colors.onSurfaceVariant.copy(alpha = 0.8f),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        if (speakableText.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        com.darkboyjyoti.opencode.data.EdgeTtsManager.toggleSpeakMessage(
+                                            ctx,
+                                            msg.id,
+                                            speakableText,
+                                        )
+                                    }
+                                    .padding(4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                when {
+                                    isThisSpeaking && ttsLoading -> {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(15.dp),
+                                            strokeWidth = 1.6.dp,
+                                            color = colors.primary,
+                                        )
+                                    }
+                                    isThisSpeaking -> {
+                                        Icon(
+                                            imageVector = Icons.Rounded.StopCircle,
+                                            contentDescription = "Stop speaking",
+                                            tint = colors.primary,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                    }
+                                    else -> {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                            contentDescription = "Listen to message",
+                                            tint = colors.onSurfaceVariant.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
