@@ -873,6 +873,22 @@ fun SettingsScreen(
         )
     }
 
+    if (showAiPermissions) {
+        AiPermissionsModal(
+            onDismiss = { showAiPermissions = false },
+            onRestartEngine = { vm.startTermuxServer() },
+        )
+    }
+
+    if (showAiPromptEditor) {
+        AiPromptEditorModal(
+            onDismiss = { showAiPromptEditor = false },
+            onSaved = { msg ->
+                android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+
     if (showPhantomGuide) {
         AlertDialog(
             onDismissRequest = { showPhantomGuide = false },
@@ -1509,21 +1525,6 @@ private fun ThemeModeSelector(
                 )
             }
         }
-    }
-    if (showAiPermissions) {
-        AiPermissionsModal(
-            onDismiss = { showAiPermissions = false },
-            onRestartEngine = { vm.startTermuxServer() },
-        )
-    }
-
-    if (showAiPromptEditor) {
-        AiPromptEditorModal(
-            onDismiss = { showAiPromptEditor = false },
-            onSaved = { msg ->
-                android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show()
-            },
-        )
     }
 }
 
