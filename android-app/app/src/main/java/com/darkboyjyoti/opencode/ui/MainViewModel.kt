@@ -137,37 +137,48 @@ data class AppUiState(
 
     val resolvedModelLabel: String
         get() {
-            fun matchAvailable(rawId: String?): String? {
+            fun matchAvailable(rawId: String?, rawProvider: String? = null): String? {
                 val id = rawId?.takeIf { it.isNotBlank() && !it.equals("default", true) } ?: return null
                 if (models.isEmpty()) return id
-                val matched = models.find { it.id == id || it.modelID == id } ?: return null
+                val matched = models.find { it.id == id && (rawProvider == null || it.providerID == rawProvider) }
+                    ?: models.find { it.id == id }
+                    ?: models.find { it.modelID == id && (rawProvider == null || it.providerID == rawProvider) }
+                    ?: models.find { it.modelID == id }
+                    ?: return null
                 return matched.name.ifBlank { id }
             }
-            matchAvailable(currentSession?.model?.id)?.let { return it }
+            matchAvailable(currentSession?.model?.id, currentSession?.model?.providerID)?.let { return it }
             val fromLastMsg = messages.lastOrNull { it.type == "assistant" && !it.modelId.isNullOrBlank() }?.modelId
             matchAvailable(fromLastMsg)?.let { return it }
             val activeAgentId = currentSession?.agent ?: "build"
-            val fromAgent = agents.find { it.id == activeAgentId }?.model?.id
-            matchAvailable(fromAgent)?.let { return it }
+            val fromAgent = agents.find { it.id == activeAgentId }?.model
+            matchAvailable(fromAgent?.id, fromAgent?.providerID)?.let { return it }
             if (defaultModel != null) {
-                return defaultModel.name.ifBlank { defaultModel.modelID ?: defaultModel.id }
+                return defaultModel.name.ifBlank { defaultModel.id }
             }
             val fromConfig = defaultModelId?.takeIf { it.isNotBlank() }
             if (fromConfig != null) {
-                val matched = models.find { it.id == fromConfig || it.modelID == fromConfig }
+                val matched = models.find { it.id == fromConfig } ?: models.find { it.modelID == fromConfig }
                 return matched?.name?.ifBlank { fromConfig } ?: fromConfig
             }
-            return models.firstOrNull()?.let { it.name.ifBlank { it.modelID ?: it.id } } ?: "Model"
+            return models.firstOrNull()?.let { it.name.ifBlank { it.id } } ?: "Model"
         }
 
     val activeModelInfo: ModelInfo?
         get() {
-            val curId = currentSession?.model?.id?.takeIf { it.isNotBlank() && !it.equals("default", true) }
+            val curRef = currentSession?.model
+            val curId = curRef?.id?.takeIf { it.isNotBlank() && !it.equals("default", true) }
                 ?: messages.lastOrNull { it.type == "assistant" && !it.modelId.isNullOrBlank() }?.modelId
+            val curProvider = curRef?.providerID?.takeIf { it.isNotBlank() }
             if (curId != null) {
-                models.find { it.id == curId || it.modelID == curId }?.let { return it }
+                models.find { it.id == curId && (curProvider == null || it.providerID == curProvider) }?.let { return it }
+                models.find { it.id == curId }?.let { return it }
+                models.find { it.modelID == curId && (curProvider == null || it.providerID == curProvider) }?.let { return it }
+                models.find { it.modelID == curId }?.let { return it }
             }
-            return defaultModel ?: models.find { it.id == defaultModelId || it.modelID == defaultModelId }
+            return defaultModel
+                ?: models.find { it.id == defaultModelId }
+                ?: models.find { it.modelID == defaultModelId }
         }
 
     val activeContextLimit: Int
@@ -1831,7 +1842,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val session = ensureActiveSession() ?: return@launch
             val currentVariant = _state.value.currentSession?.model?.variant
             val keepVariant = if (currentVariant != null && currentVariant in model.variants) currentVariant else null
-            val ref = ModelRef(id = model.modelID ?: model.id, providerID = model.providerID, variant = keepVariant)
+            val ref = ModelRef(id = model.id, providerID = model.providerID, variant = keepVariant)
             runCatching { api.switchModel(session.id, ref) }
                 .onSuccess {
                     feedback.hapticTick(_state.value.settings.hapticFeedback)
@@ -2109,14 +2120,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val shellTabHistory = mutableMapOf<String, MutableList<String>>()
     private val shellTabHistIdx = mutableMapOf<String, Int>()
     private val shellTabInputBuf = mutableMapOf<String, StringBuilder>()
+    private val shellTabCursorPos = mutableMapOf<String, Int>()
     private val activeShellRunIds = mutableMapOf<String, String>()
     private var ptyUnsupportedOnServer = false
     private var terminalInitJob: Job? = null
 
+    private fun formatPromptDir(rawDir: String): String {
+        val d = rawDir.trim().trimEnd('/')
+        if (d.isBlank()) return "~"
+        if (d == "/data/data/com.termux/files/home") return "~"
+        if (d.startsWith("/data/data/com.termux/files/home/")) {
+            return "~/" + d.removePrefix("/data/data/com.termux/files/home/")
+        }
+        return d
+    }
+
     private fun shellPromptFor(tabId: String): String {
         val dir = shellTabCwds[tabId].orEmpty().ifBlank { effectiveDir() }
-        val shortDir = dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "~" }
-        return "\u001B[32m$shortDir $\u001B[0m "
+        val pretty = formatPromptDir(dir)
+        return "\u001B[1;32m$pretty\u001B[0m \u001B[1;34m$\u001B[0m "
+    }
+
+    private fun redrawShellInputLine(tabId: String) {
+        val buf = shellTabInputBuf[tabId]?.toString().orEmpty()
+        val cur = (shellTabCursorPos[tabId] ?: buf.length).coerceIn(0, buf.length)
+        shellTabCursorPos[tabId] = cur
+        val back = buf.length - cur
+        val backSeq = if (back > 0) "\u001B[${back}D" else ""
+        appendPtyChunk(tabId, "\r\u001B[K${shellPromptFor(tabId)}$buf$backSeq")
     }
 
     fun ensureTerminalReady() {
@@ -2149,10 +2180,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         shellTabHistory[tabId] = mutableListOf()
         shellTabHistIdx[tabId] = -1
         shellTabInputBuf[tabId] = StringBuilder()
+        shellTabCursorPos[tabId] = 0
         val welcome = shellPromptFor(tabId)
+        val initialTitle = resolvedDir.trimEnd('/', '\\')
+            .substringAfterLast('/').substringAfterLast('\\')
+            .ifBlank { "sh-$idx" }
         val session = PtyInfo(
             id = tabId,
-            title = "sh-$idx",
+            title = initialTitle,
             command = "shell",
             cwd = resolvedDir,
             status = "running",
@@ -2164,6 +2199,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 activePtyId = tabId,
                 ptyOutputs = st.ptyOutputs + (tabId to welcome),
             )
+        }
+        // If no explicit working directory was configured, resolve the server's real `pwd` immediately
+        if (resolvedDir.isBlank()) {
+            viewModelScope.launch {
+                val realPwd = runCatching {
+                    val runInfo = api.createShellCommand(command = "pwd", cwd = null, directory = null)
+                    var out = ""
+                    var cur = 0L
+                    repeat(15) {
+                        delay(80)
+                        val chunk = api.getShellOutput(runInfo.id, cur, null)
+                        if (chunk.output.isNotEmpty()) {
+                            cur = chunk.cursor
+                            out += chunk.output
+                        }
+                        val info = api.getShellInfo(runInfo.id, null)
+                        if (info.status != "running") return@repeat
+                    }
+                    out.lines().firstOrNull { it.trim().startsWith("/") }?.trim()
+                }.getOrNull()
+                if (!realPwd.isNullOrBlank() && shellTabCwds[tabId].isNullOrBlank()) {
+                    shellTabCwds[tabId] = realPwd
+                    val folderTag = realPwd.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "sh-$idx" }
+                    _state.update { st ->
+                        val updatedTabs = st.ptySessions.map {
+                            if (it.id == tabId) it.copy(cwd = realPwd, title = folderTag) else it
+                        }
+                        val curOut = st.ptyOutputs[tabId].orEmpty()
+                        val updatedOut = if (curOut == welcome && shellTabInputBuf[tabId].isNullOrEmpty()) {
+                            st.ptyOutputs + (tabId to shellPromptFor(tabId))
+                        } else {
+                            st.ptyOutputs
+                        }
+                        st.copy(ptySessions = updatedTabs, ptyOutputs = updatedOut)
+                    }
+                }
+            }
         }
         return session
     }
@@ -2220,6 +2292,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         shellTabCwds.remove(ptyId)
         shellTabHistory.remove(ptyId)
         shellTabHistIdx.remove(ptyId)
+        shellTabInputBuf.remove(ptyId)
+        shellTabCursorPos.remove(ptyId)
         viewModelScope.launch {
             if (ptyId.startsWith("shell_")) {
                 if (runningShell != null) api.killShell(runningShell, effectiveDir())
@@ -2268,11 +2342,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun handleShellTabInput(tabId: String, data: String) {
         val buf = shellTabInputBuf.getOrPut(tabId) { StringBuilder() }
+        var cur = (shellTabCursorPos[tabId] ?: buf.length).coerceIn(0, buf.length)
 
         // CTRL+C (\u0003) -> kill running process or cancel current typed line
         if (data == "\u0003") {
             val runningId = activeShellRunIds.remove(tabId)
             buf.clear()
+            shellTabCursorPos[tabId] = 0
             if (runningId != null) {
                 appendPtyChunk(tabId, "^C\r\n")
                 viewModelScope.launch { api.killShell(runningId, effectiveDir()) }
@@ -2284,18 +2360,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // CTRL+L (\u000C) -> clear screen and show prompt
         if (data == "\u000C") {
             val curTyped = buf.toString()
-            _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (tabId to "${shellPromptFor(tabId)}$curTyped")) }
+            val back = (curTyped.length - cur).coerceAtLeast(0)
+            val backSeq = if (back > 0) "\u001B[${back}D" else ""
+            _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (tabId to "${shellPromptFor(tabId)}$curTyped$backSeq")) }
             return
         }
         // CTRL+U (\u0015) -> erase current line
         if (data == "\u0015") {
             buf.clear()
-            appendPtyChunk(tabId, "\r\u001B[K${shellPromptFor(tabId)}")
+            shellTabCursorPos[tabId] = 0
+            redrawShellInputLine(tabId)
             return
         }
-        // CTRL+D (\u0004) -> close tab if line empty
+        // CTRL+A (\u0001) or Home -> jump to start of line
+        if (data == "\u0001" || data == "\u001B[H" || data == "\u001B[1~" || data == "\u001BOH") {
+            shellTabCursorPos[tabId] = 0
+            redrawShellInputLine(tabId)
+            return
+        }
+        // CTRL+E (\u0005) or End -> jump to end of line
+        if (data == "\u0005" || data == "\u001B[F" || data == "\u001B[4~" || data == "\u001BOF") {
+            shellTabCursorPos[tabId] = buf.length
+            redrawShellInputLine(tabId)
+            return
+        }
+        // CTRL+K (\u000B) -> kill from cursor to end of line
+        if (data == "\u000B") {
+            if (cur < buf.length) {
+                buf.delete(cur, buf.length)
+                shellTabCursorPos[tabId] = cur
+                redrawShellInputLine(tabId)
+            }
+            return
+        }
+        // CTRL+W (\u0017) -> delete previous word
+        if (data == "\u0017") {
+            if (cur > 0) {
+                var i = cur
+                while (i > 0 && buf[i - 1] == ' ') i--
+                while (i > 0 && buf[i - 1] != ' ') i--
+                buf.delete(i, cur)
+                shellTabCursorPos[tabId] = i
+                redrawShellInputLine(tabId)
+            }
+            return
+        }
+        // CTRL+D (\u0004) -> close tab if line empty, else forward-delete char
         if (data == "\u0004") {
-            if (buf.isEmpty()) closePtySession(tabId)
+            if (buf.isEmpty()) {
+                closePtySession(tabId)
+            } else if (cur < buf.length) {
+                buf.deleteCharAt(cur)
+                shellTabCursorPos[tabId] = cur
+                redrawShellInputLine(tabId)
+            }
             return
         }
         // Up / Down arrow -> recall command history right on the prompt line
@@ -2303,41 +2421,141 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val recalled = navigateShellHistory(up = (data == "\u001B[A")) ?: return
             buf.clear()
             buf.append(recalled)
-            appendPtyChunk(tabId, "\r\u001B[K${shellPromptFor(tabId)}$recalled")
+            shellTabCursorPos[tabId] = buf.length
+            redrawShellInputLine(tabId)
             return
         }
-        // Ignore other escape sequences (Left/Right/Home/End/PgUp/PgDn) in fallback line editor
+        // Left / Right arrow -> real cursor movement inside the line!
+        if (data == "\u001B[D") {
+            if (cur > 0) {
+                shellTabCursorPos[tabId] = cur - 1
+                appendPtyChunk(tabId, "\u001B[1D")
+            }
+            return
+        }
+        if (data == "\u001B[C") {
+            if (cur < buf.length) {
+                shellTabCursorPos[tabId] = cur + 1
+                appendPtyChunk(tabId, "\u001B[1C")
+            }
+            return
+        }
+        // Forward Delete (\u001B[3~)
+        if (data == "\u001B[3~") {
+            if (cur < buf.length) {
+                buf.deleteCharAt(cur)
+                shellTabCursorPos[tabId] = cur
+                redrawShellInputLine(tabId)
+            }
+            return
+        }
+        // Ignore other unhandled escape sequences
         if (data.startsWith("\u001B")) return
 
-        // Process character-by-character so direct keyboard typing, Backspace, Enter, and multi-char Paste all work smoothly!
+        // Real Tab autocomplete for files/folders in current directory
+        if (data == "\t") {
+            val prefixBeforeCursor = buf.substring(0, cur)
+            val tokenStart = prefixBeforeCursor.lastIndexOf(' ') + 1
+            val token = prefixBeforeCursor.substring(tokenStart)
+            val curDir = shellTabCwds[tabId].orEmpty().ifBlank { effectiveDir() }.ifBlank { null }
+            viewModelScope.launch {
+                val safeTok = token.replace("'", "'\"'\"'")
+                val compCmd = "bash -c 'compgen -f -- \"$safeTok\" | head -n 30'"
+                val matches = runCatching {
+                    val runInfo = api.createShellCommand(command = compCmd, cwd = curDir, directory = curDir)
+                    var out = ""
+                    var c = 0L
+                    repeat(15) {
+                        delay(60)
+                        val chunk = api.getShellOutput(runInfo.id, c, curDir)
+                        if (chunk.output.isNotEmpty()) {
+                            c = chunk.cursor
+                            out += chunk.output
+                        }
+                        val info = api.getShellInfo(runInfo.id, curDir)
+                        if (info.status != "running") return@repeat
+                    }
+                    out.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                }.getOrDefault(emptyList())
+
+                if (matches.isEmpty()) return@launch
+                if (matches.size == 1) {
+                    val completion = matches.first()
+                    val suffix = completion.removePrefix(token)
+                    if (suffix.isNotEmpty()) {
+                        val b = shellTabInputBuf.getOrPut(tabId) { StringBuilder() }
+                        val pos = (shellTabCursorPos[tabId] ?: b.length).coerceIn(0, b.length)
+                        b.insert(pos, suffix)
+                        shellTabCursorPos[tabId] = pos + suffix.length
+                        redrawShellInputLine(tabId)
+                    }
+                } else {
+                    // Find longest common prefix
+                    var lcp = matches.first()
+                    for (m in matches.drop(1)) {
+                        lcp = lcp.commonPrefixWith(m)
+                        if (lcp.isEmpty()) break
+                    }
+                    val suffix = lcp.removePrefix(token)
+                    if (suffix.isNotEmpty()) {
+                        val b = shellTabInputBuf.getOrPut(tabId) { StringBuilder() }
+                        val pos = (shellTabCursorPos[tabId] ?: b.length).coerceIn(0, b.length)
+                        b.insert(pos, suffix)
+                        shellTabCursorPos[tabId] = pos + suffix.length
+                        redrawShellInputLine(tabId)
+                    } else {
+                        val listLine = matches.joinToString("  ")
+                        appendPtyChunk(tabId, "\r\n\u001B[36m$listLine\u001B[0m\r\n")
+                        redrawShellInputLine(tabId)
+                    }
+                }
+            }
+            return
+        }
+
+        // Process character-by-character so direct keyboard typing, mid-line edit, Backspace, Enter, and Paste all work smoothly!
         val echoOut = StringBuilder()
+        var needsFullRedraw = false
         var pendingCommand: String? = null
         for (ch in data) {
             when (ch) {
                 '\u007F', '\b' -> {
-                    if (buf.isNotEmpty()) {
-                        buf.deleteCharAt(buf.length - 1)
-                        echoOut.append("\b \b")
+                    if (cur > 0 && buf.isNotEmpty()) {
+                        buf.deleteCharAt(cur - 1)
+                        cur--
+                        if (cur == buf.length && !needsFullRedraw) {
+                            echoOut.append("\b \b")
+                        } else {
+                            needsFullRedraw = true
+                        }
                     }
                 }
                 '\r', '\n' -> {
                     echoOut.append("\r\n")
                     pendingCommand = buf.toString().trim()
                     buf.clear()
-                }
-                '\t' -> {
-                    buf.append("  ")
-                    echoOut.append("  ")
+                    cur = 0
+                    needsFullRedraw = false
                 }
                 else -> {
                     if (ch >= ' ') {
-                        buf.append(ch)
-                        echoOut.append(ch)
+                        if (cur == buf.length) {
+                            buf.append(ch)
+                            cur++
+                            if (!needsFullRedraw) echoOut.append(ch)
+                        } else {
+                            buf.insert(cur, ch)
+                            cur++
+                            needsFullRedraw = true
+                        }
                     }
                 }
             }
         }
-        if (echoOut.isNotEmpty()) {
+        shellTabCursorPos[tabId] = cur
+        if (needsFullRedraw) {
+            redrawShellInputLine(tabId)
+        } else if (echoOut.isNotEmpty()) {
             appendPtyChunk(tabId, echoOut.toString())
         }
         val cmd = pendingCommand ?: return
@@ -2443,6 +2661,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val ptyId = _state.value.activePtyId ?: return
         val resetContent = if (ptyId.startsWith("shell_")) {
             shellTabInputBuf[ptyId]?.clear()
+            shellTabCursorPos[ptyId] = 0
             shellPromptFor(ptyId)
         } else {
             ""

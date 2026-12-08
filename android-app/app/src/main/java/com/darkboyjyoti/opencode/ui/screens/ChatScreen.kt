@@ -1110,6 +1110,212 @@ fun ChatScreen(
                     }
                 }
 
+                // Slim Horizontal Agent Mode Chip Strip above Composer (1-tap switch, long-press details modal, auto-hides with keyboard)
+                var inspectedAgent by remember { mutableStateOf<com.darkboyjyoti.opencode.data.AgentInfo?>(null) }
+                AnimatedVisibility(
+                    visible = !isKeyboardOpen && state.connection == ConnectionState.CONNECTED && state.agents.isNotEmpty(),
+                    enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
+                ) {
+                    val activeAgentId = state.currentSession?.agent ?: "build"
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        state.agents.forEach { agent ->
+                            val isSelected = agent.id == activeAgentId
+                            Surface(
+                                color = if (isSelected) colors.primaryContainer else colors.surfaceVariant.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .border(
+                                        width = if (isSelected) 1.2.dp else 1.dp,
+                                        color = if (isSelected) colors.primary else colors.outline.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(16.dp),
+                                    )
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (!isSelected) vm.selectAgent(agent)
+                                        },
+                                        onLongClick = {
+                                            inspectedAgent = agent
+                                        },
+                                    ),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isSelected) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.45f))
+                                    )
+                                    Text(
+                                        text = "@${agent.name.ifBlank { agent.id }}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (isSelected) colors.primary else colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                inspectedAgent?.let { agent ->
+                    val isCurrent = agent.id == (state.currentSession?.agent ?: "build")
+                    androidx.compose.ui.window.Dialog(
+                        onDismissRequest = { inspectedAgent = null },
+                        properties = androidx.compose.ui.window.DialogProperties(
+                            usePlatformDefaultWidth = false,
+                            decorFitsSystemWindows = false,
+                        ),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.54f))
+                                .clickable(
+                                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { inspectedAgent = null },
+                                )
+                                .padding(horizontal = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                color = colors.surface,
+                                shape = RoundedCornerShape(24.dp),
+                                shadowElevation = 12.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, colors.outline, RoundedCornerShape(24.dp))
+                                    .clickable(
+                                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = {},
+                                    ),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = "@${agent.name.ifBlank { agent.id }}",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.primary,
+                                            )
+                                            Surface(
+                                                color = colors.secondaryContainer,
+                                                shape = RoundedCornerShape(8.dp),
+                                            ) {
+                                                Text(
+                                                    text = agent.mode.ifBlank { "primary" },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.secondaryContainer)
+                                                .clickable { inspectedAgent = null },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(Icons.Rounded.Close, "Close", tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+
+                                    Text(
+                                        text = agent.description?.takeIf { it.isNotBlank() }
+                                            ?: "OpenCode agent mode (${agent.id}).",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onSurface,
+                                    )
+
+                                    agent.model?.let { mRef ->
+                                        val modelName = state.models.find { it.id == mRef.id }?.name?.ifBlank { mRef.id } ?: mRef.id
+                                        Surface(
+                                            color = colors.surfaceVariant,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .border(1.dp, colors.outline, RoundedCornerShape(12.dp)),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Text(
+                                                    text = "Default Model",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = colors.onSurfaceVariant,
+                                                )
+                                                Text(
+                                                    text = modelName,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = colors.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (isCurrent) {
+                                            Text(
+                                                text = "Currently active",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.primary,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        } else {
+                                            Button(
+                                                onClick = {
+                                                    vm.selectAgent(agent)
+                                                    inspectedAgent = null
+                                                },
+                                                shape = RoundedCornerShape(14.dp),
+                                            ) {
+                                                Text("Switch to @${agent.name.ifBlank { agent.id }}")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Claude-Style Unified 2-Row Rounded Composer Card (with inline Image Paste + File Previews!)
                 Surface(
                     color = colors.surfaceVariant,
@@ -1255,7 +1461,6 @@ fun ChatScreen(
                             }
 
                             if (state.connection == ConnectionState.CONNECTED) {
-                                val agentLabel = state.currentSession?.agent ?: "build"
                                 val modelLabel = state.resolvedModelLabel
 
                                 Row(
@@ -1265,22 +1470,6 @@ fun ChatScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Surface(
-                                        color = colors.secondaryContainer,
-                                        shape = RoundedCornerShape(20.dp),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(20.dp))
-                                            .clickable { vm.toggleAgentPicker(true) },
-                                    ) {
-                                        Text(
-                                            text = "@$agentLabel",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = colors.primary,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                        )
-                                    }
-
                                     val modelPillText = if (state.activeModelVariants.isNotEmpty() && state.activeVariantLabel != "Default") {
                                         "$modelLabel · ${state.activeVariantLabel}"
                                     } else {

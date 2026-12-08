@@ -417,6 +417,56 @@ fun TerminalScreen(
             }
         }
 
+        // VS Code-style Real Working Directory + Mode Status Strip
+        val activePty = state.ptySessions.find { it.id == activePtyId }
+        if (activePty != null) {
+            val isRealPty = !activePty.id.startsWith("shell_")
+            val displayCwd = remember(activePty.cwd, state.settings.workingDirectory) {
+                val raw = activePty.cwd.ifBlank { state.settings.workingDirectory }.trim()
+                when {
+                    raw.isBlank() -> "~"
+                    raw == "/data/data/com.termux/files/home" -> "~"
+                    raw.startsWith("/data/data/com.termux/files/home/") ->
+                        "~/" + raw.removePrefix("/data/data/com.termux/files/home/")
+                    else -> raw
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0E1116))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = displayCwd,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 11.sp),
+                    color = Color(0xFF8B949E),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (isRealPty) EmeraldOk else AmberWarn)
+                    )
+                    Text(
+                        text = if (isRealPty) "PTY" else "Shell",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 10.sp),
+                        color = Color(0xFF8B949E),
+                    )
+                }
+            }
+        }
+
         // Authentic Native Termux TerminalView (Canvas + JetBrains Mono + Blue Drag-Handle Selection + Pinch Zoom)
         if (state.ptySessions.isEmpty()) {
             Box(

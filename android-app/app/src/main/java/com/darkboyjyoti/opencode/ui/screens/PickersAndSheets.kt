@@ -951,7 +951,7 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
             w.replaceFirstChar { it.uppercase() }
         }
 
-    val activeModelId = state.activeModelInfo?.modelID ?: state.activeModelInfo?.id
+    val activeModelUniqueId = state.activeModelInfo?.id
     val activeProviderId = state.activeModelInfo?.providerID
 
     // Expand ONLY the active model's provider initially so the selected model is immediately visible!
@@ -1077,7 +1077,7 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
 
                         if (isExpanded) {
                             items(sortedModels, key = { "${it.providerID}/${it.id}" }) { m ->
-                                val isActive = (m.modelID == activeModelId || m.id == activeModelId) &&
+                                val isActive = m.id == activeModelUniqueId &&
                                     (activeProviderId == null || m.providerID == activeProviderId)
                                 Surface(
                                     color = if (isActive) colors.primaryContainer else colors.background,
@@ -1108,7 +1108,7 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             Text(
-                                                text = m.modelID ?: m.id,
+                                                text = m.id,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = colors.onSurfaceVariant,
                                                 maxLines = 1,
