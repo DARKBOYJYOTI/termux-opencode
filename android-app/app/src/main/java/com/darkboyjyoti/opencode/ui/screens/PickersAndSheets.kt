@@ -1016,7 +1016,7 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
                     groupedFiltered.forEach { (pid, providerModels) ->
                         val isExpanded = isSearching || pid in expandedProviders
                         val sortedModels = providerModels.sortedByDescending { m ->
-                            (m.modelID == activeModelId || m.id == activeModelId) &&
+                            m.id == activeModelUniqueId &&
                                 (activeProviderId == null || m.providerID == activeProviderId)
                         }
                         item(key = "prov_hdr_$pid") {

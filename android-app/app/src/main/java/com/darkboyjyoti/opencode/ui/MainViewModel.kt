@@ -2210,12 +2210,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     repeat(15) {
                         delay(80)
                         val chunk = api.getShellOutput(runInfo.id, cur, null)
-                        if (chunk.output.isNotEmpty()) {
+                        if (chunk != null && chunk.output.isNotEmpty()) {
                             cur = chunk.cursor
                             out += chunk.output
                         }
                         val info = api.getShellInfo(runInfo.id, null)
-                        if (info.status != "running") return@repeat
+                        if (info == null || info.status != "running") return@repeat
                     }
                     out.lines().firstOrNull { it.trim().startsWith("/") }?.trim()
                 }.getOrNull()
@@ -2468,12 +2468,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     repeat(15) {
                         delay(60)
                         val chunk = api.getShellOutput(runInfo.id, c, curDir)
-                        if (chunk.output.isNotEmpty()) {
+                        if (chunk != null && chunk.output.isNotEmpty()) {
                             c = chunk.cursor
                             out += chunk.output
                         }
                         val info = api.getShellInfo(runInfo.id, curDir)
-                        if (info.status != "running") return@repeat
+                        if (info == null || info.status != "running") return@repeat
                     }
                     out.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
                 }.getOrDefault(emptyList())
