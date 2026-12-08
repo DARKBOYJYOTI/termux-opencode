@@ -457,7 +457,8 @@ fun ChatScreen(
         if (anchoredUserMsgId == null || viewportHeightPx <= 0) {
             0.dp
         } else {
-            val overheadPx = with(density) { 80.dp.roundToPx() }
+            // Exact LazyColumn overhead: top padding (16dp) + user/assistant gap (20dp) + base bottom padding (14dp) = 50dp
+            val overheadPx = with(density) { 50.dp.roundToPx() }
             val remPx = (viewportHeightPx - anchoredUserHeightPx - anchoredAssistantHeightPx - overheadPx)
                 .coerceAtLeast(0)
             with(density) { remPx.toDp() }
@@ -471,11 +472,10 @@ fun ChatScreen(
             val total = info.totalItemsCount
             if (total == 0) return@derivedStateOf true
             val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
-            val hasSpacerItem = reservedSpacerDp > 1.dp
-            val lastMsgIdx = (if (hasSpacerItem) total - 2 else total - 1).coerceAtLeast(0)
+            val lastMsgIdx = (total - 1).coerceAtLeast(0)
             if (lastVisible.index < lastMsgIdx) return@derivedStateOf false
             // When the live turn is pinned at top with reserved empty space below it,
-            // don't treat the empty spacer itself as unread messages below the fold!
+            // don't treat the empty spacer padding itself as unread messages below the fold!
             if (reservedSpacerDp > 4.dp) return@derivedStateOf true
             val contentEnd = info.viewportEndOffset - info.afterContentPadding
             val distPx = (lastVisible.offset + lastVisible.size) - contentEnd
@@ -790,7 +790,12 @@ fun ChatScreen(
 
                             LazyColumn(
                                 state = listState,
-                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 14.dp),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 16.dp,
+                                    bottom = 14.dp + reservedSpacerDp,
+                                ),
                                 verticalArrangement = Arrangement.spacedBy(20.dp),
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -864,12 +869,6 @@ fun ChatScreen(
                                         ) {
                                             TypingIndicatorRow(agent = liveAgent, modelId = state.resolvedModelLabel)
                                         }
-                                    }
-                                }
-                                // Turn spacer: stays until the next prompt so nothing jumps when a reply ends
-                                if (reservedSpacerDp > 1.dp) {
-                                    item(key = "bottom_anchor") {
-                                        Spacer(Modifier.height(reservedSpacerDp))
                                     }
                                 }
                             }
