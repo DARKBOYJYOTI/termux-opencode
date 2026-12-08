@@ -449,7 +449,7 @@ fun ChatScreen(
                         val merged = if (existing.isBlank()) spoken else "$existing $spoken"
                         if (autoSend && state.connection == ConnectionState.CONNECTED) {
                             textFieldState.setTextAndPlaceCursorAtEnd("")
-                            vm.sendMessage(merged)
+                            vm.submitInput(merged)
                         } else {
                             textFieldState.setTextAndPlaceCursorAtEnd(merged)
                         }
