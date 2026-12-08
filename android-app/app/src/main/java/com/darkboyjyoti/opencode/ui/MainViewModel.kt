@@ -1004,6 +1004,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 title = "OpenCode finished",
                                 body = _state.value.currentSession?.title?.ifBlank { "Session ready" } ?: "Response ready",
                                 notificationId = 1001,
+                                sessionId = _state.value.currentSession?.id,
                             )
                         }
                         refreshSessionsOnly()
@@ -1089,13 +1090,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     if (!alreadyCompleting && ev.type != "session.execution.interrupted" && (ev.type != "session.idle" || wasActive)) {
+                        val targetSid = evSessionId ?: currentId
+                        val targetTitle = targetSid?.let { sid ->
+                            _state.value.sessions.firstOrNull { it.id == sid }?.title
+                        } ?: _state.value.currentSession?.title
                         feedback.playTone(s.soundFeedback, success = ok)
                         feedback.hapticConfirm(s.hapticFeedback)
                         feedback.notifyIfBackground(
                             enabled = s.notificationsEnabled,
                             title = if (ok) "OpenCode finished" else "OpenCode error",
-                            body = failErr ?: _state.value.currentSession?.title?.ifBlank { "Session ready" } ?: "Response ready",
+                            body = failErr ?: targetTitle?.ifBlank { "Session ready" } ?: "Response ready",
                             notificationId = 1001,
+                            sessionId = targetSid,
                         )
                     }
                 }
@@ -1172,6 +1178,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     title = "Permission needed: $action",
                     body = resources.firstOrNull() ?: msg ?: "Tap to approve or reject",
                     notificationId = 1002,
+                    sessionId = sid.ifBlank { currentId },
                 )
                 _state.update { st ->
                     if (st.pendingPermissions.any { it.id == id }) st
@@ -1196,6 +1203,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         title = "Question: ${parsed.title}",
                         body = parsed.fields.firstOrNull()?.title ?: "Tap to select an option",
                         notificationId = 1003,
+                        sessionId = parsed.sessionID.ifBlank { currentId },
                     )
                     _state.update { st ->
                         if (st.pendingForms.any { it.id == parsed.id }) st
@@ -1317,12 +1325,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var pendingOpenSessionId: String? = null
+
+    fun openSessionById(sessionId: String) {
+        val clean = sessionId.trim()
+        if (clean.isBlank()) return
+        val existing = _state.value.sessions.firstOrNull { it.id == clean }
+        if (existing != null) {
+            pendingOpenSessionId = null
+            if (_state.value.currentSession?.id == existing.id) {
+                navigate(AppScreen.CHAT)
+            } else {
+                selectSession(existing)
+            }
+            return
+        }
+        pendingOpenSessionId = clean
+        navigate(AppScreen.CHAT)
+        viewModelScope.launch {
+            val fetched = runCatching { api.listSessions() }.getOrNull() ?: return@launch
+            val target = fetched.firstOrNull { it.id == clean } ?: return@launch
+            _state.update { it.copy(sessions = fetched) }
+            if (pendingOpenSessionId == clean) {
+                pendingOpenSessionId = null
+                selectSession(target)
+            }
+        }
+    }
+
     fun refreshSessionsOnly() {
         viewModelScope.launch {
             val sessions = runCatching { api.listSessions() }.getOrNull() ?: return@launch
             _state.update { st ->
                 val cur = st.currentSession?.let { c -> sessions.find { it.id == c.id } ?: c }
                 st.copy(sessions = sessions, currentSession = cur)
+            }
+            val pending = pendingOpenSessionId
+            if (!pending.isNullOrBlank()) {
+                sessions.firstOrNull { it.id == pending }?.let { target ->
+                    pendingOpenSessionId = null
+                    selectSession(target)
+                }
             }
         }
     }

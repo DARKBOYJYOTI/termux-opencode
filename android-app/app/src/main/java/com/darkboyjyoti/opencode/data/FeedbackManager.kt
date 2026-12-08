@@ -26,6 +26,7 @@ import kotlin.math.sin
 
 class FeedbackManager(private val context: Context) {
     companion object {
+        const val EXTRA_OPEN_SESSION_ID = "open_session_id"
         private const val CHANNEL_ID = "opencode_events_v2"
         private const val CHANNEL_NAME = "OpenCode Alerts"
         private const val SAMPLE_RATE = 44100
@@ -205,6 +206,7 @@ class FeedbackManager(private val context: Context) {
         title: String,
         body: String,
         notificationId: Int = 1001,
+        sessionId: String? = null,
     ) {
         if (!enabled || isAppInForeground) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -217,10 +219,18 @@ class FeedbackManager(private val context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val tapIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (!sessionId.isNullOrBlank()) {
+                putExtra(EXTRA_OPEN_SESSION_ID, sessionId)
+            }
+        }
+        val effectiveNotifId = if (!sessionId.isNullOrBlank()) {
+            notificationId * 31 + (sessionId.hashCode() and 0xFFFF)
+        } else {
+            notificationId
         }
         val pi = PendingIntent.getActivity(
             context,
-            notificationId,
+            effectiveNotifId,
             tapIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -239,7 +249,7 @@ class FeedbackManager(private val context: Context) {
             .setContentIntent(pi)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
-        nm.notify(notificationId, notif)
+        nm.notify(effectiveNotifId, notif)
     }
 
     private fun vibrate(ms: Long, amplitude: Int) {

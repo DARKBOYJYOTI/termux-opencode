@@ -57,6 +57,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.darkboyjyoti.opencode.data.FeedbackManager
 import com.darkboyjyoti.opencode.data.TermuxBridge
 import com.darkboyjyoti.opencode.ui.AppScreen
 import com.darkboyjyoti.opencode.ui.MainViewModel
@@ -82,14 +83,35 @@ import com.darkboyjyoti.opencode.ui.theme.resolveIsDarkTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val pendingNotificationSessionId = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(FeedbackManager.EXTRA_OPEN_SESSION_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { pendingNotificationSessionId.value = it }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        intent?.getStringExtra(FeedbackManager.EXTRA_OPEN_SESSION_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { pendingNotificationSessionId.value = it }
         enableEdgeToEdge()
 
         setContent {
             val vm: MainViewModel = viewModel()
             val state by vm.state.collectAsStateWithLifecycle()
+            val notifSessionId by pendingNotificationSessionId.collectAsStateWithLifecycle()
+            LaunchedEffect(notifSessionId) {
+                val sid = notifSessionId
+                if (!sid.isNullOrBlank()) {
+                    pendingNotificationSessionId.value = null
+                    vm.openSessionById(sid)
+                }
+            }
             val drawerState = rememberDrawerState(DrawerValue.Closed)
             val scope = rememberCoroutineScope()
             val snackbarHostState = remember { SnackbarHostState() }
