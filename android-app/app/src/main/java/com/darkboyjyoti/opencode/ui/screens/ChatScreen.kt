@@ -555,9 +555,9 @@ fun ChatScreen(
         }
     }
 
-    // Keep latest message visible when soft keyboard opens (only when turn already filled viewport)
+    // Keep latest message visible when soft keyboard opens (only when no anchored turn is pinned at top)
     LaunchedEffect(isKeyboardOpen) {
-        if (isKeyboardOpen && userPinnedToBottom && reservedSpacerDp <= 4.dp && state.messages.isNotEmpty()) {
+        if (isKeyboardOpen && userPinnedToBottom && anchoredUserMsgId == null && state.messages.isNotEmpty()) {
             delay(80)
             if (userPinnedToBottom && !listState.isScrollInProgress) {
                 scrollToAbsoluteBottom(animate = false)
