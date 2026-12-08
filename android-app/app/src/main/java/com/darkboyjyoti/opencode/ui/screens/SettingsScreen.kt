@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,24 +13,29 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,12 +58,18 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.darkboyjyoti.opencode.data.ServerProfile
 import com.darkboyjyoti.opencode.data.TermuxBridge
 import com.darkboyjyoti.opencode.data.ThemeMode
 import com.darkboyjyoti.opencode.ui.AppScreen
 import com.darkboyjyoti.opencode.ui.AppUiState
+import com.darkboyjyoti.opencode.ui.ConnectionState
 import com.darkboyjyoti.opencode.ui.MainViewModel
+import com.darkboyjyoti.opencode.ui.theme.AmberWarn
 import com.darkboyjyoti.opencode.ui.theme.CoralError
 import com.darkboyjyoti.opencode.ui.theme.EmeraldOk
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
@@ -73,12 +86,20 @@ fun SettingsScreen(
     val clipboard = LocalClipboardManager.current
     val colors = MaterialTheme.colorScheme
 
-    var url by remember(state.settings.serverUrl) { mutableStateOf(state.settings.serverUrl) }
-    var portText by remember(state.settings.serverPort) { mutableStateOf(state.settings.serverPort.toString()) }
-    var password by remember(state.settings.serverPassword) { mutableStateOf(state.settings.serverPassword) }
-    var workDir by remember(state.settings.workingDirectory) { mutableStateOf(state.settings.workingDirectory) }
     var shellPath by remember { mutableStateOf("/data/data/com.termux/files/usr/bin/bash") }
+    var showAdvanced by remember { mutableStateOf(false) }
     var showRawConfig by remember { mutableStateOf(false) }
+    var editingServer by remember { mutableStateOf<ServerProfile?>(null) }
+    var addingServer by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        vm.probeAllServers()
+    }
+
+    val sortedServers = remember(state.settings.servers) {
+        state.settings.servers.sortedByDescending { it.isPinned }
+    }
+    val activeServer = state.settings.activeServer
 
     Column(
         modifier = Modifier
@@ -89,17 +110,22 @@ fun SettingsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(start = 20.dp, end = 14.dp, top = 12.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            CircularChromeButton(onClick = { vm.navigate(AppScreen.CHAT) }) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = colors.onSurface, modifier = Modifier.size(20.dp))
-            }
-            Text("Settings", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
+            Text(
+                text = "Settings",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onBackground,
+            )
             com.darkboyjyoti.opencode.ui.components.RefreshingChromeButton(
                 isRefreshing = state.isRefreshingSettings,
-                onClick = { vm.refreshOpenCodeSettings() },
+                onClick = {
+                    vm.refreshOpenCodeSettings()
+                    vm.probeAllServers()
+                },
             )
         }
 
@@ -111,133 +137,475 @@ fun SettingsScreen(
                 .fillMaxWidth(),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                if (state.isRefreshingSettings && state.connection == com.darkboyjyoti.opencode.ui.ConnectionState.CONNECTED) {
+                if (state.isRefreshingSettings && state.connection == ConnectionState.CONNECTED) {
                     com.darkboyjyoti.opencode.ui.components.SkeletonCardList(count = 4, modifier = Modifier.weight(1f))
                 } else {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                SectionCard("Appearance & Feedback") {
-                    Text("Mode", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    ThemeModeSelector(
-                        selected = state.settings.themeMode,
-                        onSelect = { vm.setThemeMode(it) },
-                    )
-                    Text("Color Theme", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    ColorThemeSelector(
-                        selected = state.settings.colorTheme,
-                        onSelect = { vm.setColorTheme(it) },
-                    )
-                    ToggleRow("Show Thinking / Reasoning", state.settings.showReasoning) { vm.setShowReasoning(it) }
-                    ToggleRow("Sound feedback", state.settings.soundFeedback) { vm.setSoundFeedback(it) }
-                    ToggleRow("Haptic feedback", state.settings.hapticFeedback) { vm.setHapticFeedback(it) }
-                    ToggleRow("Background notifications", state.settings.notificationsEnabled) { vm.setNotificationsEnabled(it) }
-                }
-
-                SectionCard("Server & Password") {
-                    OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Server URL") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = portText, onValueChange = { portText = it.filter { c -> c.isDigit() } }, label = { Text("Local Port") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("OPENCODE_PASSWORD") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = workDir, onValueChange = { workDir = it }, label = { Text("Working Directory") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
-                    Button(
-                        onClick = {
-                            val p = portText.toIntOrNull() ?: 4096
-                            vm.saveSettings(url, p, password, workDir)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
-                    ) { Text("Save & Connect") }
-                    OutlinedButton(
-                        onClick = { vm.openSetupWizard() },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Run Setup Wizard") }
-                }
-
-                SectionCard("Termux Server Control") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(
-                            onClick = { vm.startTermuxServer() },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
-                        ) { Text("Start Server") }
-                        OutlinedButton(
-                            onClick = { vm.stopTermuxServer() },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
-                        ) { Text("Stop Server") }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        FilledTonalButton(onClick = { vm.installOrUpgradeOpenCode(reinstall = false) }, modifier = Modifier.weight(1f)) {
-                            Text("Install / Upgrade")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(TermuxBridge.ALLOW_EXTERNAL_CMD))
-                                TermuxBridge.openTermux(ctx)
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Enable External") }
-                    }
-                    if (!state.hasTermuxPermission) {
-                        OutlinedButton(onClick = onRequestTermuxPermission, modifier = Modifier.fillMaxWidth()) {
-                            Text("Grant RUN_COMMAND Permission")
-                        }
-                    }
-                    ToggleRow("Auto-start server on app launch", state.settings.autoStartTermux) { vm.setAutoStart(it) }
-                }
-
-                SectionCard("OpenCode Providers & Config") {
-                    if (state.integrations.isNotEmpty()) {
-                        val connected = state.integrations.count { it.connected }
-                        Text("$connected / ${state.integrations.size} providers connected · ${state.models.size} models", style = MaterialTheme.typography.bodySmall, color = EmeraldOk)
-                    }
-                    FilledTonalButton(onClick = { vm.navigate(AppScreen.CONNECT) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Connect Providers (/connect)")
-                    }
-                    OutlinedTextField(value = shellPath, onValueChange = { shellPath = it }, label = { Text("OpenCode Shell Path") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        FilledTonalButton(onClick = { vm.updateServerShell(shellPath) }, modifier = Modifier.weight(1f)) { Text("Save Shell") }
-                        OutlinedButton(onClick = { vm.reloadServer() }, modifier = Modifier.weight(1f)) { Text("Reload Config") }
-                    }
-                    if (state.savedPermissions.isNotEmpty()) {
-                        Text("Saved Tool Permissions (${state.savedPermissions.size})", style = MaterialTheme.typography.labelMedium, color = colors.primary)
-                        state.savedPermissions.take(8).forEach { perm ->
-                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(perm.action, style = MaterialTheme.typography.bodySmall, color = colors.onSurface)
-                                    Text(perm.resource, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        // ── Multi-Server Manager ───────────────────────────────
+                        Surface(
+                            color = colors.surfaceVariant,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("Servers", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                                    Surface(
+                                        color = colors.primaryContainer,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { addingServer = true },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.Add, null, tint = colors.primary, modifier = Modifier.size(15.dp))
+                                            Text("Add", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.primary)
+                                        }
+                                    }
                                 }
-                                IconButton(onClick = { vm.deleteSavedPermission(perm.id) }, modifier = Modifier.size(30.dp)) {
-                                    Icon(Icons.Rounded.Delete, "Remove", tint = CoralError, modifier = Modifier.size(16.dp))
+
+                                sortedServers.forEach { srv ->
+                                    val isActive = srv.id == state.settings.activeServerId
+                                    val isDefault = srv.id == state.settings.defaultServerId
+                                    val liveStatus = if (isActive) {
+                                        state.connection
+                                    } else {
+                                        state.serverStatuses[srv.id] ?: ConnectionState.DISCONNECTED
+                                    }
+                                    val dotColor = when (liveStatus) {
+                                        ConnectionState.CONNECTED -> EmeraldOk
+                                        ConnectionState.CONNECTING -> AmberWarn
+                                        ConnectionState.DISCONNECTED -> CoralError
+                                    }
+                                    Surface(
+                                        color = if (isActive) colors.primaryContainer.copy(alpha = 0.55f) else colors.background,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(
+                                                width = if (isActive) 1.4.dp else 1.dp,
+                                                color = if (isActive) colors.primary else colors.outline,
+                                                shape = RoundedCornerShape(14.dp),
+                                            )
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable {
+                                                if (!isActive || state.connection != ConnectionState.CONNECTED) {
+                                                    vm.switchServer(srv.id)
+                                                }
+                                            },
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(9.dp)
+                                                        .clip(CircleShape)
+                                                        .background(dotColor)
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = srv.name,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                                                            color = colors.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false),
+                                                        )
+                                                        if (isDefault) {
+                                                            Surface(
+                                                                color = colors.secondaryContainer,
+                                                                shape = RoundedCornerShape(6.dp),
+                                                            ) {
+                                                                Text(
+                                                                    text = "Default",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = colors.primary,
+                                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = srv.url,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                                        color = colors.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                ) {
+                                                    IconButton(
+                                                        onClick = { vm.togglePinServer(srv.id) },
+                                                        modifier = Modifier.size(30.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.PushPin,
+                                                            contentDescription = if (srv.isPinned) "Unpin" else "Pin",
+                                                            tint = if (srv.isPinned) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.5f),
+                                                            modifier = Modifier.size(16.dp),
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = { vm.setDefaultServer(srv.id) },
+                                                        modifier = Modifier.size(30.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (isDefault) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                                            contentDescription = "Set as default",
+                                                            tint = if (isDefault) AmberWarn else colors.onSurfaceVariant.copy(alpha = 0.55f),
+                                                            modifier = Modifier.size(17.dp),
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = { editingServer = srv },
+                                                        modifier = Modifier.size(30.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Edit,
+                                                            contentDescription = "Edit server",
+                                                            tint = colors.onSurfaceVariant,
+                                                            modifier = Modifier.size(16.dp),
+                                                        )
+                                                    }
+                                                    if (!srv.isTermuxLocal) {
+                                                        IconButton(
+                                                            onClick = { vm.deleteServer(srv.id) },
+                                                            modifier = Modifier.size(30.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Delete,
+                                                                contentDescription = "Delete server",
+                                                                tint = CoralError.copy(alpha = 0.85f),
+                                                                modifier = Modifier.size(16.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Compact Termux Local Server Controls (shown only when Termux local server is active)
+                                if (activeServer?.isTermuxLocal == true) {
+                                    HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
+                                    Text("Termux Local Engine", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Button(
+                                            onClick = { vm.startTermuxServer() },
+                                            modifier = Modifier.weight(1f),
+                                            colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
+                                        ) { Text("Start / Restart") }
+                                        OutlinedButton(
+                                            onClick = { vm.stopTermuxServer() },
+                                            modifier = Modifier.weight(1f),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
+                                        ) { Text("Stop") }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        FilledTonalButton(onClick = { vm.installOrUpgradeOpenCode(reinstall = false) }, modifier = Modifier.weight(1f)) {
+                                            Text("Install / Upgrade")
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                clipboard.setText(AnnotatedString(TermuxBridge.ALLOW_EXTERNAL_CMD))
+                                                TermuxBridge.openTermux(ctx)
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text("Enable External") }
+                                    }
+                                    if (!state.hasTermuxPermission) {
+                                        OutlinedButton(onClick = onRequestTermuxPermission, modifier = Modifier.fillMaxWidth()) {
+                                            Text("Grant RUN_COMMAND Permission")
+                                        }
+                                    }
+                                    ToggleRow("Auto-start Termux server on launch", state.settings.autoStartTermux) { vm.setAutoStart(it) }
                                 }
                             }
                         }
+
+                        // ── Appearance & Feedback ──────────────────────────────
+                        SectionCard("Appearance & Feedback") {
+                            Text("Mode", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            ThemeModeSelector(
+                                selected = state.settings.themeMode,
+                                onSelect = { vm.setThemeMode(it) },
+                            )
+                            Text("Color Theme", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            ColorThemeSelector(
+                                selected = state.settings.colorTheme,
+                                onSelect = { vm.setColorTheme(it) },
+                            )
+                            ToggleRow("Show Thinking / Reasoning", state.settings.showReasoning) { vm.setShowReasoning(it) }
+                            ToggleRow("Sound feedback", state.settings.soundFeedback) { vm.setSoundFeedback(it) }
+                            ToggleRow("Haptic feedback", state.settings.hapticFeedback) { vm.setHapticFeedback(it) }
+                            ToggleRow("Background notifications", state.settings.notificationsEnabled) { vm.setNotificationsEnabled(it) }
+                        }
+
+                        // ── Providers & Collapsible Advanced ───────────────────
+                        SectionCard("Providers & Advanced") {
+                            if (state.integrations.isNotEmpty()) {
+                                val connected = state.integrations.count { it.connected }
+                                Text("$connected / ${state.integrations.size} providers connected · ${state.models.size} models", style = MaterialTheme.typography.bodySmall, color = EmeraldOk)
+                            }
+                            FilledTonalButton(onClick = { vm.navigate(AppScreen.CONNECT) }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Connect Providers (/connect)")
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showAdvanced = !showAdvanced }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Advanced Server Options", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                Icon(if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = colors.onSurfaceVariant)
+                            }
+                            AnimatedVisibility(visible = showAdvanced) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OutlinedTextField(value = shellPath, onValueChange = { shellPath = it }, label = { Text("OpenCode Shell Path") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        FilledTonalButton(onClick = { vm.updateServerShell(shellPath) }, modifier = Modifier.weight(1f)) { Text("Save Shell") }
+                                        OutlinedButton(onClick = { vm.reloadServer() }, modifier = Modifier.weight(1f)) { Text("Reload Config") }
+                                    }
+                                    if (state.savedPermissions.isNotEmpty()) {
+                                        Text("Saved Tool Permissions (${state.savedPermissions.size})", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                                        state.savedPermissions.take(8).forEach { perm ->
+                                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(perm.action, style = MaterialTheme.typography.bodySmall, color = colors.onSurface)
+                                                    Text(perm.resource, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                                }
+                                                IconButton(onClick = { vm.deleteSavedPermission(perm.id) }, modifier = Modifier.size(30.dp)) {
+                                                    Icon(Icons.Rounded.Delete, "Remove", tint = CoralError, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { showRawConfig = !showRawConfig }
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("Raw /api/config JSON", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                        Icon(if (showRawConfig) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = colors.onSurfaceVariant)
+                                    }
+                                    AnimatedVisibility(visible = showRawConfig) {
+                                        Text(
+                                            text = state.rawConfigJson.ifBlank { "Server offline" }.take(3000),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { vm.openSetupWizard() },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Text("Run Setup Wizard") }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
                     }
+                }
+            }
+        }
+    }
+
+    if (addingServer || editingServer != null) {
+        val target = editingServer
+        ServerEditModal(
+            initial = target,
+            isCurrentlyDefault = target?.id == state.settings.defaultServerId,
+            onDismiss = {
+                addingServer = false
+                editingServer = null
+            },
+            onSave = { profile, connectNow, makeDefault ->
+                vm.addOrUpdateServer(profile, connectNow = connectNow, makeDefault = makeDefault)
+                addingServer = false
+                editingServer = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun ServerEditModal(
+    initial: ServerProfile?,
+    isCurrentlyDefault: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (ServerProfile, Boolean, Boolean) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val isTermux = initial?.isTermuxLocal == true
+    var name by remember(initial) { mutableStateOf(initial?.name ?: "") }
+    var url by remember(initial) { mutableStateOf(initial?.url ?: "") }
+    var password by remember(initial) { mutableStateOf(initial?.password ?: "") }
+    var makeDefault by remember(initial, isCurrentlyDefault) { mutableStateOf(isCurrentlyDefault) }
+    var connectNow by remember(initial) { mutableStateOf(initial == null) }
+    val passwordValid = !isTermux || password.trim().isNotEmpty()
+    val canSave = url.trim().isNotEmpty() && passwordValid
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.54f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                )
+                .padding(horizontal = 20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                color = colors.surface,
+                shape = RoundedCornerShape(24.dp),
+                shadowElevation = 12.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, colors.outline, RoundedCornerShape(24.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .padding(20.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showRawConfig = !showRawConfig }
-                            .padding(vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text("Raw /api/config JSON", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
-                        Icon(if (showRawConfig) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = colors.onSurfaceVariant)
-                    }
-                    AnimatedVisibility(visible = showRawConfig) {
                         Text(
-                            text = state.rawConfigJson.ifBlank { "Server offline" }.take(3000),
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                            color = colors.onSurfaceVariant,
+                            text = if (initial == null) "Add Server" else "Edit Server",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
                         )
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(colors.secondaryContainer)
+                                .clickable(onClick = onDismiss),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Close, "Close", tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                        }
                     }
-                }
-                Spacer(Modifier.height(12.dp))
-                }
+
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Server Name") },
+                        placeholder = { Text(if (isTermux) "Termux (Local)" else "Home PC / Cloud VPS") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        label = { Text("Server URL") },
+                        placeholder = { Text("http://192.168.1.10:4096") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text(if (isTermux) "Password (required for Termux)" else "Password (optional)") },
+                        singleLine = true,
+                        isError = isTermux && password.trim().isEmpty(),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    ToggleRow("Default server on app launch", makeDefault) { makeDefault = it }
+                    if (initial == null) {
+                        ToggleRow("Connect immediately", connectNow) { connectNow = it }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                        ) { Text("Cancel") }
+                        Button(
+                            onClick = {
+                                val resolvedName = name.trim().ifBlank {
+                                    if (isTermux) "Termux (Local)"
+                                    else runCatching { java.net.URI(com.darkboyjyoti.opencode.data.normalizeServerUrl(url)).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: "OpenCode Server"
+                                }
+                                val profile = ServerProfile(
+                                    id = initial?.id ?: "srv_${System.currentTimeMillis()}",
+                                    name = resolvedName,
+                                    url = url.trim(),
+                                    password = password.trim(),
+                                    workingDirectory = initial?.workingDirectory.orEmpty(),
+                                    isTermuxLocal = isTermux,
+                                    isPinned = initial?.isPinned ?: false,
+                                )
+                                onSave(profile, connectNow, makeDefault)
+                            },
+                            enabled = canSave,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
+                        ) { Text(if (initial == null && connectNow) "Save & Connect" else "Save") }
+                    }
                 }
             }
         }

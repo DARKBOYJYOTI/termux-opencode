@@ -144,8 +144,8 @@ fun OnboardingWizardModal(
         }
 
         SetupStep.REMOTE_SETUP -> {
-            var url by remember { mutableStateOf("http://127.0.0.1") }
-            var port by remember { mutableStateOf("4096") }
+            var name by remember { mutableStateOf("") }
+            var url by remember { mutableStateOf("") }
             var pass by remember { mutableStateOf("") }
 
             AlertDialog(
@@ -159,18 +159,19 @@ fun OnboardingWizardModal(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         OutlinedTextField(
-                            value = url,
-                            onValueChange = { url = it },
-                            label = { Text("Server URL") },
-                            placeholder = { Text("http://192.168.1.10") },
+                            value = name,
+                            onValueChange = { name = it },
+                            label = { Text("Server Name") },
+                            placeholder = { Text("Home PC / Linux VPS") },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
-                            value = port,
-                            onValueChange = { port = it.filter { c -> c.isDigit() } },
-                            label = { Text("Port") },
+                            value = url,
+                            onValueChange = { url = it },
+                            label = { Text("Server URL") },
+                            placeholder = { Text("http://192.168.1.10:4096") },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
@@ -178,7 +179,7 @@ fun OnboardingWizardModal(
                         OutlinedTextField(
                             value = pass,
                             onValueChange = { pass = it },
-                            label = { Text("Server Password") },
+                            label = { Text("Server Password (optional)") },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
@@ -188,8 +189,7 @@ fun OnboardingWizardModal(
                 confirmButton = {
                     Button(
                         onClick = {
-                            val p = port.toIntOrNull() ?: 4096
-                            vm.completeRemoteWizard(url, p, pass)
+                            vm.completeRemoteWizard(name, url, pass)
                         },
                         enabled = url.isNotBlank(),
                         colors = primaryBtnColors,

@@ -126,6 +126,10 @@ data class AppUiState(
     val openedChatFromAllSessions: Boolean = false,
     val pendingComposerInsert: String? = null,
     val rawConfigJson: String = "",
+    val serverStatuses: Map<String, ConnectionState> = emptyMap(),
+    val passwordPromptServer: com.darkboyjyoti.opencode.data.ServerProfile? = null,
+    val passwordPromptError: String? = null,
+    val connectionErrorDialog: Pair<String, String>? = null,
     val toastMessage: String? = null,
     val errorMessage: String? = null,
 ) {
@@ -341,7 +345,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             loadDraftsFromDisk()
-            val s = prefs.settingsFlow.first()
+            var s = prefs.settingsFlow.first()
+            // On cold app launch, always connect to the user's chosen Default Server!
+            if (s.defaultServerId != s.activeServerId && s.servers.any { it.id == s.defaultServerId }) {
+                prefs.setActiveServer(s.defaultServerId)
+                s = prefs.settingsFlow.first()
+            }
             api.baseUrl = s.serverUrl
             api.password = s.serverPassword
             val needsSetup = !s.onboardingCompleted
@@ -365,7 +374,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (!needsSetup) {
-                connectAndLoad(autoStartIfDown = s.autoStartTermux)
+                val isTermux = s.activeServer?.isTermuxLocal == true
+                connectAndLoad(autoStartIfDown = isTermux && s.autoStartTermux, showErrors = false)
             }
         }
     }
@@ -424,59 +434,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun completeTermuxWizard(password: String) {
         val clean = password.trim()
         if (clean.isEmpty()) {
-            _state.update { it.copy(errorMessage = "Please enter a password") }
+            _state.update { it.copy(errorMessage = "Password is required to run OpenCode in Termux.") }
             return
         }
         viewModelScope.launch {
-            val dir = _state.value.settings.workingDirectory
-            prefs.updateServer("http://127.0.0.1:4096", 4096, clean, dir)
+            val existingLocal = _state.value.settings.servers.find { it.id == com.darkboyjyoti.opencode.data.LOCAL_TERMUX_SERVER_ID }
+            val profile = (existingLocal ?: com.darkboyjyoti.opencode.data.ServerProfile(
+                id = com.darkboyjyoti.opencode.data.LOCAL_TERMUX_SERVER_ID,
+                name = "Termux (Local)",
+                url = "http://127.0.0.1:4096",
+                isTermuxLocal = true,
+                isPinned = true,
+            )).copy(password = clean)
+            prefs.upsertServer(profile, makeActive = true, makeDefault = true)
             prefs.setAutoStart(true)
-            api.baseUrl = "http://127.0.0.1:4096"
+            api.baseUrl = profile.url
             api.password = clean
-            _state.update {
-                it.copy(
-                    settings = it.settings.copy(
-                        serverUrl = "http://127.0.0.1:4096",
-                        serverPort = 4096,
-                        serverPassword = clean,
-                        autoStartTermux = true,
-                        onboardingCompleted = true,
-                    ),
-                    setupStep = SetupStep.NONE,
-                )
-            }
+            _state.update { it.copy(setupStep = SetupStep.NONE) }
             startTermuxServer()
         }
     }
 
-    fun completeRemoteWizard(rawUrl: String, port: Int, password: String) {
+    fun completeRemoteWizard(rawName: String, rawUrl: String, password: String) {
         val cleanRaw = rawUrl.trim().trimEnd('/')
         if (cleanRaw.isEmpty()) {
             _state.update { it.copy(errorMessage = "Please enter a server URL") }
             return
         }
-        val withScheme = if (cleanRaw.startsWith("http://") || cleanRaw.startsWith("https://")) cleanRaw else "http://$cleanRaw"
-        val hostPart = withScheme.substringAfter("://")
-        val fullUrl = if (hostPart.contains(":")) withScheme else "$withScheme:$port"
+        val fullUrl = com.darkboyjyoti.opencode.data.normalizeServerUrl(cleanRaw)
+        val cleanName = rawName.trim().ifBlank {
+            runCatching { java.net.URI(fullUrl).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Remote Server"
+        }
+        val cleanPass = password.trim()
         viewModelScope.launch {
-            val dir = _state.value.settings.workingDirectory
-            prefs.updateServer(fullUrl, port, password.trim(), dir)
-            prefs.setAutoStart(false)
+            val profile = com.darkboyjyoti.opencode.data.ServerProfile(
+                id = "srv_${System.currentTimeMillis()}",
+                name = cleanName,
+                url = fullUrl,
+                password = cleanPass,
+                isTermuxLocal = false,
+                isPinned = false,
+            )
+            prefs.upsertServer(profile, makeActive = true, makeDefault = true)
             api.baseUrl = fullUrl
-            api.password = password.trim()
-            _state.update {
-                it.copy(
-                    settings = it.settings.copy(
-                        serverUrl = fullUrl,
-                        serverPort = port,
-                        serverPassword = password.trim(),
-                        autoStartTermux = false,
-                        onboardingCompleted = true,
-                    ),
-                    setupStep = SetupStep.NONE,
-                )
-            }
-            connectAndLoad(autoStartIfDown = false)
+            api.password = cleanPass
+            _state.update { it.copy(setupStep = SetupStep.NONE) }
+            connectAndLoad(autoStartIfDown = false, showErrors = true)
         }
     }
 
@@ -701,36 +704,97 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ── Connection & Termux Server Control ───────────────────────────────────
 
-    fun connectAndLoad(autoStartIfDown: Boolean = false) {
+    fun connectAndLoad(autoStartIfDown: Boolean = false, showErrors: Boolean = false) {
         viewModelScope.launch {
-            _state.update { it.copy(connection = ConnectionState.CONNECTING, errorMessage = null) }
-            val info = runCatching { api.getServerInfo() }.getOrNull()
-            if (info != null) {
-                onServerConnected(info)
-                return@launch
+            val activeSrv = _state.value.settings.activeServer
+            val activeId = activeSrv?.id ?: _state.value.settings.activeServerId
+            _state.update {
+                it.copy(
+                    connection = ConnectionState.CONNECTING,
+                    errorMessage = null,
+                    serverStatuses = it.serverStatuses + (activeId to ConnectionState.CONNECTING),
+                )
             }
-
-            if (autoStartIfDown && _state.value.termuxInstalled && _state.value.hasTermuxPermission) {
-                val s = _state.value.settings
-                if (s.serverUrl.contains("127.0.0.1") || s.serverUrl.contains("localhost")) {
-                    TermuxBridge.startOpenCodeServer(
-                        getApplication(),
-                        s.serverPort,
-                        s.serverPassword,
-                        s.workingDirectory
-                    )
-                    repeat(15) {
-                        delay(800)
-                        val started = runCatching { api.getServerInfo() }.getOrNull()
-                        if (started != null) {
-                            onServerConnected(started)
-                            return@launch
+            when (val probe = api.probeServer(api.baseUrl, api.password)) {
+                is OpenCodeApi.ProbeResult.Ok -> {
+                    _state.update { it.copy(serverStatuses = it.serverStatuses + (activeId to ConnectionState.CONNECTED)) }
+                    onServerConnected(probe.info)
+                    return@launch
+                }
+                is OpenCodeApi.ProbeResult.Unauthorized -> {
+                    _state.update {
+                        it.copy(
+                            connection = ConnectionState.DISCONNECTED,
+                            serverInfo = null,
+                            serverStatuses = it.serverStatuses + (activeId to ConnectionState.DISCONNECTED),
+                            passwordPromptServer = activeSrv,
+                            passwordPromptError = probe.message,
+                        )
+                    }
+                    return@launch
+                }
+                is OpenCodeApi.ProbeResult.Error -> {
+                    val s = _state.value.settings
+                    val isTermuxLocal = activeSrv?.isTermuxLocal == true ||
+                        com.darkboyjyoti.opencode.data.isLocalhostUrl(s.serverUrl)
+                    if (autoStartIfDown && isTermuxLocal && _state.value.termuxInstalled && _state.value.hasTermuxPermission && s.serverPassword.isNotBlank()) {
+                        TermuxBridge.startOpenCodeServer(
+                            getApplication(),
+                            s.serverPort,
+                            s.serverPassword,
+                            s.workingDirectory,
+                        )
+                        var lastErr: String = probe.message
+                        repeat(15) {
+                            delay(800)
+                            when (val retryProbe = api.probeServer(api.baseUrl, api.password)) {
+                                is OpenCodeApi.ProbeResult.Ok -> {
+                                    _state.update { it.copy(serverStatuses = it.serverStatuses + (activeId to ConnectionState.CONNECTED)) }
+                                    onServerConnected(retryProbe.info)
+                                    return@launch
+                                }
+                                is OpenCodeApi.ProbeResult.Unauthorized -> {
+                                    _state.update {
+                                        it.copy(
+                                            connection = ConnectionState.DISCONNECTED,
+                                            serverInfo = null,
+                                            serverStatuses = it.serverStatuses + (activeId to ConnectionState.DISCONNECTED),
+                                            passwordPromptServer = activeSrv,
+                                            passwordPromptError = retryProbe.message,
+                                        )
+                                    }
+                                    return@launch
+                                }
+                                is OpenCodeApi.ProbeResult.Error -> {
+                                    lastErr = retryProbe.message
+                                }
+                            }
                         }
+                        _state.update {
+                            it.copy(
+                                connection = ConnectionState.DISCONNECTED,
+                                serverInfo = null,
+                                serverStatuses = it.serverStatuses + (activeId to ConnectionState.DISCONNECTED),
+                                connectionErrorDialog = if (showErrors) {
+                                    (activeSrv?.name ?: "Server") to lastErr
+                                } else it.connectionErrorDialog,
+                            )
+                        }
+                        return@launch
+                    }
+
+                    _state.update {
+                        it.copy(
+                            connection = ConnectionState.DISCONNECTED,
+                            serverInfo = null,
+                            serverStatuses = it.serverStatuses + (activeId to ConnectionState.DISCONNECTED),
+                            connectionErrorDialog = if (showErrors) {
+                                (activeSrv?.name ?: "Server") to probe.message
+                            } else it.connectionErrorDialog,
+                        )
                     }
                 }
             }
-
-            _state.update { it.copy(connection = ConnectionState.DISCONNECTED, serverInfo = null) }
         }
     }
 
@@ -738,22 +802,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         refreshTermuxStatus()
         if (!_state.value.termuxInstalled) {
-            _state.update { it.copy(errorMessage = "Termux is not installed.") }
+            _state.update { it.copy(connectionErrorDialog = "Termux Not Installed" to "Termux is not installed on this device.") }
             return
         }
         if (!_state.value.hasTermuxPermission) {
-            _state.update { it.copy(errorMessage = "Grant Termux RUN_COMMAND permission first.") }
+            _state.update { it.copy(connectionErrorDialog = "Permission Required" to "Grant Termux RUN_COMMAND permission first.") }
             return
         }
         val s = _state.value.settings
-        TermuxBridge.startOpenCodeServer(ctx, s.serverPort, s.serverPassword, s.workingDirectory)
+        val localSrv = s.servers.find { it.isTermuxLocal } ?: s.activeServer
+        val pass = localSrv?.password?.trim().orEmpty().ifBlank { s.serverPassword.trim() }
+        if (pass.isBlank()) {
+            _state.update {
+                it.copy(
+                    passwordPromptServer = localSrv,
+                    passwordPromptError = "Password is required to start OpenCode in Termux.",
+                )
+            }
+            return
+        }
+        val port = localSrv?.let { com.darkboyjyoti.opencode.data.extractPortFromUrl(it.url) } ?: s.serverPort
+        val dir = localSrv?.workingDirectory?.ifBlank { s.workingDirectory } ?: s.workingDirectory
+        TermuxBridge.startOpenCodeServer(ctx, port, pass, dir)
             .onSuccess {
                 feedback.hapticConfirm(s.hapticFeedback)
-                _state.update { it.copy(toastMessage = "Starting OpenCode server on :${s.serverPort}...") }
-                connectAndLoad(autoStartIfDown = true)
+                _state.update { it.copy(toastMessage = "Starting OpenCode server on :$port...") }
+                connectAndLoad(autoStartIfDown = true, showErrors = true)
             }
             .onFailure { e ->
-                _state.update { it.copy(errorMessage = "Failed to start server: ${e.message}") }
+                _state.update {
+                    it.copy(connectionErrorDialog = "Termux Start Failed" to (e.message ?: "Failed to launch Termux server"))
+                }
             }
     }
 
@@ -2823,64 +2902,216 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun resetServerStateForSwitch(targetDir: String, toast: String? = null) {
+        sseJob?.cancel()
+        fallbackPollJob?.cancel()
+        refreshJob?.cancel()
+        loadMessagesJob?.cancel()
+        terminalInitJob?.cancel()
+        pendingStreamClear = false
+        pendingMarkIdleSessionId = null
+        _liveStream.value = "" to ""
+        ptySockets.values.forEach { runCatching { it.close(1000, "server_changed") } }
+        ptySockets.clear()
+        shellTabCwds.clear()
+        shellTabHistory.clear()
+        shellTabHistIdx.clear()
+        shellTabInputBuf.clear()
+        shellTabCursorPos.clear()
+        activeShellRunIds.clear()
+        ptyUnsupportedOnServer = false
+
+        _state.update {
+            it.copy(
+                connection = ConnectionState.CONNECTING,
+                serverInfo = null,
+                sessions = emptyList(),
+                currentSession = null,
+                messages = emptyList(),
+                streamingText = "",
+                streamingReasoning = "",
+                activeSessionIds = emptySet(),
+                models = emptyList(),
+                defaultModel = null,
+                defaultModelId = null,
+                agents = emptyList(),
+                providers = emptyList(),
+                integrations = emptyList(),
+                savedPermissions = emptyList(),
+                mcpServers = emptyList(),
+                mcpResources = emptyList(),
+                serverCommands = emptyList(),
+                skills = emptyList(),
+                pendingPermissions = emptyList(),
+                pendingForms = emptyList(),
+                projects = emptyList(),
+                activeWorkingDir = targetDir,
+                folderBrowsePath = targetDir,
+                folderBrowseEntries = emptyList(),
+                ptySessions = emptyList(),
+                activePtyId = null,
+                ptyOutputs = emptyMap(),
+                rawConfigJson = "",
+                toastMessage = toast,
+            )
+        }
+    }
+
+    fun probeAllServers() {
+        val servers = _state.value.settings.servers
+        if (servers.isEmpty()) return
+        viewModelScope.launch {
+            servers.forEach { srv ->
+                launch {
+                    val activeId = _state.value.settings.activeServerId
+                    if (srv.id == activeId && _state.value.connection == ConnectionState.CONNECTED) {
+                        _state.update { it.copy(serverStatuses = it.serverStatuses + (srv.id to ConnectionState.CONNECTED)) }
+                        return@launch
+                    }
+                    _state.update { it.copy(serverStatuses = it.serverStatuses + (srv.id to ConnectionState.CONNECTING)) }
+                    val res = api.probeServer(srv.url, srv.password, timeoutSec = 3L)
+                    val st = when (res) {
+                        is OpenCodeApi.ProbeResult.Ok -> ConnectionState.CONNECTED
+                        is OpenCodeApi.ProbeResult.Unauthorized,
+                        is OpenCodeApi.ProbeResult.Error -> ConnectionState.DISCONNECTED
+                    }
+                    _state.update { it.copy(serverStatuses = it.serverStatuses + (srv.id to st)) }
+                }
+            }
+        }
+    }
+
+    fun switchServer(serverId: String) {
+        val target = _state.value.settings.servers.find { it.id == serverId } ?: return
+        viewModelScope.launch {
+            feedback.hapticTick(_state.value.settings.hapticFeedback)
+            prefs.setActiveServer(target.id)
+            api.baseUrl = target.url
+            api.password = target.password
+            resetServerStateForSwitch(
+                targetDir = target.workingDirectory,
+                toast = "Switching to ${target.name}...",
+            )
+            connectAndLoad(
+                autoStartIfDown = target.isTermuxLocal && _state.value.settings.autoStartTermux,
+                showErrors = true,
+            )
+        }
+    }
+
+    fun addOrUpdateServer(
+        profile: com.darkboyjyoti.opencode.data.ServerProfile,
+        connectNow: Boolean = false,
+        makeDefault: Boolean = false,
+    ) {
+        if (profile.isTermuxLocal && profile.password.trim().isEmpty()) {
+            _state.update {
+                it.copy(connectionErrorDialog = "Password Required" to "Password is required to run OpenCode in Termux.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            val isEditingActive = profile.id == _state.value.settings.activeServerId
+            prefs.upsertServer(
+                profile = profile,
+                makeActive = connectNow,
+                makeDefault = makeDefault,
+            )
+            feedback.hapticTick(_state.value.settings.hapticFeedback)
+            if (connectNow || isEditingActive) {
+                val normalizedUrl = com.darkboyjyoti.opencode.data.normalizeServerUrl(profile.url)
+                val cleanPass = profile.password.trim()
+                api.baseUrl = normalizedUrl
+                api.password = cleanPass
+                resetServerStateForSwitch(
+                    targetDir = profile.workingDirectory.trim(),
+                    toast = "Connecting to ${profile.name.ifBlank { normalizedUrl }}...",
+                )
+                connectAndLoad(
+                    autoStartIfDown = profile.isTermuxLocal && _state.value.settings.autoStartTermux,
+                    showErrors = true,
+                )
+            } else {
+                _state.update { it.copy(toastMessage = "Saved ${profile.name}") }
+                probeAllServers()
+            }
+        }
+    }
+
+    fun deleteServer(serverId: String) {
+        if (serverId == com.darkboyjyoti.opencode.data.LOCAL_TERMUX_SERVER_ID) return
+        viewModelScope.launch {
+            val wasActive = serverId == _state.value.settings.activeServerId
+            prefs.deleteServer(serverId)
+            feedback.hapticTick(_state.value.settings.hapticFeedback)
+            if (wasActive) {
+                val next = prefs.settingsFlow.first().activeServer
+                if (next != null) {
+                    api.baseUrl = next.url
+                    api.password = next.password
+                    resetServerStateForSwitch(next.workingDirectory, "Switched to ${next.name}")
+                    connectAndLoad(autoStartIfDown = next.isTermuxLocal && _state.value.settings.autoStartTermux, showErrors = false)
+                }
+            } else {
+                _state.update { it.copy(toastMessage = "Server removed") }
+            }
+        }
+    }
+
+    fun togglePinServer(serverId: String) {
+        viewModelScope.launch {
+            prefs.togglePinServer(serverId)
+            feedback.hapticTick(_state.value.settings.hapticFeedback)
+        }
+    }
+
+    fun setDefaultServer(serverId: String) {
+        val srv = _state.value.settings.servers.find { it.id == serverId } ?: return
+        viewModelScope.launch {
+            prefs.setDefaultServer(serverId)
+            feedback.hapticTick(_state.value.settings.hapticFeedback)
+            _state.update { it.copy(toastMessage = "Default startup server -> ${srv.name}") }
+        }
+    }
+
+    fun submitServerPasswordPrompt(newPassword: String) {
+        val srv = _state.value.passwordPromptServer ?: return
+        val clean = newPassword.trim()
+        if (srv.isTermuxLocal && clean.isEmpty()) {
+            _state.update { it.copy(passwordPromptError = "Password is required for Termux local server.") }
+            return
+        }
+        viewModelScope.launch {
+            prefs.updateServerPassword(srv.id, clean)
+            if (srv.id == _state.value.settings.activeServerId) {
+                api.password = clean
+            }
+            _state.update { it.copy(passwordPromptServer = null, passwordPromptError = null) }
+            connectAndLoad(
+                autoStartIfDown = srv.isTermuxLocal && _state.value.settings.autoStartTermux,
+                showErrors = true,
+            )
+        }
+    }
+
+    fun dismissServerPasswordPrompt() {
+        _state.update { it.copy(passwordPromptServer = null, passwordPromptError = null) }
+    }
+
+    fun dismissConnectionErrorDialog() {
+        _state.update { it.copy(connectionErrorDialog = null) }
+    }
+
     fun saveSettings(url: String, port: Int, password: String, workDir: String) {
         viewModelScope.launch {
-            val cleanUrl = url.trim().trimEnd('/')
+            val cleanUrl = com.darkboyjyoti.opencode.data.normalizeServerUrl(url)
             val cleanPass = password.trim()
             val cleanDir = workDir.trim()
             prefs.updateServer(cleanUrl, port, cleanPass, cleanDir)
             api.baseUrl = cleanUrl
             api.password = cleanPass
-
-            // Full clean reset across the whole app whenever server settings change
-            sseJob?.cancel()
-            fallbackPollJob?.cancel()
-            refreshJob?.cancel()
-            loadMessagesJob?.cancel()
-            terminalInitJob?.cancel()
-            ptySockets.values.forEach { runCatching { it.close(1000, "server_changed") } }
-            ptySockets.clear()
-            shellTabCwds.clear()
-            shellTabHistory.clear()
-            shellTabHistIdx.clear()
-            activeShellRunIds.clear()
-            ptyUnsupportedOnServer = false
-
-            _state.update {
-                it.copy(
-                    connection = ConnectionState.CONNECTING,
-                    serverInfo = null,
-                    sessions = emptyList(),
-                    currentSession = null,
-                    messages = emptyList(),
-                    streamingText = "",
-                    streamingReasoning = "",
-                    activeSessionIds = emptySet(),
-                    models = emptyList(),
-                    defaultModel = null,
-                    defaultModelId = null,
-                    agents = emptyList(),
-                    providers = emptyList(),
-                    integrations = emptyList(),
-                    savedPermissions = emptyList(),
-                    mcpServers = emptyList(),
-                    mcpResources = emptyList(),
-                    serverCommands = emptyList(),
-                    skills = emptyList(),
-                    pendingPermissions = emptyList(),
-                    pendingForms = emptyList(),
-                    projects = emptyList(),
-                    activeWorkingDir = cleanDir,
-                    folderBrowsePath = cleanDir,
-                    folderBrowseEntries = emptyList(),
-                    ptySessions = emptyList(),
-                    activePtyId = null,
-                    ptyOutputs = emptyMap(),
-                    rawConfigJson = "",
-                    toastMessage = "Reconnecting to new server...",
-                )
-            }
-            connectAndLoad(autoStartIfDown = false)
+            resetServerStateForSwitch(cleanDir, "Reconnecting to new server...")
+            connectAndLoad(autoStartIfDown = false, showErrors = true)
         }
     }
 

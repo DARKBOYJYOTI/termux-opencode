@@ -364,6 +364,76 @@ class MainActivity : ComponentActivity() {
                 state.pendingPermissions.firstOrNull()?.let { pending ->
                     PermissionSheet(req = pending, vm = vm)
                 }
+                state.passwordPromptServer?.let { srv ->
+                    var passInput by remember(srv.id) { mutableStateOf("") }
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { vm.dismissServerPasswordPrompt() },
+                        title = { androidx.compose.material3.Text("Password Required") },
+                        text = {
+                            androidx.compose.foundation.layout.Column(
+                                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                            ) {
+                                androidx.compose.material3.Text(
+                                    text = "${srv.name} (${srv.url})",
+                                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                    color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                state.passwordPromptError?.let { err ->
+                                    androidx.compose.material3.Text(
+                                        text = err,
+                                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                        color = com.darkboyjyoti.opencode.ui.theme.CoralError,
+                                    )
+                                }
+                                androidx.compose.material3.OutlinedTextField(
+                                    value = passInput,
+                                    onValueChange = { passInput = it },
+                                    label = { androidx.compose.material3.Text("Server Password") },
+                                    singleLine = true,
+                                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            androidx.compose.material3.Button(
+                                onClick = { vm.submitServerPasswordPrompt(passInput) },
+                                enabled = !srv.isTermuxLocal || passInput.isNotBlank(),
+                            ) { androidx.compose.material3.Text("Connect") }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(
+                                onClick = { vm.dismissServerPasswordPrompt() },
+                            ) { androidx.compose.material3.Text("Cancel") }
+                        },
+                    )
+                }
+                state.connectionErrorDialog?.let { (title, message) ->
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { vm.dismissConnectionErrorDialog() },
+                        title = { androidx.compose.material3.Text("Connection Failed · $title") },
+                        text = {
+                            androidx.compose.material3.Text(
+                                text = message,
+                                style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                                color = androidx.compose.material3.MaterialTheme.colorScheme.onSurface,
+                            )
+                        },
+                        confirmButton = {
+                            androidx.compose.material3.Button(
+                                onClick = {
+                                    vm.dismissConnectionErrorDialog()
+                                    vm.connectAndLoad(autoStartIfDown = false, showErrors = true)
+                                },
+                            ) { androidx.compose.material3.Text("Retry") }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(
+                                onClick = { vm.dismissConnectionErrorDialog() },
+                            ) { androidx.compose.material3.Text("Close") }
+                        },
+                    )
+                }
             }
         }
     }

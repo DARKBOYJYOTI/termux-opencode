@@ -109,6 +109,54 @@ class OpenCodeApi(
 
     // ── Server ───────────────────────────────────────────────────────────────
 
+    sealed interface ProbeResult {
+        data class Ok(val info: ServerInfo) : ProbeResult
+        data class Unauthorized(val message: String) : ProbeResult
+        data class Error(val message: String) : ProbeResult
+    }
+
+    suspend fun probeServer(
+        url: String = baseUrl,
+        pass: String = password,
+        timeoutSec: Long = 5L,
+    ): ProbeResult = withContext(Dispatchers.IO) {
+        val cleanUrl = normalizeServerUrl(url)
+        val probeClient = client.newBuilder()
+            .connectTimeout(timeoutSec, TimeUnit.SECONDS)
+            .readTimeout(timeoutSec, TimeUnit.SECONDS)
+            .build()
+        val reqBuilder = Request.Builder()
+            .url("$cleanUrl/api/info")
+            .header("Accept", "application/json")
+            .get()
+        if (pass.isNotBlank()) {
+            reqBuilder.header("Authorization", okhttp3.Credentials.basic("opencode", pass))
+        }
+        try {
+            probeClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val code = resp.code
+                val bodyStr = resp.body?.string().orEmpty()
+                if (code == 401 || code == 403) {
+                    val msg = runCatching {
+                        json.parseToJsonElement(bodyStr).jsonObject["message"]?.jsonPrimitive?.contentOrNull
+                    }.getOrNull() ?: "Authentication required"
+                    return@withContext ProbeResult.Unauthorized("HTTP $code: $msg")
+                }
+                if (code !in 200..299) {
+                    val msg = runCatching {
+                        json.parseToJsonElement(bodyStr).jsonObject["message"]?.jsonPrimitive?.contentOrNull
+                    }.getOrNull()
+                    return@withContext ProbeResult.Error("HTTP $code: ${msg ?: bodyStr.take(180).ifBlank { resp.message }}")
+                }
+                val el = json.parseToJsonElement(bodyStr)
+                val info = json.decodeFromJsonElement<ServerInfo>(el)
+                ProbeResult.Ok(info)
+            }
+        } catch (e: Exception) {
+            ProbeResult.Error(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+        }
+    }
+
     suspend fun getServerInfo(): ServerInfo {
         val el = executeJson(buildRequest("/api/info").get().build())
             ?: throw IOException("Empty /api/info response")

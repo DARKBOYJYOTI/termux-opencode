@@ -11,17 +11,71 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.net.URI
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "opencode_prefs")
 
+private val prefsJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+const val LOCAL_TERMUX_SERVER_ID = "local_termux"
+
 enum class ThemeMode { SYSTEM, DARK, LIGHT }
 enum class ColorTheme { CLAUDE, GEMINI, CHATGPT, OPENCODE }
+
+@Serializable
+data class ServerProfile(
+    val id: String,
+    val name: String,
+    val url: String,
+    val password: String = "",
+    val workingDirectory: String = "",
+    val isTermuxLocal: Boolean = false,
+    val isPinned: Boolean = false,
+)
+
+fun normalizeServerUrl(raw: String): String {
+    val trimmed = raw.trim().trimEnd('/')
+    if (trimmed.isEmpty()) return "http://127.0.0.1:4096"
+    return if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+        trimmed
+    } else {
+        "http://$trimmed"
+    }
+}
+
+fun extractPortFromUrl(url: String, fallback: Int = 4096): Int {
+    return runCatching {
+        val uri = URI(normalizeServerUrl(url))
+        if (uri.port > 0) uri.port
+        else if (uri.scheme.equals("https", ignoreCase = true)) 443
+        else fallback
+    }.getOrDefault(fallback)
+}
+
+fun isLocalhostUrl(url: String): Boolean {
+    val lower = url.lowercase()
+    return lower.contains("127.0.0.1") || lower.contains("localhost") || lower.contains("[::1]")
+}
 
 data class UserSettings(
     val serverUrl: String = "http://127.0.0.1:4096",
     val serverPort: Int = 4096,
     val serverPassword: String = "",
     val workingDirectory: String = "",
+    val servers: List<ServerProfile> = listOf(
+        ServerProfile(
+            id = LOCAL_TERMUX_SERVER_ID,
+            name = "Termux (Local)",
+            url = "http://127.0.0.1:4096",
+            isTermuxLocal = true,
+            isPinned = true,
+        )
+    ),
+    val activeServerId: String = LOCAL_TERMUX_SERVER_ID,
+    val defaultServerId: String = LOCAL_TERMUX_SERVER_ID,
     val autoStartTermux: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val colorTheme: ColorTheme = ColorTheme.OPENCODE,
@@ -31,7 +85,10 @@ data class UserSettings(
     val notificationsEnabled: Boolean = true,
     val pinnedSessionIds: Set<String> = emptySet(),
     val onboardingCompleted: Boolean = false,
-)
+) {
+    val activeServer: ServerProfile?
+        get() = servers.find { it.id == activeServerId } ?: servers.firstOrNull()
+}
 
 class AppPrefs(private val context: Context) {
     private object Keys {
@@ -39,6 +96,9 @@ class AppPrefs(private val context: Context) {
         val SERVER_PORT = intPreferencesKey("server_port")
         val SERVER_PASSWORD = stringPreferencesKey("server_password")
         val WORKING_DIR = stringPreferencesKey("working_dir")
+        val SERVERS_JSON = stringPreferencesKey("servers_json")
+        val ACTIVE_SERVER_ID = stringPreferencesKey("active_server_id")
+        val DEFAULT_SERVER_ID = stringPreferencesKey("default_server_id")
         val AUTO_START = booleanPreferencesKey("auto_start_termux")
         val LIGHT_THEME = booleanPreferencesKey("light_theme")
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -51,9 +111,71 @@ class AppPrefs(private val context: Context) {
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
     }
 
+    private fun resolveServers(p: Preferences): Triple<List<ServerProfile>, String, String> {
+        val legacyPort = p[Keys.SERVER_PORT] ?: 4096
+        val legacyUrl = normalizeServerUrl(p[Keys.SERVER_URL] ?: "http://127.0.0.1:$legacyPort")
+        val legacyPass = p[Keys.SERVER_PASSWORD] ?: ""
+        val legacyDir = p[Keys.WORKING_DIR] ?: ""
+
+        val parsed = p[Keys.SERVERS_JSON]?.let { raw ->
+            runCatching { prefsJson.decodeFromString<List<ServerProfile>>(raw) }.getOrNull()
+        }?.takeIf { it.isNotEmpty() }
+
+        val servers = if (parsed != null) {
+            if (parsed.any { it.id == LOCAL_TERMUX_SERVER_ID }) parsed
+            else listOf(
+                ServerProfile(
+                    id = LOCAL_TERMUX_SERVER_ID,
+                    name = "Termux (Local)",
+                    url = "http://127.0.0.1:4096",
+                    isTermuxLocal = true,
+                    isPinned = true,
+                )
+            ) + parsed
+        } else {
+            if (isLocalhostUrl(legacyUrl)) {
+                listOf(
+                    ServerProfile(
+                        id = LOCAL_TERMUX_SERVER_ID,
+                        name = "Termux (Local)",
+                        url = legacyUrl,
+                        password = legacyPass,
+                        workingDirectory = legacyDir,
+                        isTermuxLocal = true,
+                        isPinned = true,
+                    )
+                )
+            } else {
+                listOf(
+                    ServerProfile(
+                        id = LOCAL_TERMUX_SERVER_ID,
+                        name = "Termux (Local)",
+                        url = "http://127.0.0.1:4096",
+                        isTermuxLocal = true,
+                        isPinned = true,
+                    ),
+                    ServerProfile(
+                        id = "remote_migrated",
+                        name = "Remote Server",
+                        url = legacyUrl,
+                        password = legacyPass,
+                        workingDirectory = legacyDir,
+                        isTermuxLocal = false,
+                        isPinned = false,
+                    ),
+                )
+            }
+        }
+
+        val fallbackId = if (parsed == null && !isLocalhostUrl(legacyUrl)) "remote_migrated" else LOCAL_TERMUX_SERVER_ID
+        val activeId = p[Keys.ACTIVE_SERVER_ID]?.takeIf { id -> servers.any { it.id == id } } ?: fallbackId
+        val defaultId = p[Keys.DEFAULT_SERVER_ID]?.takeIf { id -> servers.any { it.id == id } } ?: activeId
+        return Triple(servers, activeId, defaultId)
+    }
+
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { p ->
-        val port = p[Keys.SERVER_PORT] ?: 4096
-        val pass = p[Keys.SERVER_PASSWORD] ?: ""
+        val (servers, activeId, defaultId) = resolveServers(p)
+        val active = servers.find { it.id == activeId } ?: servers.first()
         val resolvedTheme = p[Keys.THEME_MODE]?.let { raw ->
             runCatching { ThemeMode.valueOf(raw) }.getOrNull()
         } ?: when (p[Keys.LIGHT_THEME]) {
@@ -65,10 +187,13 @@ class AppPrefs(private val context: Context) {
             runCatching { ColorTheme.valueOf(raw) }.getOrNull()
         } ?: ColorTheme.OPENCODE
         UserSettings(
-            serverUrl = p[Keys.SERVER_URL] ?: "http://127.0.0.1:$port",
-            serverPort = port,
-            serverPassword = pass,
-            workingDirectory = p[Keys.WORKING_DIR] ?: "",
+            serverUrl = active.url,
+            serverPort = extractPortFromUrl(active.url),
+            serverPassword = active.password,
+            workingDirectory = active.workingDirectory,
+            servers = servers,
+            activeServerId = active.id,
+            defaultServerId = defaultId,
             autoStartTermux = p[Keys.AUTO_START] ?: true,
             themeMode = resolvedTheme,
             colorTheme = resolvedColor,
@@ -77,31 +202,154 @@ class AppPrefs(private val context: Context) {
             hapticFeedback = p[Keys.HAPTIC_FEEDBACK] ?: true,
             notificationsEnabled = p[Keys.NOTIFICATIONS] ?: true,
             pinnedSessionIds = p[Keys.PINNED_SESSIONS] ?: emptySet(),
-            onboardingCompleted = p[Keys.ONBOARDING_DONE] ?: pass.isNotBlank(),
+            onboardingCompleted = p[Keys.ONBOARDING_DONE] ?: active.password.isNotBlank(),
         )
     }
 
+    suspend fun upsertServer(
+        profile: ServerProfile,
+        makeActive: Boolean = false,
+        makeDefault: Boolean = false,
+    ) {
+        context.dataStore.edit { p ->
+            val (current, curActive, curDefault) = resolveServers(p)
+            val normalized = profile.copy(
+                name = profile.name.trim().ifBlank { if (profile.isTermuxLocal) "Termux (Local)" else "OpenCode Server" },
+                url = normalizeServerUrl(profile.url),
+                password = profile.password.trim(),
+                workingDirectory = profile.workingDirectory.trim(),
+            )
+            val updated = if (current.any { it.id == normalized.id }) {
+                current.map { if (it.id == normalized.id) normalized else it }
+            } else {
+                current + normalized
+            }
+            val nextActive = if (makeActive) normalized.id else curActive
+            val nextDefault = if (makeDefault) normalized.id else curDefault
+            val activeSrv = updated.find { it.id == nextActive } ?: normalized
+            p[Keys.SERVERS_JSON] = prefsJson.encodeToString(updated)
+            p[Keys.ACTIVE_SERVER_ID] = nextActive
+            p[Keys.DEFAULT_SERVER_ID] = nextDefault
+            p[Keys.SERVER_URL] = activeSrv.url
+            p[Keys.SERVER_PORT] = extractPortFromUrl(activeSrv.url)
+            p[Keys.SERVER_PASSWORD] = activeSrv.password
+            p[Keys.WORKING_DIR] = activeSrv.workingDirectory
+            p[Keys.ONBOARDING_DONE] = true
+        }
+    }
+
+    suspend fun setActiveServer(serverId: String) {
+        context.dataStore.edit { p ->
+            val (current, _, curDefault) = resolveServers(p)
+            val target = current.find { it.id == serverId } ?: return@edit
+            p[Keys.SERVERS_JSON] = prefsJson.encodeToString(current)
+            p[Keys.ACTIVE_SERVER_ID] = target.id
+            p[Keys.DEFAULT_SERVER_ID] = curDefault
+            p[Keys.SERVER_URL] = target.url
+            p[Keys.SERVER_PORT] = extractPortFromUrl(target.url)
+            p[Keys.SERVER_PASSWORD] = target.password
+            p[Keys.WORKING_DIR] = target.workingDirectory
+        }
+    }
+
+    suspend fun setDefaultServer(serverId: String) {
+        context.dataStore.edit { p ->
+            val (current, curActive, _) = resolveServers(p)
+            if (current.none { it.id == serverId }) return@edit
+            p[Keys.SERVERS_JSON] = prefsJson.encodeToString(current)
+            p[Keys.ACTIVE_SERVER_ID] = curActive
+            p[Keys.DEFAULT_SERVER_ID] = serverId
+        }
+    }
+
+    suspend fun togglePinServer(serverId: String) {
+        context.dataStore.edit { p ->
+            val (current, curActive, curDefault) = resolveServers(p)
+            val updated = current.map { if (it.id == serverId) it.copy(isPinned = !it.isPinned) else it }
+            p[Keys.SERVERS_JSON] = prefsJson.encodeToString(updated)
+            p[Keys.ACTIVE_SERVER_ID] = curActive
+            p[Keys.DEFAULT_SERVER_ID] = curDefault
+        }
+    }
+
+    suspend fun deleteServer(serverId: String) {
+        if (serverId == LOCAL_TERMUX_SERVER_ID) return
+        context.dataStore.edit { p ->
+            val (current, curActive, curDefault) = resolveServers(p)
+            val updated = current.filterNot { it.id == serverId }
+            if (updated.isEmpty()) return@edit
+            val nextActive = if (curActive == serverId) updated.first().id else curActive
+            val nextDefault = if (curDefault == serverId) updated.first().id else curDefault
+            val activeSrv = updated.find { it.id == nextActive } ?: updated.first()
+            p[Keys.SERVERS_JSON] = prefsJson.encodeToString(updated)
+            p[Keys.ACTIVE_SERVER_ID] = nextActive
+            p[Keys.DEFAULT_SERVER_ID] = nextDefault
+            p[Keys.SERVER_URL] = activeSrv.url
+            p[Keys.SERVER_PORT] = extractPortFromUrl(activeSrv.url)
+            p[Keys.SERVER_PASSWORD] = activeSrv.password
+            p[Keys.WORKING_DIR] = activeSrv.workingDirectory
+        }
+    }
+
+    suspend fun updateServerPassword(serverId: String, password: String) {
+        context.dataStore.edit { p ->
+            val (current, curActive, curDefault) = resolveServers(p)
+            val clean = password.trim()
+            val updated = current.map { if (it.id == serverId) it.copy(password = clean) else it }
+            p[Keys.SERVERS_JSON] = prefsJson.encodeToString(updated)
+            p[Keys.ACTIVE_SERVER_ID] = curActive
+            p[Keys.DEFAULT_SERVER_ID] = curDefault
+            if (curActive == serverId) {
+                p[Keys.SERVER_PASSWORD] = clean
+            }
+            p[Keys.ONBOARDING_DONE] = true
+        }
+    }
+
     suspend fun savePassword(password: String) {
-        context.dataStore.edit {
-            it[Keys.SERVER_PASSWORD] = password.trim()
-            it[Keys.ONBOARDING_DONE] = true
+        context.dataStore.edit { p ->
+            val (current, curActive, curDefault) = resolveServers(p)
+            val clean = password.trim()
+            val updated = current.map { if (it.id == curActive) it.copy(password = clean) else it }
+            p[Keys.SERVERS_JSON] = prefsJson.encodeToString(updated)
+            p[Keys.ACTIVE_SERVER_ID] = curActive
+            p[Keys.DEFAULT_SERVER_ID] = curDefault
+            p[Keys.SERVER_PASSWORD] = clean
+            p[Keys.ONBOARDING_DONE] = true
         }
     }
 
     suspend fun updateServer(url: String, port: Int, password: String, workDir: String) {
-        context.dataStore.edit {
-            it[Keys.SERVER_URL] = url.trim().trimEnd('/')
-            it[Keys.SERVER_PORT] = port
-            it[Keys.SERVER_PASSWORD] = password.trim()
-            it[Keys.WORKING_DIR] = workDir.trim()
-            it[Keys.ONBOARDING_DONE] = true
+        context.dataStore.edit { p ->
+            val (current, curActive, curDefault) = resolveServers(p)
+            val cleanUrl = normalizeServerUrl(url)
+            val cleanPass = password.trim()
+            val cleanDir = workDir.trim()
+            val updated = current.map {
+                if (it.id == curActive) it.copy(url = cleanUrl, password = cleanPass, workingDirectory = cleanDir) else it
+            }
+            p[Keys.SERVERS_JSON] = prefsJson.encodeToString(updated)
+            p[Keys.ACTIVE_SERVER_ID] = curActive
+            p[Keys.DEFAULT_SERVER_ID] = curDefault
+            p[Keys.SERVER_URL] = cleanUrl
+            p[Keys.SERVER_PORT] = extractPortFromUrl(cleanUrl, port)
+            p[Keys.SERVER_PASSWORD] = cleanPass
+            p[Keys.WORKING_DIR] = cleanDir
+            p[Keys.ONBOARDING_DONE] = true
         }
     }
 
     suspend fun setWorkingDirectory(dir: String) {
         val clean = dir.trim()
         if (clean.isNotBlank()) {
-            context.dataStore.edit { it[Keys.WORKING_DIR] = clean }
+            context.dataStore.edit { p ->
+                val (current, curActive, curDefault) = resolveServers(p)
+                val updated = current.map { if (it.id == curActive) it.copy(workingDirectory = clean) else it }
+                p[Keys.SERVERS_JSON] = prefsJson.encodeToString(updated)
+                p[Keys.ACTIVE_SERVER_ID] = curActive
+                p[Keys.DEFAULT_SERVER_ID] = curDefault
+                p[Keys.WORKING_DIR] = clean
+            }
         }
     }
 
