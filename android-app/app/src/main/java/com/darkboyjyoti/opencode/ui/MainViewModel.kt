@@ -1083,11 +1083,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch {
-            delay(1200L)
-            repeat(12) {
-                if (api.health()) return@repeat
-                delay(500L)
+            delay(1000L)
+            repeat(16) {
+                val listening = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    runCatching { java.net.Socket("127.0.0.1", port).use { true } }.getOrDefault(false)
+                }
+                if (listening) return@repeat
+                delay(400L)
             }
+            delay(300L)
             connectAndLoad(autoStartIfDown = false, showErrors = true)
         }
     }

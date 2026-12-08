@@ -366,8 +366,22 @@ object AiPermissionManager {
             _policies.value = AiCapability.entries.associateWith { cap ->
                 PermissionPolicy.fromKey(prefs.getString(cap.id, null), cap.defaultPolicy)
             }
+            _defaultTtsLang.value = prefs.getString(KEY_DEFAULT_TTS_LANG, "").orEmpty()
             initialized = true
         }
+    }
+
+    fun getDefaultTtsLang(context: Context): String {
+        init(context)
+        return _defaultTtsLang.value
+    }
+
+    fun setDefaultTtsLang(context: Context, langTag: String) {
+        init(context)
+        val clean = langTag.trim()
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_DEFAULT_TTS_LANG, clean).apply()
+        _defaultTtsLang.value = clean
     }
 
     fun getPolicy(context: Context, capability: AiCapability): PermissionPolicy {
