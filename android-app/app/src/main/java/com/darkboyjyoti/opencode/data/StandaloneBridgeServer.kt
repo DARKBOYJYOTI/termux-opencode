@@ -416,21 +416,36 @@ class StandaloneBridgeServer(private val context: Context) {
             return
         }
         val voiceOrLang = q["voice"]?.trim().orEmpty().ifBlank { q["lang"]?.trim().orEmpty() }
+        val isJson = q["json"] == "1" || q["json"] == "true"
+        val emotion = q["emotion"]?.trim().orEmpty()
+        val intensity = q["intensity"]?.toFloatOrNull()?.coerceIn(0f, 1f)
         val rate = q["rate"]?.toFloatOrNull()?.coerceIn(0.4f, 2.5f) ?: 1.0f
         val pitch = q["pitch"]?.toFloatOrNull()?.coerceIn(0.5f, 2.0f) ?: 1.0f
         val detail = buildString {
             if (voiceOrLang.isNotBlank()) append("[$voiceOrLang] ")
+            if (emotion.isNotBlank()) append("($emotion) ")
+            if (isJson) append("[JSON] ")
             append(text.take(140))
         }
         if (!checkGate(s, AiCapability.TTS, "Speak Text (TTS)", detail)) return
 
-        val res = EdgeTtsManager.speakBlocking(
-            context = context,
-            text = text,
-            voiceOrLocaleOverride = voiceOrLang,
-            rate = rate,
-            pitch = pitch,
-        )
+        val res = if (isJson) {
+            EdgeTtsManager.speakJsonSegmentsBlocking(
+                context = context,
+                jsonStr = text,
+                voiceOrLocaleOverride = voiceOrLang,
+            )
+        } else {
+            EdgeTtsManager.speakBlocking(
+                context = context,
+                text = text,
+                voiceOrLocaleOverride = voiceOrLang,
+                rate = rate,
+                pitch = pitch,
+                emotion = emotion,
+                intensity = intensity,
+            )
+        }
         if (res.isSuccess) {
             writeResponse(s, 200, res.getOrThrow())
         } else {

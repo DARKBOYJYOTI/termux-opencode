@@ -15,6 +15,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.floatOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -163,7 +169,7 @@ object EdgeTtsManager {
     }
 
     /**
-     * Toggles reading a chat message aloud (auto-detects Bengali / Hindi / English / etc.).
+     * Toggles reading a chat message aloud (auto-detects language + local 21-emotion prosody + emojis).
      */
     fun toggleSpeakMessage(context: Context, messageId: String, rawMarkdown: String) {
         init(context)
@@ -171,20 +177,18 @@ object EdgeTtsManager {
             stop()
             return
         }
-        val cleaned = cleanMarkdownForSpeech(rawMarkdown)
-        if (cleaned.isBlank()) return
+        val segments = EmotionAnalyzer.analyzeTextToSegments(rawMarkdown)
+        if (segments.isEmpty()) return
         stop()
         _speakingId.value = messageId
         _isLoading.value = true
         val appCtx = context.applicationContext
         activeJob = scope.launch {
             try {
-                speakBlocking(
+                speakSegmentsBlocking(
                     context = appCtx,
-                    text = cleaned,
+                    segments = segments,
                     voiceOrLocaleOverride = "",
-                    rate = 1.0f,
-                    pitch = 1.0f,
                     trackId = messageId,
                 )
             } finally {
@@ -198,6 +202,7 @@ object EdgeTtsManager {
 
     /**
      * Synchronous speak entry point used by both chat playback and Android Bridge (`android-tts`).
+     * Supports automatic local emotion analysis OR explicit emotion/intensity overrides.
      */
     fun speakBlocking(
         context: Context,
@@ -206,39 +211,146 @@ object EdgeTtsManager {
         rate: Float = 1.0f,
         pitch: Float = 1.0f,
         trackId: String? = null,
+        emotion: String = "",
+        intensity: Float? = null,
     ): Result<String> {
         init(context)
-        val cleanText = cleanMarkdownForSpeech(text)
-        if (cleanText.isBlank()) return Result.failure(IllegalArgumentException("Empty text"))
+        val hasCustomRateOrPitch = (rate != 1.0f || pitch != 1.0f) && emotion.isBlank()
+        if (hasCustomRateOrPitch) {
+            val cleanText = cleanMarkdownForSpeech(text)
+            if (cleanText.isBlank()) return Result.failure(IllegalArgumentException("Empty text"))
+            val resolvedVoice = resolveVoice(cleanText, voiceOrLocaleOverride, _preferredVoice.value)
+            val ratePct = ((rate - 1.0f) * 100f).toInt().coerceIn(-50, 100)
+            val rateStr = if (ratePct >= 0) "+${ratePct}%" else "${ratePct}%"
+            val pitchHz = ((pitch - 1.0f) * 50f).toInt().coerceIn(-50, 50)
+            val pitchStr = if (pitchHz >= 0) "+${pitchHz}Hz" else "${pitchHz}Hz"
+            if (_engine.value == ENGINE_EDGE) {
+                var allOk = true
+                for (chunk in splitIntoChunks(cleanText, 900)) {
+                    if (trackId != null && _speakingId.value != trackId) return Result.success("Stopped")
+                    val audio = synthesizeEdgeMp3(chunk, resolvedVoice, rateStr, pitchStr, "+0%")
+                    if (audio != null && audio.isNotEmpty()) {
+                        if (trackId != null) _isLoading.value = false
+                        playMp3Blocking(context, audio, trackId)
+                    } else {
+                        allOk = false
+                        break
+                    }
+                }
+                if (allOk) return Result.success("Spoken via Microsoft Neural ($resolvedVoice)")
+            }
+            if (trackId != null) _isLoading.value = false
+            return speakAndroidOfflineBlocking(context, cleanText, localeFromVoiceOrText(resolvedVoice, cleanText), rate, pitch, trackId)
+        }
 
-        val resolvedVoice = resolveVoice(
-            text = cleanText,
-            overrideSpec = voiceOrLocaleOverride,
-            savedPref = _preferredVoice.value,
+        val segments = EmotionAnalyzer.analyzeTextToSegments(
+            rawMarkdown = text,
+            emotionOverride = emotion,
+            intensityOverride = intensity,
         )
+        if (segments.isEmpty()) return Result.failure(IllegalArgumentException("Empty text"))
+        return speakSegmentsBlocking(
+            context = context,
+            segments = segments,
+            voiceOrLocaleOverride = voiceOrLocaleOverride,
+            trackId = trackId,
+        )
+    }
+
+    /**
+     * Parses EmotionalTTS JSON (`{"text":...,"emotion":...}` or `{"segments":[...]}`) and speaks it.
+     */
+    fun speakJsonSegmentsBlocking(
+        context: Context,
+        jsonStr: String,
+        voiceOrLocaleOverride: String = "",
+        trackId: String? = null,
+    ): Result<String> {
+        init(context)
+        val parsed = runCatching {
+            val root = Json { ignoreUnknownKeys = true }.parseToJsonElement(jsonStr).jsonObject
+            val segs = mutableListOf<EmotionAnalyzer.AnalyzedSegment>()
+            val arr = root["segments"]?.jsonArray
+            if (arr != null) {
+                for (el in arr) {
+                    val obj = el.jsonObject
+                    val raw = obj["text"]?.jsonPrimitive?.content.orEmpty()
+                    val clean = cleanMarkdownForSpeech(raw)
+                    if (clean.isBlank()) continue
+                    val emo = obj["emotion"]?.jsonPrimitive?.content?.trim()?.lowercase()?.ifBlank { "natural" } ?: "natural"
+                    val inten = obj["intensity"]?.jsonPrimitive?.floatOrNull ?: EmotionAnalyzer.DEFAULT_INTENSITY
+                    val pause = obj["pause_ms"]?.jsonPrimitive?.intOrNull ?: (EmotionAnalyzer.PAUSES[emo] ?: 220)
+                    segs.add(EmotionAnalyzer.AnalyzedSegment(clean, emo, inten, pause.coerceIn(0, 1500)))
+                }
+            } else {
+                val raw = root["text"]?.jsonPrimitive?.content.orEmpty()
+                val clean = cleanMarkdownForSpeech(raw)
+                if (clean.isNotBlank()) {
+                    val emo = root["emotion"]?.jsonPrimitive?.content?.trim()?.lowercase()?.ifBlank { "natural" } ?: "natural"
+                    val inten = root["intensity"]?.jsonPrimitive?.floatOrNull ?: EmotionAnalyzer.DEFAULT_INTENSITY
+                    val pause = root["pause_ms"]?.jsonPrimitive?.intOrNull ?: (EmotionAnalyzer.PAUSES[emo] ?: 220)
+                    segs.add(EmotionAnalyzer.AnalyzedSegment(clean, emo, inten, pause.coerceIn(0, 1500)))
+                }
+            }
+            segs
+        }.getOrElse { e ->
+            return Result.failure(IllegalArgumentException("Invalid TTS JSON: ${e.message}"))
+        }
+        if (parsed.isEmpty()) return Result.failure(IllegalArgumentException("No speech segments in JSON"))
+        return speakSegmentsBlocking(context, parsed, voiceOrLocaleOverride, trackId)
+    }
+
+    fun speakSegmentsBlocking(
+        context: Context,
+        segments: List<EmotionAnalyzer.AnalyzedSegment>,
+        voiceOrLocaleOverride: String = "",
+        trackId: String? = null,
+    ): Result<String> {
+        init(context)
+        if (segments.isEmpty()) return Result.failure(IllegalArgumentException("Empty segments"))
+        val combinedText = segments.joinToString(" ") { it.text }
+        val resolvedVoice = resolveVoice(combinedText, voiceOrLocaleOverride, _preferredVoice.value)
         val useEdge = _engine.value == ENGINE_EDGE
-        val chunks = splitIntoChunks(cleanText, maxLen = 900)
 
         if (useEdge) {
             var allOk = true
-            for (chunk in chunks) {
+            for ((idx, seg) in segments.withIndex()) {
                 if (trackId != null && _speakingId.value != trackId) return Result.success("Stopped")
-                val audio = synthesizeEdgeMp3(chunk, resolvedVoice, rate, pitch)
-                if (audio != null && audio.isNotEmpty()) {
-                    if (trackId != null) _isLoading.value = false
-                    playMp3Blocking(context, audio, trackId)
-                } else {
-                    allOk = false
-                    break
+                val prosody = EmotionAnalyzer.getSettings(seg.emotion, seg.intensity, seg.pauseMs)
+                val chunks = splitIntoChunks(seg.text, maxLen = 850)
+                for (chunk in chunks) {
+                    if (trackId != null && _speakingId.value != trackId) return Result.success("Stopped")
+                    val audio = synthesizeEdgeMp3(
+                        text = chunk,
+                        voice = resolvedVoice,
+                        rateStr = prosody.rateStr,
+                        pitchStr = prosody.pitchStr,
+                        volumeStr = prosody.volumeStr,
+                    )
+                    if (audio != null && audio.isNotEmpty()) {
+                        if (trackId != null) _isLoading.value = false
+                        playMp3Blocking(context, audio, trackId)
+                    } else {
+                        allOk = false
+                        break
+                    }
+                }
+                if (!allOk) break
+                if (idx < segments.lastIndex && prosody.pauseMs > 0) {
+                    if (trackId != null && _speakingId.value != trackId) return Result.success("Stopped")
+                    runCatching { Thread.sleep(prosody.pauseMs.toLong()) }
                 }
             }
-            if (allOk) return Result.success("Spoken via Microsoft Neural ($resolvedVoice)")
+            if (allOk) {
+                val summary = segments.map { it.emotion }.distinct().joinToString(",")
+                return Result.success("Spoken via Microsoft Neural ($resolvedVoice · $summary)")
+            }
         }
 
         // Automatic fallback to Android built-in offline TextToSpeech
         if (trackId != null) _isLoading.value = false
-        val fallbackLocale = localeFromVoiceOrText(resolvedVoice, cleanText)
-        return speakAndroidOfflineBlocking(context, cleanText, fallbackLocale, rate, pitch, trackId)
+        val fallbackLocale = localeFromVoiceOrText(resolvedVoice, combinedText)
+        return speakAndroidOfflineBlocking(context, combinedText, fallbackLocale, 1.0f, 1.0f, trackId)
     }
 
     fun fetchVoicesList(filter: String = ""): Result<String> {
@@ -280,9 +392,8 @@ object EdgeTtsManager {
         // Remove markdown symbols (#, *, _, ~, >)
         s = s.replace(Regex("(?m)^\\s{0,3}#{1,6}\\s+"), "")
         s = s.replace(Regex("[*_~>`]+"), "")
-        // Collapse whitespace
-        s = s.replace(Regex("\\s+"), " ").trim()
-        return s
+        // Strip emojis & collapse whitespace
+        return EmotionAnalyzer.stripEmojisAndWhitespace(s)
     }
 
     fun detectVoiceFromScript(text: String): String {
@@ -384,9 +495,15 @@ object EdgeTtsManager {
         return out
     }
 
-    private fun synthesizeEdgeMp3(text: String, voice: String, rate: Float, pitch: Float): ByteArray? {
+    private fun synthesizeEdgeMp3(
+        text: String,
+        voice: String,
+        rateStr: String,
+        pitchStr: String,
+        volumeStr: String,
+    ): ByteArray? {
         repeat(2) { attempt ->
-            val result = synthesizeEdgeMp3Once(text, voice, rate, pitch)
+            val result = synthesizeEdgeMp3Once(text, voice, rateStr, pitchStr, volumeStr)
             if (result != null) return result
             if (attempt == 0) {
                 // Retry once in case clockSkewSec was just adjusted from a 403 Date header
@@ -396,7 +513,13 @@ object EdgeTtsManager {
         return null
     }
 
-    private fun synthesizeEdgeMp3Once(text: String, voice: String, rate: Float, pitch: Float): ByteArray? {
+    private fun synthesizeEdgeMp3Once(
+        text: String,
+        voice: String,
+        rateStr: String,
+        pitchStr: String,
+        volumeStr: String,
+    ): ByteArray? {
         val connId = UUID.randomUUID().toString().replace("-", "")
         val gec = generateSecMsGecV2()
         val url = "wss://$BASE_URL/edge/v1?TrustedClientToken=$TRUSTED_CLIENT_TOKEN" +
@@ -416,11 +539,6 @@ object EdgeTtsManager {
         val latch = CountDownLatch(1)
         val failed = AtomicReference(false)
 
-        val ratePct = ((rate - 1.0f) * 100f).toInt().coerceIn(-50, 100)
-        val rateStr = if (ratePct >= 0) "+${ratePct}%" else "${ratePct}%"
-        val pitchHz = ((pitch - 1.0f) * 50f).toInt().coerceIn(-50, 50)
-        val pitchStr = if (pitchHz >= 0) "+${pitchHz}Hz" else "${pitchHz}Hz"
-
         val escapedText = text
             .replace("&", "&amp;")
             .replace("<", "&lt;")
@@ -436,7 +554,7 @@ object EdgeTtsManager {
             "\r\n"
 
         val ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'>" +
-            "<voice name='$voice'><prosody pitch='$pitchStr' rate='$rateStr' volume='+0%'>$escapedText</prosody></voice></speak>"
+            "<voice name='$voice'><prosody pitch='$pitchStr' rate='$rateStr' volume='$volumeStr'>$escapedText</prosody></voice></speak>"
 
         val ssmlMsg = "X-RequestId:$connId\r\n" +
             "Content-Type:application/ssml+xml\r\n" +

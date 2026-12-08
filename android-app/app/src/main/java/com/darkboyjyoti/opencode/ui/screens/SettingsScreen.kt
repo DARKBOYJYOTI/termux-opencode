@@ -32,12 +32,14 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
@@ -605,44 +607,263 @@ fun SettingsScreen(
                             }
                         }
 
-                        // ── Voice Input (Groq Whisper + Smart Fallback) ───────
-                        SectionCard("Voice Input (Groq Whisper)") {
+                        // ── Voice Input (Gemini Audio + Groq Whisper + Smart Fallback) ──
+                        SectionCard("Voice Input (Gemini & Groq)") {
                             LaunchedEffect(Unit) { com.darkboyjyoti.opencode.data.VoiceInputManager.init(ctx) }
+                            val activeProvider by com.darkboyjyoti.opencode.data.VoiceInputManager.provider.collectAsState()
+                            val savedGeminiKey by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiApiKey.collectAsState()
+                            val savedGeminiModel by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModel.collectAsState()
+                            val geminiModels by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModels.collectAsState()
+                            val fetchingGemini by com.darkboyjyoti.opencode.data.VoiceInputManager.isFetchingGeminiModels.collectAsState()
+                            val geminiErr by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiFetchError.collectAsState()
+
                             val savedKey by com.darkboyjyoti.opencode.data.VoiceInputManager.apiKey.collectAsState()
                             val savedModel by com.darkboyjyoti.opencode.data.VoiceInputManager.model.collectAsState()
+                            val groqModels by com.darkboyjyoti.opencode.data.VoiceInputManager.groqModels.collectAsState()
+                            val fetchingGroq by com.darkboyjyoti.opencode.data.VoiceInputManager.isFetchingGroqModels.collectAsState()
+                            val groqErr by com.darkboyjyoti.opencode.data.VoiceInputManager.groqFetchError.collectAsState()
+
                             val savedLang by com.darkboyjyoti.opencode.data.VoiceInputManager.language.collectAsState()
                             val savedEndpoint by com.darkboyjyoti.opencode.data.VoiceInputManager.endpoint.collectAsState()
 
+                            var geminiKeyDraft by remember(savedGeminiKey) { mutableStateOf(savedGeminiKey) }
+                            var showGeminiKey by remember { mutableStateOf(false) }
+                            var geminiMenuOpen by remember { mutableStateOf(false) }
+
                             var keyDraft by remember(savedKey) { mutableStateOf(savedKey) }
                             var showKey by remember { mutableStateOf(false) }
+                            var groqMenuOpen by remember { mutableStateOf(false) }
+
                             var showCustomEndpoint by remember { mutableStateOf(false) }
                             var endpointDraft by remember(savedEndpoint) { mutableStateOf(savedEndpoint) }
 
+                            val hasAnyKey = savedGeminiKey.isNotBlank() || savedKey.isNotBlank()
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = if (savedKey.isNotBlank()) "Groq Whisper active (auto-fallback to Android)" else "Using Android built-in voice",
+                                    text = when {
+                                        activeProvider == com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_ANDROID -> "Using Android built-in voice"
+                                        activeProvider == com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_GEMINI && savedGeminiKey.isNotBlank() ->
+                                            "Gemini Audio active (auto-fallback Groq → Android)"
+                                        activeProvider == com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_GROQ && savedKey.isNotBlank() ->
+                                            "Groq Whisper active (auto-fallback Gemini → Android)"
+                                        hasAnyKey -> "Smart cloud fallback active (→ Android)"
+                                        else -> "Add Gemini or Groq key (fallback: Android voice)"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (savedKey.isNotBlank()) EmeraldOk else colors.onSurfaceVariant,
+                                    color = if (hasAnyKey && activeProvider != com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_ANDROID) EmeraldOk else colors.onSurfaceVariant,
                                     modifier = Modifier.weight(1f),
                                 )
                                 Surface(
-                                    color = if (savedKey.isNotBlank()) EmeraldOk.copy(alpha = 0.16f) else colors.secondaryContainer,
+                                    color = if (hasAnyKey && activeProvider != com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_ANDROID) EmeraldOk.copy(alpha = 0.16f) else colors.secondaryContainer,
                                     shape = RoundedCornerShape(8.dp),
                                 ) {
                                     Text(
-                                        text = if (savedKey.isNotBlank()) "Active" else "Fallback",
+                                        text = when {
+                                            activeProvider == com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_ANDROID -> "Android"
+                                            hasAnyKey -> "Smart"
+                                            else -> "Fallback"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (savedKey.isNotBlank()) EmeraldOk else colors.onSurfaceVariant,
+                                        color = if (hasAnyKey && activeProvider != com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_ANDROID) EmeraldOk else colors.onSurfaceVariant,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                     )
                                 }
                             }
 
+                            Text(
+                                text = "Primary Voice Engine",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf(
+                                    com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_GEMINI to "Gemini",
+                                    com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_GROQ to "Groq",
+                                    com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_ANDROID to "Android",
+                                ).forEach { (provId, label) ->
+                                    val sel = activeProvider == provId
+                                    Surface(
+                                        color = if (sel) colors.primaryContainer else colors.background,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .border(1.dp, if (sel) colors.primary else colors.outline, RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { com.darkboyjyoti.opencode.data.VoiceInputManager.setProvider(ctx, provId) },
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (sel) colors.primary else colors.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
+
+                            // ── Gemini API Key & Auto-Fetched Model Dropdown ──
+                            Text(
+                                text = "Gemini Audio (Google AI Studio — Best for Bengali/Banglish)",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = geminiKeyDraft,
+                                    onValueChange = { geminiKeyDraft = it },
+                                    label = { Text("Gemini API Key") },
+                                    placeholder = { Text("AIza...") },
+                                    singleLine = true,
+                                    visualTransformation = if (showGeminiKey) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        TextButton(onClick = { showGeminiKey = !showGeminiKey }) {
+                                            Text(if (showGeminiKey) "Hide" else "Show", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(
+                                    onClick = {
+                                        com.darkboyjyoti.opencode.data.VoiceInputManager.setGeminiApiKey(ctx, geminiKeyDraft)
+                                        android.widget.Toast.makeText(
+                                            ctx,
+                                            if (geminiKeyDraft.isBlank()) "Cleared Gemini API key" else "Saved Gemini key & fetching models…",
+                                            android.widget.Toast.LENGTH_SHORT,
+                                        ).show()
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                ) { Text("Save") }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    Surface(
+                                        color = colors.background,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { geminiMenuOpen = true },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Gemini Model",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.onSurfaceVariant,
+                                                )
+                                                Text(
+                                                    text = if (fetchingGemini) "Fetching models online…" else savedGeminiModel,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontFamily = MonoFontFamily,
+                                                    color = colors.onSurface,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                            if (fetchingGemini) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = colors.primary,
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = if (geminiMenuOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                                    contentDescription = "Select Gemini model",
+                                                    tint = colors.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = geminiMenuOpen,
+                                        onDismissRequest = { geminiMenuOpen = false },
+                                    ) {
+                                        geminiModels.forEach { m ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = m,
+                                                        fontFamily = MonoFontFamily,
+                                                        fontWeight = if (m == savedGeminiModel) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (m == savedGeminiModel) colors.primary else colors.onSurface,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    com.darkboyjyoti.opencode.data.VoiceInputManager.setGeminiModel(ctx, m)
+                                                    geminiMenuOpen = false
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val k = geminiKeyDraft.trim().ifBlank { savedGeminiKey }
+                                        if (k.isNotBlank() && k != savedGeminiKey) {
+                                            com.darkboyjyoti.opencode.data.VoiceInputManager.setGeminiApiKey(ctx, k)
+                                        } else {
+                                            com.darkboyjyoti.opencode.data.VoiceInputManager.fetchGeminiModels(ctx, k)
+                                        }
+                                    },
+                                    enabled = !fetchingGemini,
+                                ) {
+                                    if (fetchingGemini) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = "Fetch Gemini models")
+                                    }
+                                }
+                            }
+                            if (!geminiErr.isNullOrBlank()) {
+                                Text(
+                                    text = geminiErr ?: "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CoralError,
+                                )
+                            }
+
+                            HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
+
+                            // ── Groq API Key & Auto-Fetched Model Dropdown ────
+                            Text(
+                                text = "Groq Whisper (Fast STT + 429 Auto-Fallback)",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -668,7 +889,7 @@ fun SettingsScreen(
                                         com.darkboyjyoti.opencode.data.VoiceInputManager.setApiKey(ctx, keyDraft)
                                         android.widget.Toast.makeText(
                                             ctx,
-                                            if (keyDraft.isBlank()) "Cleared Groq API key" else "Saved Groq Whisper API key",
+                                            if (keyDraft.isBlank()) "Cleared Groq API key" else "Saved Groq key & fetching models…",
                                             android.widget.Toast.LENGTH_SHORT,
                                         ).show()
                                     },
@@ -676,43 +897,106 @@ fun SettingsScreen(
                                 ) { Text("Save") }
                             }
 
-                            Text(
-                                text = "Whisper Model (auto-switches on 429 rate limit)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
-                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                listOf(
-                                    com.darkboyjyoti.opencode.data.VoiceInputManager.MODEL_TURBO to "v3-turbo (Fast)",
-                                    com.darkboyjyoti.opencode.data.VoiceInputManager.MODEL_LARGE to "large-v3 (Accurate)",
-                                ).forEach { (modelId, label) ->
-                                    val sel = savedModel == modelId
+                                Box(modifier = Modifier.weight(1f)) {
                                     Surface(
-                                        color = if (sel) colors.primaryContainer else colors.background,
-                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.background,
+                                        shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .border(1.dp, if (sel) colors.primary else colors.outline, RoundedCornerShape(10.dp))
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable { com.darkboyjyoti.opencode.data.VoiceInputManager.setModel(ctx, modelId) },
+                                            .fillMaxWidth()
+                                            .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { groqMenuOpen = true },
                                     ) {
-                                        Box(
-                                            modifier = Modifier.padding(vertical = 8.dp),
-                                            contentAlignment = Alignment.Center,
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
                                         ) {
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (sel) colors.primary else colors.onSurfaceVariant,
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Groq Model",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.onSurfaceVariant,
+                                                )
+                                                Text(
+                                                    text = if (fetchingGroq) "Fetching models online…" else savedModel,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontFamily = MonoFontFamily,
+                                                    color = colors.onSurface,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                            if (fetchingGroq) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = colors.primary,
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = if (groqMenuOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                                    contentDescription = "Select Groq model",
+                                                    tint = colors.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = groqMenuOpen,
+                                        onDismissRequest = { groqMenuOpen = false },
+                                    ) {
+                                        groqModels.forEach { m ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = m,
+                                                        fontFamily = MonoFontFamily,
+                                                        fontWeight = if (m == savedModel) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (m == savedModel) colors.primary else colors.onSurface,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    com.darkboyjyoti.opencode.data.VoiceInputManager.setModel(ctx, m)
+                                                    groqMenuOpen = false
+                                                },
                                             )
                                         }
                                     }
                                 }
+                                IconButton(
+                                    onClick = {
+                                        val k = keyDraft.trim().ifBlank { savedKey }
+                                        if (k.isNotBlank() && k != savedKey) {
+                                            com.darkboyjyoti.opencode.data.VoiceInputManager.setApiKey(ctx, k)
+                                        } else {
+                                            com.darkboyjyoti.opencode.data.VoiceInputManager.fetchGroqModels(ctx, k)
+                                        }
+                                    },
+                                    enabled = !fetchingGroq,
+                                ) {
+                                    if (fetchingGroq) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = "Fetch Groq models")
+                                    }
+                                }
                             }
+                            if (!groqErr.isNullOrBlank()) {
+                                Text(
+                                    text = groqErr ?: "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CoralError,
+                                )
+                            }
+
+                            HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
 
                             Text(
                                 text = "Language Hint",

@@ -583,17 +583,23 @@ VOICE_TAG=""
 LANG_TAG=""
 RATE=""
 PITCH=""
+EMOTION=""
+INTENSITY=""
+JSON_MODE=""
 while [ "${'$'}#" -gt 0 ]; do
   case "${'$'}1" in
     --voice|-v) VOICE_TAG="${'$'}2"; shift 2 ;;
     --lang) LANG_TAG="${'$'}2"; shift 2 ;;
     --rate) RATE="${'$'}2"; shift 2 ;;
     --pitch) PITCH="${'$'}2"; shift 2 ;;
+    --emotion|-e) EMOTION="${'$'}2"; shift 2 ;;
+    --intensity|-i) INTENSITY="${'$'}2"; shift 2 ;;
+    --json|-j) JSON_MODE="1"; shift 1 ;;
     *) break ;;
   esac
 done
-[ -z "${'$'}1" ] && { echo "Usage: android-tts [--voices [filter]] | [--voice bn-IN-TanishaaNeural] [--lang bn-IN] [--rate 1.0] [--pitch 1.0] <text>" >&2; exit 1; }
-_bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/tts?voice=${'$'}VOICE_TAG&lang=${'$'}LANG_TAG&rate=${'$'}RATE&pitch=${'$'}PITCH"
+[ -z "${'$'}1" ] && { echo "Usage: android-tts [--voices [filter]] | [--voice bn-IN-TanishaaNeural] [--emotion sweet] [--intensity 0.8] [--json] <text|json>" >&2; exit 1; }
+_bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/tts?voice=${'$'}VOICE_TAG&lang=${'$'}LANG_TAG&rate=${'$'}RATE&pitch=${'$'}PITCH&emotion=${'$'}EMOTION&intensity=${'$'}INTENSITY&json=${'$'}JSON_MODE"
 """
         )
 

@@ -38,6 +38,8 @@ import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
@@ -394,6 +396,7 @@ fun ChatScreen(
     val groqRecording by com.darkboyjyoti.opencode.data.VoiceInputManager.isRecording.collectAsState()
     val groqTranscribing by com.darkboyjyoti.opencode.data.VoiceInputManager.isTranscribing.collectAsState()
     val groqRecSec by com.darkboyjyoti.opencode.data.VoiceInputManager.recordingSeconds.collectAsState()
+    var micSlideDragPx by remember { mutableStateOf(0f) }
     var voiceInitiatedTurn by remember(state.currentSession?.id) { mutableStateOf(false) }
     var lastAutoSpokenAssistantId by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
     var voiceHistorySeeded by remember(state.currentSession?.id) { mutableStateOf(false) }
@@ -1425,19 +1428,34 @@ fun ChatScreen(
                                 )
                                 val mins = groqRecSec / 60
                                 val secs = groqRecSec % 60
+                                val nearCancel = micSlideDragPx < -120f
                                 Text(
-                                    text = String.format("Recording %d:%02d · Release or tap ✓", mins, secs),
+                                    text = String.format("%d:%02d", mins, secs),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = MonoFontFamily,
+                                    color = CoralError,
+                                )
+                                Text(
+                                    text = if (nearCancel) "Release to cancel" else "‹ Slide left to cancel",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Medium,
-                                    color = colors.onSurface,
-                                    modifier = Modifier.weight(1f),
+                                    color = if (nearCancel) CoralError else colors.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .graphicsLayer {
+                                            translationX = (micSlideDragPx * 0.35f).coerceIn(-60f, 0f)
+                                        },
                                 )
                                 Box(
                                     modifier = Modifier
                                         .size(28.dp)
                                         .clip(CircleShape)
                                         .background(colors.surfaceVariant)
-                                        .clickable { com.darkboyjyoti.opencode.data.VoiceInputManager.cancelRecording() },
+                                        .clickable {
+                                            micSlideDragPx = 0f
+                                            com.darkboyjyoti.opencode.data.VoiceInputManager.cancelRecording()
+                                        },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(Icons.Rounded.Close, "Cancel recording", tint = CoralError, modifier = Modifier.size(16.dp))
@@ -1865,62 +1883,105 @@ fun ChatScreen(
                                 Spacer(Modifier.weight(1f))
                             }
 
-                            // Voice Input button: Hold to record (Push-to-Talk) or tap (Groq Whisper with smart Android fallback)
+                            // WhatsApp-style Voice Input button: Hold to record, slide left to cancel (0 bytes sent!)
                             val activeMic = isVoiceListening || groqRecording
+                            val curVoiceListening by androidx.compose.runtime.rememberUpdatedState(isVoiceListening)
+                            val curGroqRecording by androidx.compose.runtime.rememberUpdatedState(groqRecording)
+                            val curGroqTranscribing by androidx.compose.runtime.rememberUpdatedState(groqTranscribing)
+                            val curFinishRecording by androidx.compose.runtime.rememberUpdatedState(finishGroqRecording)
+                            val curStartVoiceCapture by androidx.compose.runtime.rememberUpdatedState(startVoiceCapture)
                             Surface(
                                 color = if (activeMic) CoralError else colors.secondaryContainer,
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape)
-                                    .pointerInput(isVoiceListening, groqRecording, groqTranscribing) {
-                                        detectTapGestures(
-                                            onPress = {
-                                                if (groqTranscribing) return@detectTapGestures
-                                                if (isVoiceListening) {
-                                                    tryAwaitRelease()
-                                                    voiceController.stop()
-                                                    return@detectTapGestures
+                                    .pointerInput(Unit) {
+                                        val cancelThresholdPx = 110.dp.toPx()
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            if (curGroqTranscribing) return@awaitEachGesture
+                                            if (curVoiceListening) {
+                                                // Wait for release and stop Android SpeechRecognizer
+                                                do {
+                                                    val ev = awaitPointerEvent()
+                                                } while (ev.changes.any { it.pressed })
+                                                voiceController.stop()
+                                                return@awaitEachGesture
+                                            }
+                                            if (curGroqRecording) {
+                                                do {
+                                                    val ev = awaitPointerEvent()
+                                                } while (ev.changes.any { it.pressed })
+                                                micSlideDragPx = 0f
+                                                curFinishRecording(false)
+                                                return@awaitEachGesture
+                                            }
+                                            val hasAudio = ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.RECORD_AUDIO,
+                                            ) == PackageManager.PERMISSION_GRANTED
+                                            if (!hasAudio) {
+                                                do {
+                                                    val ev = awaitPointerEvent()
+                                                } while (ev.changes.any { it.pressed })
+                                                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                return@awaitEachGesture
+                                            }
+                                            if (!com.darkboyjyoti.opencode.data.VoiceInputManager.canUseHoldToRecordNow(context)) {
+                                                do {
+                                                    val ev = awaitPointerEvent()
+                                                } while (ev.changes.any { it.pressed })
+                                                curStartVoiceCapture()
+                                                return@awaitEachGesture
+                                            }
+
+                                            // Start local WAV capture immediately (0 network calls while holding)
+                                            val started = com.darkboyjyoti.opencode.data.VoiceInputManager.startRecording(context)
+                                            if (!started) {
+                                                do {
+                                                    val ev = awaitPointerEvent()
+                                                } while (ev.changes.any { it.pressed })
+                                                curStartVoiceCapture()
+                                                return@awaitEachGesture
+                                            }
+
+                                            val pressMs = System.currentTimeMillis()
+                                            val startX = down.position.x
+                                            var cancelledBySlide = false
+                                            micSlideDragPx = 0f
+
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                    ?: event.changes.firstOrNull()
+                                                if (change == null || !change.pressed) {
+                                                    break
                                                 }
-                                                if (groqRecording) {
-                                                    tryAwaitRelease()
-                                                    finishGroqRecording(false)
-                                                    return@detectTapGestures
+                                                val dx = change.position.x - startX
+                                                micSlideDragPx = dx.coerceAtMost(0f)
+                                                if (dx < -cancelThresholdPx) {
+                                                    cancelledBySlide = true
+                                                    com.darkboyjyoti.opencode.data.VoiceInputManager.cancelRecording()
+                                                    micSlideDragPx = 0f
+                                                    vm.showToast("Recording cancelled")
+                                                    break
                                                 }
-                                                val hasAudio = ContextCompat.checkSelfPermission(
-                                                    context,
-                                                    Manifest.permission.RECORD_AUDIO,
-                                                ) == PackageManager.PERMISSION_GRANTED
-                                                if (!hasAudio) {
-                                                    tryAwaitRelease()
-                                                    audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                                    return@detectTapGestures
-                                                }
-                                                if (com.darkboyjyoti.opencode.data.VoiceInputManager.canUseGroqNow(context)) {
-                                                    val started = com.darkboyjyoti.opencode.data.VoiceInputManager.startRecording(context)
-                                                    if (!started) {
-                                                        tryAwaitRelease()
-                                                        startVoiceCapture()
-                                                        return@detectTapGestures
-                                                    }
-                                                    val pressMs = System.currentTimeMillis()
-                                                    val released = tryAwaitRelease()
-                                                    val heldMs = System.currentTimeMillis() - pressMs
-                                                    if (heldMs >= 420L) {
-                                                        // Hold-to-talk: release sends directly & AI auto-replies in voice
-                                                        if (released) {
-                                                            finishGroqRecording(true)
-                                                        } else {
-                                                            com.darkboyjyoti.opencode.data.VoiceInputManager.cancelRecording()
-                                                        }
-                                                    }
-                                                    // Quick tap (< 420ms): stays recording until user taps ✓ or 🎤 again
+                                            }
+
+                                            micSlideDragPx = 0f
+                                            if (!cancelledBySlide) {
+                                                val heldMs = System.currentTimeMillis() - pressMs
+                                                if (heldMs < 350L) {
+                                                    // Tiny accidental tap: cancel cleanly, 0 bytes sent
+                                                    com.darkboyjyoti.opencode.data.VoiceInputManager.cancelRecording()
+                                                    vm.showToast("Hold mic to record, slide left to cancel")
                                                 } else {
-                                                    tryAwaitRelease()
-                                                    startVoiceCapture()
+                                                    // Valid hold & release: transcribe + auto-send + AI auto-voice reply
+                                                    curFinishRecording(true)
                                                 }
-                                            },
-                                        )
+                                            }
+                                        }
                                     },
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
