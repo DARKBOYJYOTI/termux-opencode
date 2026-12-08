@@ -1152,7 +1152,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             "pty.exited", "pty.deleted" -> {
                 val ptyId = ev.data["id"]?.jsonPrimitive?.contentOrNull
-                    ?: ev.data["info"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
+                    ?: (ev.data["info"] as? kotlinx.serialization.json.JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull
                 if (!ptyId.isNullOrBlank()) {
                     handleRemotePtyExited(ptyId, deleteOnServer = ev.type == "pty.exited")
                 }
