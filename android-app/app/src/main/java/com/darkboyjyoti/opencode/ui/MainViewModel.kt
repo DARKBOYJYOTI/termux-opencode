@@ -811,7 +811,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private val standaloneRuntime = com.darkboyjyoti.opencode.data.StandaloneRuntime(app)
+    private val standaloneRuntime = com.darkboyjyoti.opencode.data.StandaloneRuntime(getApplication())
 
     fun refreshStandaloneStatus() {
         viewModelScope.launch(Dispatchers.IO) {
