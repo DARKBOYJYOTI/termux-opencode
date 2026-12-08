@@ -105,6 +105,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
@@ -1865,6 +1866,225 @@ private fun mergeConsecutiveAssistantTurns(messages: List<ChatMessage>): List<Ch
     return out
 }
 
+private sealed interface TurnSegment {
+    data class Steps(val steps: List<ChatPart>) : TurnSegment
+    data class Text(val text: String) : TurnSegment
+}
+
+private fun buildTurnSegments(parts: List<ChatPart>, showReasoning: Boolean): List<TurnSegment> {
+    if (parts.isEmpty()) return emptyList()
+    val segments = mutableListOf<TurnSegment>()
+    val pendingSteps = mutableListOf<ChatPart>()
+
+    fun flushSteps() {
+        if (pendingSteps.isNotEmpty()) {
+            segments.add(TurnSegment.Steps(pendingSteps.toList()))
+            pendingSteps.clear()
+        }
+    }
+
+    for (part in parts) {
+        when (part) {
+            is ChatPart.Reasoning -> {
+                if (showReasoning && part.text.isNotBlank()) {
+                    pendingSteps.add(part)
+                }
+            }
+            is ChatPart.ToolCall -> {
+                pendingSteps.add(part)
+            }
+            is ChatPart.Text -> {
+                if (part.text.isNotBlank()) {
+                    flushSteps()
+                    val prev = segments.lastOrNull()
+                    if (prev is TurnSegment.Text) {
+                        segments[segments.lastIndex] = TurnSegment.Text("${prev.text}\n\n${part.text}")
+                    } else {
+                        segments.add(TurnSegment.Text(part.text))
+                    }
+                }
+            }
+        }
+    }
+    flushSteps()
+    return segments
+}
+
+private fun extractReasoningHeadline(raw: String): String? {
+    val line = raw.lineSequence()
+        .map { it.trim() }
+        .map { it.removePrefix("#").removePrefix("#").removePrefix("#").trim() }
+        .map { it.trim('*', '_', '`', '>', '-', ' ') }
+        .firstOrNull { it.length >= 4 }
+        ?: return null
+    val firstSentence = line.split(Regex("(?<=[.!?])\\s+")).firstOrNull()?.trim().orEmpty().ifBlank { line }
+    return if (firstSentence.length > 72) firstSentence.take(69).trimEnd() + "…" else firstSentence
+}
+
+private fun summarizeStepGroup(steps: List<ChatPart>): Pair<String, String?> {
+    val tools = steps.filterIsInstance<ChatPart.ToolCall>()
+    val runningTool = tools.lastOrNull { it.status == "running" || it.status == "streaming" }
+    if (runningTool != null) {
+        val preview = extractToolPreview(runningTool.name, runningTool.inputSummary)
+        val title = if (!preview.isNullOrBlank()) "${runningTool.name} · $preview" else runningTool.name
+        return title to null
+    }
+    val reasoningList = steps.filterIsInstance<ChatPart.Reasoning>()
+    val headline = reasoningList.firstNotNullOfOrNull { extractReasoningHeadline(it.text) }
+    if (headline != null) {
+        val badge = when {
+            tools.size == 1 -> "· ${tools.first().name}"
+            tools.size > 1 -> "· ${tools.size} tools"
+            else -> null
+        }
+        return headline to badge
+    }
+    if (tools.size == 1) {
+        val t = tools.first()
+        val preview = extractToolPreview(t.name, t.inputSummary)
+        val title = if (!preview.isNullOrBlank()) "${t.name} · $preview" else t.name
+        return title to null
+    }
+    if (tools.size > 1) {
+        val first = tools.first()
+        val preview = extractToolPreview(first.name, first.inputSummary)
+        val title = if (!preview.isNullOrBlank()) "${first.name} · $preview" else first.name
+        return title to "· +${tools.size - 1} more"
+    }
+    return "Thinking" to null
+}
+
+@Composable
+private fun InlineStepGroupRow(
+    steps: List<ChatPart>,
+    stateKey: String,
+) {
+    val colors = MaterialTheme.colorScheme
+    val tools = remember(steps) { steps.filterIsInstance<ChatPart.ToolCall>() }
+    val hasReasoning = remember(steps) { steps.any { it is ChatPart.Reasoning } }
+    val hasError = remember(tools) { tools.any { it.status == "error" } }
+    val isRunning = remember(tools) { tools.any { it.status == "running" || it.status == "streaming" } }
+    val (summaryTitle, summaryBadge) = remember(steps) { summarizeStepGroup(steps) }
+    var expanded by remember(stateKey) { mutableStateOf(false) }
+    val chevDeg by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "inline_step_chev",
+    )
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { expanded = !expanded }
+                .padding(vertical = 5.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            when {
+                isRunning -> {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 1.7.dp,
+                        color = colors.primary,
+                    )
+                }
+                hasError -> {
+                    Icon(
+                        imageVector = Icons.Rounded.Error,
+                        contentDescription = null,
+                        tint = CoralError,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                !hasReasoning && tools.isNotEmpty() -> {
+                    Icon(
+                        imageVector = Icons.Rounded.Terminal,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant.copy(alpha = 0.78f),
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                else -> {
+                    Icon(
+                        imageVector = Icons.Rounded.Schedule,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant.copy(alpha = 0.75f),
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+            Text(
+                text = summaryTitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = when {
+                    hasError -> CoralError
+                    isRunning -> colors.primary
+                    else -> colors.onSurfaceVariant.copy(alpha = 0.92f)
+                },
+                fontWeight = if (isRunning) FontWeight.Medium else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (!summaryBadge.isNullOrBlank()) {
+                Text(
+                    text = summaryBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                    maxLines = 1,
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = if (expanded) "Hide step" else "Show step",
+                tint = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .size(15.dp)
+                    .rotate(chevDeg),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(tween(160, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                expandVertically(
+                    animationSpec = androidx.compose.animation.core.spring(
+                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                    ),
+                ),
+            exit = fadeOut(tween(130, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                shrinkVertically(
+                    animationSpec = androidx.compose.animation.core.spring(
+                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                    ),
+                ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 4.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.surfaceVariant.copy(alpha = 0.52f))
+                    .border(1.dp, colors.outline.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                steps.forEach { step ->
+                    when (step) {
+                        is ChatPart.Reasoning -> InlineReasoningContent(step.text)
+                        is ChatPart.ToolCall -> ToolCallCard(step)
+                        else -> Unit
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageItem(
@@ -2170,7 +2390,26 @@ private fun MessageItem(
             val displayModelName = matchedModel?.name?.ifBlank { msg.modelId } ?: msg.modelId
             val effectiveContextLimit = matchedModel?.contextLimit?.takeIf { it > 0 } ?: contextLimit
 
-            // Collect ALL thoughts & tool calls of this turn into ONE single unified header dropdown (never two!)
+            // Build chronological segments so multi-step turns dynamically interleave steps & text
+            // (Claude-style), while simple single-step turns stay in ONE compact unified header.
+            val segments = remember(msg.parts, showReasoning) {
+                buildTurnSegments(msg.parts, showReasoning)
+            }
+            val isDeepInterleaved = remember(segments) {
+                var seenText = false
+                var stepGroups = 0
+                var stepsAfterText = false
+                for (seg in segments) {
+                    when (seg) {
+                        is TurnSegment.Steps -> {
+                            stepGroups++
+                            if (seenText) stepsAfterText = true
+                        }
+                        is TurnSegment.Text -> seenText = true
+                    }
+                }
+                stepGroups >= 2 || stepsAfterText
+            }
             val allSteps = remember(msg.parts, showReasoning) {
                 msg.parts.filter { part ->
                     (part is ChatPart.Reasoning && showReasoning && part.text.isNotBlank()) ||
@@ -2181,6 +2420,7 @@ private fun MessageItem(
                 msg.parts.filterIsInstance<ChatPart.Text>().filter { it.text.isNotBlank() }
             }
             val hasSteps = allSteps.isNotEmpty()
+            val hasHeaderSteps = hasSteps && !isDeepInterleaved
             val hasNormalTextReply = textParts.isNotEmpty()
             val stepsHasError = allSteps.filterIsInstance<ChatPart.ToolCall>().any { it.status == "error" }
             val stepsHasRunningTool = allSteps.filterIsInstance<ChatPart.ToolCall>().any { it.status == "running" || it.status == "streaming" }
@@ -2216,10 +2456,10 @@ private fun MessageItem(
                 }
             }
             val isWorking = msg.isStreaming || stepsHasRunningTool
-            val rightStatusText = remember(liveActivityLabel, stepsCountLabel) {
+            val rightStatusText = remember(liveActivityLabel, stepsCountLabel, isDeepInterleaved) {
                 when {
                     liveActivityLabel != null -> "($liveActivityLabel)"
-                    stepsCountLabel != null -> "· $stepsCountLabel"
+                    !isDeepInterleaved && stepsCountLabel != null -> "· $stepsCountLabel"
                     else -> null
                 }
             }
@@ -2234,7 +2474,7 @@ private fun MessageItem(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .then(
-                            if (hasSteps) {
+                            if (hasHeaderSteps) {
                                 Modifier.clickable {
                                     val nextExpanded = !headerStepsExpanded
                                     headerStepsExpanded = nextExpanded
@@ -2307,7 +2547,7 @@ private fun MessageItem(
                             color = colors.primary,
                         )
                     }
-                    if (hasSteps) {
+                    if (hasHeaderSteps) {
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = if (headerStepsExpanded) "Hide steps" else "Show steps",
@@ -2319,48 +2559,61 @@ private fun MessageItem(
                     }
                 }
 
-                if (hasSteps) {
-                    AnimatedVisibility(
-                        visible = headerStepsExpanded,
-                        enter = fadeIn(tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
-                            expandVertically(
-                                animationSpec = androidx.compose.animation.core.spring(
-                                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-                                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                if (isDeepInterleaved) {
+                    segments.forEachIndexed { segIdx, seg ->
+                        Spacer(Modifier.height(if (segIdx == 0) 6.dp else 10.dp))
+                        when (seg) {
+                            is TurnSegment.Steps -> InlineStepGroupRow(
+                                steps = seg.steps,
+                                stateKey = "${msg.id}_seg_$segIdx",
+                            )
+                            is TurnSegment.Text -> MarkdownText(markdown = seg.text)
+                        }
+                    }
+                } else {
+                    if (hasHeaderSteps) {
+                        AnimatedVisibility(
+                            visible = headerStepsExpanded,
+                            enter = fadeIn(tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                                expandVertically(
+                                    animationSpec = androidx.compose.animation.core.spring(
+                                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                                    ),
                                 ),
-                            ),
-                        exit = fadeOut(tween(140, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
-                            shrinkVertically(
-                                animationSpec = androidx.compose.animation.core.spring(
-                                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-                                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                            exit = fadeOut(tween(140, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                                shrinkVertically(
+                                    animationSpec = androidx.compose.animation.core.spring(
+                                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                                    ),
                                 ),
-                            ),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(colors.surfaceVariant.copy(alpha = 0.52f))
-                                .border(1.dp, colors.outline.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            allSteps.forEach { step ->
-                                when (step) {
-                                    is ChatPart.Reasoning -> InlineReasoningContent(step.text)
-                                    is ChatPart.ToolCall -> ToolCallCard(step)
-                                    else -> Unit
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.surfaceVariant.copy(alpha = 0.52f))
+                                    .border(1.dp, colors.outline.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                allSteps.forEach { step ->
+                                    when (step) {
+                                        is ChatPart.Reasoning -> InlineReasoningContent(step.text)
+                                        is ChatPart.ToolCall -> ToolCallCard(step)
+                                        else -> Unit
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                textParts.forEach { part ->
-                    Spacer(Modifier.height(8.dp))
-                    MarkdownText(markdown = part.text)
+                    textParts.forEach { part ->
+                        Spacer(Modifier.height(8.dp))
+                        MarkdownText(markdown = part.text)
+                    }
                 }
 
                 if (!msg.warningText.isNullOrBlank()) {
