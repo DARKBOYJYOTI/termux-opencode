@@ -1,8 +1,10 @@
 package com.darkboyjyoti.opencode.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,9 +25,11 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -102,9 +106,9 @@ fun OnboardingWizardModal(
                             ) {
                                 Icon(Icons.Rounded.Terminal, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Termux (This Device)", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                                    Text("Built-in Termux (This Device)", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
                                     Text(
-                                        "Auto-check permission, install OpenCode if needed & start server locally.",
+                                        "Self-contained Termux + latest OpenCode on :4097 (no external Termux app required).",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.onSurfaceVariant,
                                     )
@@ -201,155 +205,180 @@ fun OnboardingWizardModal(
             )
         }
 
-        SetupStep.TERMUX_PERMISSION -> {
+        SetupStep.TERMUX_PERMISSION,
+        SetupStep.TERMUX_CHECKING,
+        SetupStep.TERMUX_EXTERNAL_APPS,
+        SetupStep.TERMUX_INSTALL -> {
+            var selectedBundleIds by remember {
+                mutableStateOf(
+                    com.darkboyjyoti.opencode.data.StandaloneRuntime.DEFAULT_PACKAGE_BUNDLES
+                        .filter { it.defaultSelected }
+                        .map { it.id }
+                        .toSet()
+                )
+            }
+            val envReady = state.standaloneEnv.isBootstrapped && state.standaloneEnv.isOpenCodeInstalled
+
             AlertDialog(
-                onDismissRequest = { vm.setSetupStep(SetupStep.CHOOSE_MODE) },
-                containerColor = colors.surfaceVariant,
-                icon = { Icon(Icons.Rounded.Security, null, tint = MaterialTheme.colorScheme.primary) },
-                title = { Text("Termux Shell Permission") },
+                onDismissRequest = { if (!state.standaloneBusy) vm.setSetupStep(SetupStep.CHOOSE_MODE) },
+                shape = RoundedCornerShape(22.dp),
+                containerColor = colors.surface,
+                icon = { Icon(Icons.Rounded.Terminal, null, tint = colors.primary) },
+                title = { Text("Set Up Built-in Environment") },
                 text = {
                     Column(
                         modifier = Modifier.verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (!state.termuxInstalled) {
+                        // Runtime selector (Termux active, Debian Coming Soon)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.background)
+                                .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(colors.secondary)
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("Termux", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = colors.onSecondary)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .clickable { vm.showToast("Debian (proot) backend coming soon") }
+                                    .padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Debian", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                Spacer(Modifier.width(4.dp))
+                                Surface(color = colors.secondaryContainer, shape = RoundedCornerShape(6.dp)) {
+                                    Text(
+                                        text = "Soon",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.primary,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!envReady) {
                             Text(
-                                text = "Termux is not installed on this device. Install Termux (from GitHub / F-Droid) first, then tap Check Again.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = AmberWarn,
-                            )
-                        } else {
-                            Text(
-                                text = "To check, install, and start OpenCode automatically in Termux, please grant the Termux RUN_COMMAND shell permission.",
+                                text = "Downloads official Termux bootstrap (Cloudflare CDN), upgrades base packages, and installs latest OpenCode + selected dev tools.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                             )
+                            com.darkboyjyoti.opencode.data.StandaloneRuntime.DEFAULT_PACKAGE_BUNDLES.forEach { bundle ->
+                                val checked = bundle.id in selectedBundleIds
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.background)
+                                        .border(1.dp, colors.outline, RoundedCornerShape(10.dp))
+                                        .clickable(enabled = !state.standaloneBusy) {
+                                            selectedBundleIds = if (checked) selectedBundleIds - bundle.id else selectedBundleIds + bundle.id
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        enabled = !state.standaloneBusy,
+                                        onCheckedChange = { c ->
+                                            selectedBundleIds = if (c) selectedBundleIds + bundle.id else selectedBundleIds - bundle.id
+                                        },
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(bundle.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = colors.onSurface)
+                                        Text(bundle.subtitle, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Built-in Termux + OpenCode ${state.standaloneEnv.openCodeVersion} is ready! Tap Continue to set a password and start the local server on :4097.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurface,
+                            )
+                        }
+
+                        if (state.standaloneBusy || state.standaloneLogs.isNotEmpty()) {
+                            if (state.standaloneStepText.isNotBlank()) {
+                                Text(
+                                    text = if (state.standaloneBusy) {
+                                        "${state.standaloneStepText} • ${(state.standaloneProgress * 100).toInt()}%"
+                                    } else {
+                                        state.standaloneStepText
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.primary,
+                                )
+                            }
+                            if (state.standaloneBusy) {
+                                LinearProgressIndicator(
+                                    progress = { state.standaloneProgress.coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(6.dp)),
+                                )
+                            }
+                            if (state.standaloneLogs.isNotEmpty()) {
+                                Surface(
+                                    color = colors.background,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, colors.outline, RoundedCornerShape(10.dp)),
+                                ) {
+                                    Text(
+                                        text = state.standaloneLogs.takeLast(4).joinToString("\n"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                        modifier = Modifier.padding(8.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 },
                 confirmButton = {
-                    if (!state.termuxInstalled) {
+                    if (envReady) {
                         Button(
-                            onClick = { vm.startTermuxWizard() },
-                            colors = primaryBtnColors,
-                        ) { Text("Check Again") }
-                    } else {
-                        Button(
-                            onClick = onRequestTermuxPermission,
-                            colors = primaryBtnColors,
-                        ) { Text("Grant Permission") }
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { vm.setSetupStep(SetupStep.CHOOSE_MODE) }) { Text("Back") }
-                },
-            )
-        }
-
-        SetupStep.TERMUX_CHECKING -> {
-            AlertDialog(
-                onDismissRequest = {},
-                containerColor = colors.surfaceVariant,
-                title = { Text("Checking Termux") },
-                text = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        modifier = Modifier.padding(vertical = 8.dp),
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp, color = colors.primary)
-                        Text(
-                            text = "Checking if OpenCode is installed in Termux...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurface,
-                        )
-                    }
-                },
-                confirmButton = {},
-            )
-        }
-
-        SetupStep.TERMUX_EXTERNAL_APPS -> {
-            AlertDialog(
-                onDismissRequest = { vm.setSetupStep(SetupStep.CHOOSE_MODE) },
-                containerColor = colors.surfaceVariant,
-                icon = { Icon(Icons.Rounded.Terminal, null, tint = AmberWarn) },
-                title = { Text("Enable External Apps in Termux") },
-                text = {
-                    Column(
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = "Termux needs allow-external-apps=true so this app can run commands. Tap below to copy the command, paste it in Termux, then come back and tap Re-check.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                        )
-                        FilledTonalButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(TermuxBridge.ALLOW_EXTERNAL_CMD))
-                                TermuxBridge.openTermux(ctx)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Copy Command & Open Termux") }
-                        OutlinedButton(
                             onClick = { vm.setSetupStep(SetupStep.TERMUX_PASSWORD) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Already Set Up · Continue") }
-                    }
-                },
-                confirmButton = {
-                    Button(
-                        onClick = { vm.checkTermuxOpenCodeInstalled() },
-                        colors = primaryBtnColors,
-                    ) { Text("Re-check") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { vm.setSetupStep(SetupStep.CHOOSE_MODE) }) { Text("Back") }
-                },
-            )
-        }
-
-        SetupStep.TERMUX_INSTALL -> {
-            AlertDialog(
-                onDismissRequest = { vm.setSetupStep(SetupStep.CHOOSE_MODE) },
-                containerColor = colors.surfaceVariant,
-                icon = { Icon(Icons.Rounded.Download, null, tint = MaterialTheme.colorScheme.primary) },
-                title = { Text("Install OpenCode in Termux") },
-                text = {
-                    Column(
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = "OpenCode was not found in Termux. Tap Install below to automatically run pkg update, install curl, and install OpenCode in Termux.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                        )
-                        Button(
-                            onClick = { vm.launchTermuxInstallFromWizard() },
-                            modifier = Modifier.fillMaxWidth(),
                             colors = primaryBtnColors,
-                        ) {
-                            Icon(Icons.Rounded.Download, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Install OpenCode")
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "Once installation finishes in Termux, switch back here and tap Verify Installation.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
-                },
-                confirmButton = {
-                    FilledTonalButton(onClick = { vm.checkTermuxOpenCodeInstalled() }) {
-                        Text("Verify Installation")
+                        ) { Text("Continue") }
+                    } else if (!state.standaloneBusy) {
+                        Button(
+                            onClick = {
+                                val pkgs = com.darkboyjyoti.opencode.data.StandaloneRuntime.DEFAULT_PACKAGE_BUNDLES
+                                    .filter { it.id in selectedBundleIds }
+                                    .flatMap { it.packages }
+                                vm.setupStandaloneEnvironment(pkgs)
+                            },
+                            colors = primaryBtnColors,
+                        ) { Text("Install") }
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { vm.setSetupStep(SetupStep.CHOOSE_MODE) }) { Text("Back") }
+                    if (state.standaloneBusy) {
+                        TextButton(onClick = { vm.cancelStandaloneOperation() }) {
+                            Text("Cancel", color = com.darkboyjyoti.opencode.ui.theme.CoralError, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        TextButton(onClick = { vm.setSetupStep(SetupStep.CHOOSE_MODE) }) { Text("Back") }
+                    }
                 },
             )
         }
@@ -358,16 +387,17 @@ fun OnboardingWizardModal(
             var pass by remember { mutableStateOf("") }
             AlertDialog(
                 onDismissRequest = { vm.setSetupStep(SetupStep.CHOOSE_MODE) },
-                containerColor = colors.surfaceVariant,
+                shape = RoundedCornerShape(22.dp),
+                containerColor = colors.surface,
                 icon = { Icon(Icons.Rounded.Key, null, tint = MaterialTheme.colorScheme.primary) },
-                title = { Text("Set Server Password") },
+                title = { Text("Set Local Server Password") },
                 text = {
                     Column(
                         modifier = Modifier.verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = "OpenCode is ready in Termux! Choose a password for OPENCODE_PASSWORD to start the local server and connect.",
+                            text = "Built-in OpenCode is ready! Choose a password to start your local server on 127.0.0.1:4097.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )

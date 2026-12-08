@@ -923,6 +923,22 @@ private fun LocalEnvironmentModal(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.onSurfaceVariant,
                             )
+                            if (state.standaloneEngineLog.isNotBlank()) {
+                                Surface(
+                                    color = colors.background,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, colors.outline, RoundedCornerShape(10.dp)),
+                                ) {
+                                    Text(
+                                        text = "Engine: ${state.standaloneEngineLog}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                        color = colors.onSurfaceVariant,
+                                        modifier = Modifier.padding(10.dp),
+                                    )
+                                }
+                            }
                         }
                     }
 

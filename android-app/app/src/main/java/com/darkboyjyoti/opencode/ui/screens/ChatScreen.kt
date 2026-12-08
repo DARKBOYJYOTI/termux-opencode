@@ -3349,15 +3349,25 @@ private fun DisconnectedOnboardingCard(
                 }
                 Text(state.settings.serverUrl, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
 
-                if (!state.termuxInstalled) {
-                    Text("Termux not detected. Install Termux or connect to a remote server.", style = MaterialTheme.typography.bodySmall, color = AmberWarn)
-                } else if (!state.hasTermuxPermission) {
+                val isLocalActive = state.settings.activeServer?.isTermuxLocal == true
+                val envReady = state.standaloneEnv.isBootstrapped && state.standaloneEnv.isOpenCodeInstalled
+
+                if (isLocalActive && !envReady) {
+                    Text(
+                        text = "Built-in Termux environment is not installed yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
                     Button(
-                        onClick = onRequestTermuxPermission,
+                        onClick = { vm.startTermuxWizard() },
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
-                    ) { Text("Grant Termux RUN_COMMAND Permission") }
-                } else {
+                    ) {
+                        Icon(Icons.Rounded.Download, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Set Up Built-in Environment")
+                    }
+                } else if (isLocalActive) {
                     Button(
                         onClick = { vm.startTermuxServer() },
                         modifier = Modifier.fillMaxWidth(),
@@ -3365,15 +3375,7 @@ private fun DisconnectedOnboardingCard(
                     ) {
                         Icon(Icons.Rounded.PlayArrow, null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Start OpenCode Server")
-                    }
-                    FilledTonalButton(
-                        onClick = { vm.installOrUpgradeOpenCode() },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Rounded.Download, null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Install / Upgrade OpenCode")
+                        Text("Start Built-in Server")
                     }
                 }
 
@@ -3386,16 +3388,6 @@ private fun DisconnectedOnboardingCard(
                     OutlinedButton(onClick = { vm.navigate(AppScreen.SETTINGS) }, modifier = Modifier.weight(1f)) {
                         Text("Settings")
                     }
-                }
-
-                TextButton(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(TermuxBridge.ALLOW_EXTERNAL_CMD))
-                        TermuxBridge.openTermux(ctx)
-                    },
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                ) {
-                    Text("Copy allow-external-apps=true & Open Termux", color = colors.primary)
                 }
             }
         }

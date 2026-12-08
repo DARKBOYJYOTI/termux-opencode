@@ -132,6 +132,7 @@ data class AppUiState(
     val connectionErrorDialog: Pair<String, String>? = null,
     val standaloneEnv: com.darkboyjyoti.opencode.data.StandaloneEnvStatus = com.darkboyjyoti.opencode.data.StandaloneEnvStatus(),
     val standaloneEngineRunning: Boolean = false,
+    val standaloneEngineLog: String = "",
     val standaloneBusy: Boolean = false,
     val standaloneStepText: String = "",
     val standaloneProgress: Float = 0f,
@@ -377,6 +378,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _state.update { it.copy(standaloneEngineRunning = running) }
                 }
             }
+            launch {
+                com.darkboyjyoti.opencode.data.StandaloneEngineService.lastLog.collect { line ->
+                    if (line.isNotBlank()) {
+                        _state.update { it.copy(standaloneEngineLog = line) }
+                    }
+                }
+            }
 
             launch {
                 prefs.settingsFlow.collect { updated ->
@@ -403,12 +411,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startTermuxWizard() {
-        refreshTermuxStatus()
-        val st = _state.value
-        if (!st.termuxInstalled || !st.hasTermuxPermission) {
-            _state.update { it.copy(setupStep = SetupStep.TERMUX_PERMISSION) }
-        } else {
-            checkTermuxOpenCodeInstalled()
+        viewModelScope.launch {
+            val env = withContext(Dispatchers.IO) { standaloneRuntime.inspectStatus() }
+            val ready = env.isBootstrapped && env.isOpenCodeInstalled
+            _state.update {
+                it.copy(
+                    standaloneEnv = env,
+                    setupStep = if (ready) SetupStep.TERMUX_PASSWORD else SetupStep.TERMUX_INSTALL,
+                )
+            }
         }
     }
 
@@ -750,12 +761,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val s = _state.value.settings
                     val isTermuxLocal = activeSrv?.isTermuxLocal == true ||
                         com.darkboyjyoti.opencode.data.isLocalhostUrl(s.serverUrl)
-                    if (autoStartIfDown && isTermuxLocal && _state.value.termuxInstalled && _state.value.hasTermuxPermission && s.serverPassword.isNotBlank()) {
-                        TermuxBridge.startOpenCodeServer(
+                    val builtInReady = standaloneRuntime.isBootstrapped() && standaloneRuntime.isOpenCodeInstalled()
+                    if (autoStartIfDown && isTermuxLocal && builtInReady && s.serverPassword.isNotBlank()) {
+                        com.darkboyjyoti.opencode.data.StandaloneEngineService.start(
                             getApplication(),
                             s.serverPort,
                             s.serverPassword,
-                            s.workingDirectory,
                         )
                         var lastErr: String = probe.message
                         repeat(15) {
@@ -1049,26 +1060,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val port = localSrv?.let { com.darkboyjyoti.opencode.data.extractPortFromUrl(it.url) } ?: s.serverPort
 
-        // Prefer built-in standalone Termux runtime whenever installed!
-        if (standaloneRuntime.isBootstrapped() && standaloneRuntime.isOpenCodeInstalled()) {
-            com.darkboyjyoti.opencode.data.StandaloneEngineService.start(ctx, port, pass)
-            feedback.hapticConfirm(s.hapticFeedback)
-            _state.update {
-                it.copy(
-                    standaloneEngineRunning = true,
-                    toastMessage = "Starting built-in OpenCode server on :$port...",
-                )
-            }
-            viewModelScope.launch {
-                delay(1800L)
-                connectAndLoad(autoStartIfDown = false, showErrors = true)
-            }
-            return
-        }
-
-        // Fallback to external Termux if installed
-        refreshTermuxStatus()
-        if (!_state.value.termuxInstalled) {
+        // Standalone app ONLY manages its own built-in Termux runtime (never touches external Termux)
+        if (!standaloneRuntime.isBootstrapped() || !standaloneRuntime.isOpenCodeInstalled()) {
             _state.update {
                 it.copy(
                     connectionErrorDialog = "Local Environment Not Set Up" to
@@ -1077,31 +1070,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        if (!_state.value.hasTermuxPermission) {
-            _state.update { it.copy(connectionErrorDialog = "Permission Required" to "Grant Termux RUN_COMMAND permission first.") }
-            return
+
+        com.darkboyjyoti.opencode.data.StandaloneEngineService.start(ctx, port, pass)
+        feedback.hapticConfirm(s.hapticFeedback)
+        _state.update {
+            it.copy(
+                standaloneEngineRunning = true,
+                toastMessage = "Starting built-in OpenCode server on :$port...",
+            )
         }
-        val dir = localSrv?.workingDirectory?.ifBlank { s.workingDirectory } ?: s.workingDirectory
-        TermuxBridge.startOpenCodeServer(ctx, port, pass, dir)
-            .onSuccess {
-                feedback.hapticConfirm(s.hapticFeedback)
-                _state.update { it.copy(toastMessage = "Starting OpenCode server on :$port...") }
-                connectAndLoad(autoStartIfDown = true, showErrors = true)
-            }
-            .onFailure { e ->
-                _state.update {
-                    it.copy(connectionErrorDialog = "Termux Start Failed" to (e.message ?: "Failed to launch Termux server"))
-                }
-            }
+        viewModelScope.launch {
+            delay(1800L)
+            connectAndLoad(autoStartIfDown = false, showErrors = true)
+        }
     }
 
     fun stopTermuxServer() {
         val ctx = getApplication<Application>()
-        if (com.darkboyjyoti.opencode.data.StandaloneEngineService.isRunning.value) {
-            com.darkboyjyoti.opencode.data.StandaloneEngineService.stop(ctx)
-        } else {
-            TermuxBridge.stopOpenCodeServer(ctx)
-        }
+        com.darkboyjyoti.opencode.data.StandaloneEngineService.stop(ctx)
         sseJob?.cancel()
         fallbackPollJob?.cancel()
         feedback.hapticTick(_state.value.settings.hapticFeedback)
@@ -1110,7 +1096,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 standaloneEngineRunning = false,
                 connection = ConnectionState.DISCONNECTED,
                 serverInfo = null,
-                toastMessage = "OpenCode server stopped.",
+                toastMessage = "Built-in OpenCode server stopped.",
             )
         }
     }
