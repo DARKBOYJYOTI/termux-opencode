@@ -977,10 +977,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val failErr = if (ev.type == "session.execution.failed") {
                     extractEventError(ev.data["error"])
                 } else null
+                val isCurrent = currentId != null && evSessionId == currentId
                 if (evSessionId != null) {
                     val wasActive = evSessionId in _state.value.activeSessionIds
+                    val alreadyCompleting = pendingMarkIdleSessionId == evSessionId
                     _state.update {
-                        val nextMsgs = if (failErr != null && evSessionId == currentId) {
+                        val nextMsgs = if (failErr != null && isCurrent) {
                             it.messages + ChatMessage(
                                 id = "err_${System.currentTimeMillis()}",
                                 type = "error",
@@ -988,12 +990,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 errorText = failErr,
                             )
                         } else it.messages
+                        // For the active visible session, defer removing from activeSessionIds until
+                        // loadMessages() completes so the streaming -> persisted swap happens in ONE
+                        // atomic frame with zero flicker or double-reload jump.
+                        val nextActive = if (isCurrent) it.activeSessionIds else it.activeSessionIds - evSessionId
                         it.copy(
-                            activeSessionIds = it.activeSessionIds - evSessionId,
+                            activeSessionIds = nextActive,
                             messages = nextMsgs,
                         )
                     }
-                    if (ev.type != "session.execution.interrupted" && (ev.type != "session.idle" || wasActive)) {
+                    if (!alreadyCompleting && ev.type != "session.execution.interrupted" && (ev.type != "session.idle" || wasActive)) {
                         feedback.playTone(s.soundFeedback, success = ok)
                         feedback.hapticConfirm(s.hapticFeedback)
                         feedback.notifyIfBackground(
@@ -1004,9 +1010,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
-                if (currentId != null && evSessionId == currentId) {
+                if (isCurrent && currentId != null) {
                     fallbackPollJob?.cancel()
-                    scheduleMessageRefresh(currentId, clearStreamAfterLoad = true)
+                    scheduleMessageRefresh(currentId, clearStreamAfterLoad = true, markIdleAfterLoad = true)
                 }
                 refreshSessionsOnly()
             }
@@ -1141,17 +1147,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private var pendingStreamClear = false
+    private var pendingMarkIdleSessionId: String? = null
 
-    private fun scheduleMessageRefresh(sessionId: String, clearStreamAfterLoad: Boolean = false) {
+    private fun scheduleMessageRefresh(
+        sessionId: String,
+        clearStreamAfterLoad: Boolean = false,
+        markIdleAfterLoad: Boolean = false,
+    ) {
         if (clearStreamAfterLoad) pendingStreamClear = true
+        if (markIdleAfterLoad) pendingMarkIdleSessionId = sessionId
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            delay(150)
+            // Coalesce bursty end-of-turn SSE events (text.ended + execution.succeeded + idle)
+            // into ONE single loadMessages() fetch instead of 2-3 back-to-back reloads.
+            delay(240)
             loadMessages(sessionId)
-            if (pendingStreamClear && _state.value.currentSession?.id == sessionId) {
+            val isSameSession = _state.value.currentSession?.id == sessionId
+            val shouldMarkIdle = pendingMarkIdleSessionId == sessionId
+            if (shouldMarkIdle) pendingMarkIdleSessionId = null
+            val shouldClearStream = pendingStreamClear && isSameSession && (
+                shouldMarkIdle ||
+                    _state.value.messages.lastOrNull()?.type == "assistant" ||
+                    sessionId !in _state.value.activeSessionIds
+            )
+            if (shouldClearStream) {
                 pendingStreamClear = false
                 _liveStream.value = "" to ""
-                _state.update { it.copy(streamingText = "", streamingReasoning = "") }
+            }
+            if (shouldClearStream || shouldMarkIdle) {
+                _state.update { st ->
+                    st.copy(
+                        activeSessionIds = if (shouldMarkIdle) st.activeSessionIds - sessionId else st.activeSessionIds,
+                        streamingText = if (shouldClearStream) "" else st.streamingText,
+                        streamingReasoning = if (shouldClearStream) "" else st.streamingReasoning,
+                    )
+                }
             }
         }
     }
@@ -1172,6 +1202,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fallbackPollJob?.cancel()
         refreshJob?.cancel()
         loadMessagesJob?.cancel()
+        pendingStreamClear = false
+        pendingMarkIdleSessionId = null
         _liveStream.value = "" to ""
         _state.update {
             it.copy(
@@ -1461,7 +1493,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     st.pendingForms
                 }
-                st.copy(messages = msgs, pendingForms = updatedForms)
+                // Never wipe an optimistic "local_..." user prompt if the server snapshot hasn't
+                // persisted it yet while the session is active.
+                val lastLocal = st.messages.lastOrNull()
+                val nextMsgs = if (
+                    lastLocal != null &&
+                    lastLocal.id.startsWith("local_") &&
+                    sessionId in st.activeSessionIds &&
+                    msgs.size < st.messages.size
+                ) {
+                    msgs + lastLocal
+                } else {
+                    msgs
+                }
+                if (st.messages == nextMsgs && st.pendingForms == updatedForms) {
+                    st
+                } else {
+                    st.copy(messages = nextMsgs, pendingForms = updatedForms)
+                }
             }
         }
     }
@@ -1488,6 +1537,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             pendingStreamClear = false
+            pendingMarkIdleSessionId = null
             clearDraft(draftKeyBefore)
             clearDraft(session.id)
             _liveStream.value = "" to ""

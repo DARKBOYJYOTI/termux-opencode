@@ -444,27 +444,23 @@ fun ChatScreen(
     var anchoredUserMsgId by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
     var pendingScrollToTopToken by remember(state.currentSession?.id) { mutableIntStateOf(0) }
     var anchoredUserHeightPx by remember(pendingScrollToTopToken) { mutableIntStateOf(0) }
-    var anchoredAssistantHeightPx by remember(pendingScrollToTopToken) { mutableIntStateOf(0) }
 
-    val targetSpacerDp = remember(
+    // Synchronous minimum height below the anchored user prompt so LazyColumn never has a
+    // 1-frame onSizeChanged lag or clamps upward into previous messages when a reply finishes/collapses.
+    val minAnchoredReplyHeightDp = remember(
         anchoredUserMsgId,
         viewportHeightPx,
         anchoredUserHeightPx,
-        anchoredAssistantHeightPx,
-        hasLiveItem,
-        state.isCurrentSessionBusy,
     ) {
         if (anchoredUserMsgId == null || viewportHeightPx <= 0) {
             0.dp
         } else {
             // Exact LazyColumn overhead: top padding (16dp) + user/assistant gap (20dp) + base bottom padding (14dp) = 50dp
             val overheadPx = with(density) { 50.dp.roundToPx() }
-            val remPx = (viewportHeightPx - anchoredUserHeightPx - anchoredAssistantHeightPx - overheadPx)
-                .coerceAtLeast(0)
+            val remPx = (viewportHeightPx - anchoredUserHeightPx - overheadPx).coerceAtLeast(0)
             with(density) { remPx.toDp() }
         }
     }
-    val reservedSpacerDp = targetSpacerDp
 
     val isAtBottom by remember {
         derivedStateOf {
@@ -474,9 +470,6 @@ fun ChatScreen(
             val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
             val lastMsgIdx = (total - 1).coerceAtLeast(0)
             if (lastVisible.index < lastMsgIdx) return@derivedStateOf false
-            // When the live turn is pinned at top with reserved empty space below it,
-            // don't treat the empty spacer padding itself as unread messages below the fold!
-            if (reservedSpacerDp > 4.dp) return@derivedStateOf true
             val contentEnd = info.viewportEndOffset - info.afterContentPadding
             val distPx = (lastVisible.offset + lastVisible.size) - contentEnd
             distPx <= with(density) { 84.dp.roundToPx() }
@@ -793,6 +786,15 @@ fun ChatScreen(
                                 if (anchoredUserOrdinal < 0) -1
                                 else userOrdinals.indexOf("user_$anchoredUserOrdinal")
                             }
+                            val showTypingIndicator = hasLiveItem && !liveMergedIntoLast && pacedStreamingText.isEmpty() && pacedStreamingReasoning.isEmpty()
+                            val hasAnchoredReplySlot = anchoredUserIdx >= 0 && (
+                                anchoredUserIdx + 1 < displayMessages.size || showTypingIndicator
+                            )
+                            val fallbackBottomSpacerDp = if (anchoredUserIdx >= 0 && !hasAnchoredReplySlot) {
+                                minAnchoredReplyHeightDp
+                            } else {
+                                0.dp
+                            }
 
                             LazyColumn(
                                 state = listState,
@@ -800,7 +802,7 @@ fun ChatScreen(
                                     start = 16.dp,
                                     end = 16.dp,
                                     top = 16.dp,
-                                    bottom = 14.dp + reservedSpacerDp,
+                                    bottom = 14.dp + fallbackBottomSpacerDp,
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(20.dp),
                                 modifier = Modifier
@@ -814,16 +816,15 @@ fun ChatScreen(
                                 ) { index ->
                                     val msg = displayMessages[index]
                                     val isAnchoredUser = anchoredUserIdx >= 0 && index == anchoredUserIdx
-                                    val isAnchoredAssistant = anchoredUserIdx >= 0 &&
-                                        msg.type == "assistant" &&
-                                        index == anchoredUserIdx + 1
+                                    val isAnchoredReply = anchoredUserIdx >= 0 && index == anchoredUserIdx + 1
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .then(
                                                 when {
                                                     isAnchoredUser -> Modifier.onSizeChanged { anchoredUserHeightPx = it.height }
-                                                    isAnchoredAssistant -> Modifier.onSizeChanged { anchoredAssistantHeightPx = it.height }
+                                                    isAnchoredReply && minAnchoredReplyHeightDp > 0.dp ->
+                                                        Modifier.heightIn(min = minAnchoredReplyHeightDp)
                                                     else -> Modifier
                                                 }
                                             ),
@@ -833,7 +834,7 @@ fun ChatScreen(
                                             showReasoning = state.settings.showReasoning,
                                             contextLimit = state.activeContextLimit,
                                             models = state.models,
-                                            onHeaderCollapsed = if (isAnchoredAssistant) {
+                                            onHeaderCollapsed = if (isAnchoredReply && msg.type == "assistant") {
                                                 {
                                                     scope.launch {
                                                         delay(60)
@@ -858,12 +859,18 @@ fun ChatScreen(
                                         )
                                     }
                                 }
-                                if (hasLiveItem && !liveMergedIntoLast && pacedStreamingText.isEmpty() && pacedStreamingReasoning.isEmpty()) {
+                                if (showTypingIndicator) {
                                     item(key = "typing_indicator") {
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .onSizeChanged { anchoredAssistantHeightPx = it.height },
+                                                .then(
+                                                    if (anchoredUserIdx >= 0 && anchoredUserIdx == displayMessages.lastIndex && minAnchoredReplyHeightDp > 0.dp) {
+                                                        Modifier.heightIn(min = minAnchoredReplyHeightDp)
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                ),
                                         ) {
                                             TypingIndicatorRow(agent = liveAgent, modelId = state.resolvedModelLabel)
                                         }
