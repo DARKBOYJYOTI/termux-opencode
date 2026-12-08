@@ -159,14 +159,10 @@ class StandaloneRuntime(private val context: Context) {
 
         val args = mutableListOf(
             prootBin.absolutePath,
-            "-0",
             "--link2symlink",
             "-b", "${usrDir.absolutePath}:$TERMUX_PREFIX_VIRTUAL",
             "-b", "${homeDir.absolutePath}:$TERMUX_HOME_VIRTUAL",
             "-b", "${tmpDir.absolutePath}:$TERMUX_PREFIX_VIRTUAL/tmp",
-            "-b", "/dev:/dev",
-            "-b", "/proc:/proc",
-            "-b", "/sys:/sys",
         )
         val sdcard = File("/sdcard")
         if (sdcard.exists()) {
@@ -200,7 +196,6 @@ class StandaloneRuntime(private val context: Context) {
         pb.environment().apply {
             put("PROOT_LOADER", prootLoader.absolutePath)
             put("PROOT_TMP_DIR", tmpDir.absolutePath)
-            put("PROOT_NO_SECCOMP", "1")
             put("LD_LIBRARY_PATH", nativeLibDir.absolutePath)
         }
         pb.redirectErrorStream(true)

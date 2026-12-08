@@ -2547,7 +2547,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (terminalInitJob?.isActive == true) return
         terminalInitJob = viewModelScope.launch {
             val existing = if (ptyUnsupportedOnServer) emptyList()
-            else runCatching { api.listPtys(effectiveDir()) }.getOrDefault(emptyList())
+            else runCatching {
+                kotlinx.coroutines.withTimeoutOrNull(8_000L) { api.listPtys(effectiveDir()) } ?: emptyList()
+            }.getOrDefault(emptyList())
             if (existing.isNotEmpty()) {
                 val targetId = _state.value.activePtyId?.takeIf { id -> existing.any { it.id == id } }
                     ?: existing.first().id
@@ -2658,7 +2660,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     createVirtualShellTab(dir)
                     return@launch
                 }
-                runCatching { api.createPty(cwd = dir, title = "term-$idx", directory = dir) }
+                runCatching {
+                    kotlinx.coroutines.withTimeout(8_000L) {
+                        api.createPty(cwd = dir, title = "term-$idx", directory = dir)
+                    }
+                }
                     .onSuccess { created ->
                         feedback.hapticTick(_state.value.settings.hapticFeedback)
                         _state.update { st ->
