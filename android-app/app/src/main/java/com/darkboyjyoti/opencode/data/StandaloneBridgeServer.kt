@@ -192,6 +192,10 @@ class StandaloneBridgeServer(private val context: Context) {
                     pathOnly == "/calendar" && method == "POST" -> handleCalendarAdd(s, q, bodyText)
                     pathOnly == "/dnd" -> handleDnd(s, q)
                     pathOnly == "/termux" -> handleTermuxRun(s, q, bodyText)
+                    pathOnly == "/notifs" -> handleNotifsRead(s, q)
+                    pathOnly == "/notif-reply" -> handleNotifReply(s, q, bodyText)
+                    pathOnly == "/notif-action" -> handleNotifAction(s, q, bodyText)
+                    pathOnly == "/notif-dismiss" -> handleNotifDismiss(s, q)
                     else -> writeResponse(s, 404, "Not Found")
                 }
             }
@@ -983,6 +987,69 @@ class StandaloneBridgeServer(private val context: Context) {
         }.trim()
         val exitCode = codeRef.get()
         writeResponse(s, if (exitCode == 0) 200 else 500, combined.ifBlank { "Exit code: $exitCode" })
+    }
+
+    private fun handleNotifsRead(s: Socket, q: Map<String, String>) {
+        val filter = q["q"]?.trim().orEmpty()
+        val limit = q["limit"]?.toIntOrNull()?.coerceIn(1, 50) ?: 25
+        val detail = if (filter.isBlank()) "Read active status-bar notifications (top $limit)" else "Filter notifications: $filter"
+        if (!checkGate(s, AiCapability.NOTIFICATIONS_READ, "Read Active Notifications", detail, requireSystemPerm = true)) return
+        val res = StandaloneNotificationListener.listActive(context, filter = filter, limit = limit)
+        if (res.isSuccess) {
+            writeResponse(s, 200, res.getOrThrow())
+        } else {
+            writeResponse(s, 500, res.exceptionOrNull()?.message ?: "Failed to read notifications")
+        }
+    }
+
+    private fun handleNotifReply(s: Socket, q: Map<String, String>, bodyText: String) {
+        val id = q["id"]?.trim().orEmpty()
+        val msg = (q["msg"]?.takeIf { it.isNotBlank() } ?: bodyText).trim()
+        if (id.isBlank() || msg.isBlank()) {
+            writeResponse(s, 400, "Missing notification id or reply message")
+            return
+        }
+        val targetLabel = StandaloneNotificationListener.describeTarget(id)
+        if (!checkGate(s, AiCapability.NOTIFICATIONS_ACTION, "Direct Notification Reply", "Target: $targetLabel\nReply: $msg", requireSystemPerm = true)) return
+        val res = StandaloneNotificationListener.replyTo(context, id, msg)
+        if (res.isSuccess) {
+            writeResponse(s, 200, res.getOrThrow())
+        } else {
+            writeResponse(s, 400, res.exceptionOrNull()?.message ?: "Failed to send reply")
+        }
+    }
+
+    private fun handleNotifAction(s: Socket, q: Map<String, String>, bodyText: String) {
+        val id = q["id"]?.trim().orEmpty()
+        val action = (q["action"]?.takeIf { it.isNotBlank() } ?: bodyText).trim()
+        if (id.isBlank() || action.isBlank()) {
+            writeResponse(s, 400, "Missing notification id or action index/label")
+            return
+        }
+        val targetLabel = StandaloneNotificationListener.describeTarget(id)
+        if (!checkGate(s, AiCapability.NOTIFICATIONS_ACTION, "Trigger Notification Action", "Target: $targetLabel\nAction: $action", requireSystemPerm = true)) return
+        val res = StandaloneNotificationListener.triggerAction(id, action)
+        if (res.isSuccess) {
+            writeResponse(s, 200, res.getOrThrow())
+        } else {
+            writeResponse(s, 400, res.exceptionOrNull()?.message ?: "Failed to trigger action")
+        }
+    }
+
+    private fun handleNotifDismiss(s: Socket, q: Map<String, String>) {
+        val id = q["id"]?.trim().orEmpty()
+        if (id.isBlank()) {
+            writeResponse(s, 400, "Missing notification id")
+            return
+        }
+        val targetLabel = StandaloneNotificationListener.describeTarget(id)
+        if (!checkGate(s, AiCapability.NOTIFICATIONS_ACTION, "Dismiss Notification", "Target: $targetLabel", requireSystemPerm = true)) return
+        val res = StandaloneNotificationListener.dismiss(id)
+        if (res.isSuccess) {
+            writeResponse(s, 200, res.getOrThrow())
+        } else {
+            writeResponse(s, 400, res.exceptionOrNull()?.message ?: "Failed to dismiss notification")
+        }
     }
 
     private fun resolveDebianPathToAndroidFile(virtualPath: String): File {

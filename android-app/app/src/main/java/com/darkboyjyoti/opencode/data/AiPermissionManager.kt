@@ -44,6 +44,7 @@ enum class AndroidPermKind {
     MANAGE_STORAGE,
     WRITE_SETTINGS,
     NOTIFICATION_POLICY,
+    NOTIFICATION_LISTENER,
 }
 
 enum class AiCapability(
@@ -318,6 +319,28 @@ enum class AiCapability(
         onboardingTitle = "Allow Running Termux Commands?",
         onboardingMessage = "Allow OpenCode to execute commands inside Termux when approved. Make sure 'allow-external-apps=true' is enabled in ~/.termux/termux.properties.",
     ),
+    NOTIFICATIONS_READ(
+        id = "notifications_read",
+        title = "Read Notifications",
+        description = "Read active Android status-bar notifications (WhatsApp, Telegram, SMS, apps) and their available action buttons.",
+        cliHint = "android-notifs [filter]",
+        risk = PermissionRisk.HIGH,
+        defaultPolicy = PermissionPolicy.DENY,
+        androidPermKind = AndroidPermKind.NOTIFICATION_LISTENER,
+        onboardingTitle = "Allow Notification Access?",
+        onboardingMessage = "Enable OpenCode in Android's Notification Access settings so AI can read active notifications when approved. (On Android 13+, if greyed out as 'Restricted setting', open App Info → ⋮ → Allow restricted settings first.)",
+    ),
+    NOTIFICATIONS_ACTION(
+        id = "notifications_action",
+        title = "Notification Replies & Actions",
+        description = "Send inline direct replies (WhatsApp/Telegram/SMS), tap notification action buttons (Mark as read, Archive), or dismiss notifications.",
+        cliHint = "android-notif-reply, android-notif-action, android-notif-dismiss",
+        risk = PermissionRisk.HIGH,
+        defaultPolicy = PermissionPolicy.DENY,
+        androidPermKind = AndroidPermKind.NOTIFICATION_LISTENER,
+        onboardingTitle = "Allow Notification Replies & Actions?",
+        onboardingMessage = "Enable OpenCode in Android's Notification Access settings so AI can send inline replies or trigger notification buttons when you approve each request.",
+    ),
 }
 
 enum class ApprovalDecision {
@@ -490,6 +513,9 @@ object AiPermissionManager {
                     nm?.isNotificationPolicyAccessGranted == true
                 } else true
             }
+            AndroidPermKind.NOTIFICATION_LISTENER -> {
+                StandaloneNotificationListener.isPermissionGranted(context)
+            }
             AndroidPermKind.RUNTIME -> {
                 val perm = capability.androidPermName ?: return true
                 if (perm == Manifest.permission.POST_NOTIFICATIONS && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
@@ -526,6 +552,9 @@ object AiPermissionManager {
             }
             AndroidPermKind.NOTIFICATION_POLICY -> {
                 Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+            }
+            AndroidPermKind.NOTIFICATION_LISTENER -> {
+                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
             }
             else -> {
                 Intent(

@@ -281,7 +281,8 @@ fun AndroidPermissionOnboardingDialog(
                     permanentlyDenied -> "Open Settings"
                     capability.androidPermKind == AndroidPermKind.MANAGE_STORAGE ||
                         capability.androidPermKind == AndroidPermKind.WRITE_SETTINGS ||
-                        capability.androidPermKind == AndroidPermKind.NOTIFICATION_POLICY -> "Open Settings"
+                        capability.androidPermKind == AndroidPermKind.NOTIFICATION_POLICY ||
+                        capability.androidPermKind == AndroidPermKind.NOTIFICATION_LISTENER -> "Open Settings"
                     else -> "Allow Permission"
                 }
                 Text(label)

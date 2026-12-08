@@ -792,6 +792,47 @@ _bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/term
 """
         )
 
+        writeBin(
+            "android-notifs",
+            """#!/bin/sh
+$guard
+$curlHelper
+_bridge_req -G --data-urlencode "q=${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/notifs"
+"""
+        )
+
+        writeBin(
+            "android-notif-reply",
+            """#!/bin/sh
+[ -z "${'$'}2" ] && { echo "Usage: android-notif-reply <id> <message>" >&2; exit 1; }
+ID="${'$'}1"; shift 1
+$guard
+$curlHelper
+_bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/notif-reply?id=${'$'}ID"
+"""
+        )
+
+        writeBin(
+            "android-notif-action",
+            """#!/bin/sh
+[ -z "${'$'}2" ] && { echo "Usage: android-notif-action <id> <action-index-or-label>" >&2; exit 1; }
+ID="${'$'}1"; shift 1
+$guard
+$curlHelper
+_bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/notif-action?id=${'$'}ID"
+"""
+        )
+
+        writeBin(
+            "android-notif-dismiss",
+            """#!/bin/sh
+[ -z "${'$'}1" ] && { echo "Usage: android-notif-dismiss <id>" >&2; exit 1; }
+$guard
+$curlHelper
+_bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/notif-dismiss?id=${'$'}1"
+"""
+        )
+
         listOf("open", "termux-open", "termux-open-url").forEach { alias ->
             val link = File(localBin, alias)
             runCatching {

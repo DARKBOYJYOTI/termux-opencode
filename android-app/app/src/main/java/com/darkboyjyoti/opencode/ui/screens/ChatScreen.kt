@@ -570,6 +570,17 @@ fun ChatScreen(
         }
     }
 
+    val parentSessionId = state.currentSession?.parentID?.takeIf { it.isNotBlank() }
+    val childSubagents = remember(state.currentSession?.id, state.sessions) {
+        state.currentSession?.id?.let { curId ->
+            state.sessions.filter { it.parentID == curId }
+        }.orEmpty()
+    }
+    val runningSubagents = remember(childSubagents, state.activeSessionIds) {
+        childSubagents.filter { it.id in state.activeSessionIds }
+    }
+    var showSubagentsModal by remember(state.currentSession?.id) { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -577,12 +588,7 @@ fun ChatScreen(
             .statusBarsPadding()
             .imePadding(),
     ) {
-        val parentSessionId = state.currentSession?.parentID?.takeIf { it.isNotBlank() }
-        val parentSession = remember(parentSessionId, state.sessions) {
-            parentSessionId?.let { pid -> state.sessions.firstOrNull { it.id == pid } }
-        }
-
-        // Claude-style Top Bar with Menu (or Back when inside a subagent) on left, Title in center, Diff + New Chat on right
+        // Claude-style Top Bar with Menu (or Back when inside a subagent) on left, Title in center, Subagents + Diff + New Chat on right
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -605,12 +611,12 @@ fun ChatScreen(
                 }
             }
 
-            Row(
+            Column(
                 modifier = Modifier
                     .weight(1f)
                     .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
                 Text(
                     text = state.currentSession?.title?.ifBlank { "New Chat" } ?: "New Chat",
@@ -619,12 +625,55 @@ fun ChatScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (parentSessionId != null) {
+                    Text(
+                        text = "Subagent",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.primary,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
             }
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (parentSessionId == null && childSubagents.isNotEmpty()) {
+                    val anyRunning = runningSubagents.isNotEmpty()
+                    Surface(
+                        color = if (anyRunning) colors.primaryContainer else colors.surfaceVariant,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .border(
+                                1.dp,
+                                if (anyRunning) colors.primary else colors.outline,
+                                RoundedCornerShape(18.dp),
+                            )
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { showSubagentsModal = true },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.AutoAwesome,
+                                contentDescription = "Subagents",
+                                tint = if (anyRunning) colors.primary else VioletSkill,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = "${childSubagents.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (anyRunning) colors.primary else colors.onSurface,
+                            )
+                        }
+                    }
+                }
                 if (state.connection == ConnectionState.CONNECTED && state.currentSession != null && state.messages.isNotEmpty()) {
                     CircularChromeButton(onClick = { vm.openSessionDiff() }) {
                         Icon(Icons.Rounded.Difference, contentDescription = "Diff", tint = colors.onSurface, modifier = Modifier.size(19.dp))
@@ -654,53 +703,6 @@ fun ChatScreen(
                 .fillMaxWidth(),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                if (parentSessionId != null) {
-                    val parentTitle = parentSession?.title?.takeIf { it.isNotBlank() } ?: "Main Chat"
-                    Surface(
-                        color = colors.primaryContainer.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 2.dp)
-                            .border(1.dp, colors.primary.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { vm.returnToParentSession() },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = null,
-                                tint = colors.primary,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = "Back to $parentTitle",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Surface(
-                                color = colors.primary.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(8.dp),
-                            ) {
-                                Text(
-                                    text = "Subagent",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.primary,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                )
-                            }
-                        }
-                    }
-                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -923,13 +925,10 @@ fun ChatScreen(
                                         )
                                     }
                                 }
-                                val childSubagents = state.currentSession?.id?.let { curId ->
-                                    state.sessions.filter { it.parentID == curId }
-                                }.orEmpty()
-                                if (childSubagents.isNotEmpty()) {
+                                if (runningSubagents.isNotEmpty()) {
                                     item(key = "subagents_strip") {
                                         SubagentsStrip(
-                                            subagents = childSubagents,
+                                            subagents = runningSubagents,
                                             activeIds = state.activeSessionIds,
                                             onOpenSubagent = { vm.selectSession(it) },
                                         )
@@ -1809,6 +1808,65 @@ fun ChatScreen(
                 }
             },
         )
+    }
+
+    if (showSubagentsModal && childSubagents.isNotEmpty()) {
+        PickerModalDialog(
+            title = "Subagents",
+            badge = "${childSubagents.size}",
+            onDismiss = { showSubagentsModal = false },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                childSubagents.forEach { sub ->
+                    val running = sub.id in state.activeSessionIds
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.surfaceVariant)
+                            .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
+                            .clickable {
+                                showSubagentsModal = false
+                                vm.selectSession(sub)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (running) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp, color = EmeraldOk)
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(EmeraldOk)
+                            )
+                        }
+                        Text(
+                            text = sub.title?.ifBlank { sub.agent ?: "Subagent" } ?: (sub.agent ?: "Subagent"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (running) "running" else "done",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = if (running) AmberWarn else EmeraldOk,
+                        )
+                    }
+                }
+            }
+        }
     }
 
     if (showFileDialog) {
