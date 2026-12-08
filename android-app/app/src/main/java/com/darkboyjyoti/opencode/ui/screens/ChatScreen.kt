@@ -588,8 +588,8 @@ fun ChatScreen(
                 lastKnownUserMsgId = state.messages.lastOrNull { it.type == "user" }?.id
                 val sid = state.currentSession?.id
                 val savedPos = sid?.let { savedSessionScrollPositions.remove(it) }
-                if (savedPos != null && displayMessages.isNotEmpty()) {
-                    val safeIdx = savedPos.first.coerceIn(0, displayMessages.lastIndex)
+                if (savedPos != null && state.messages.isNotEmpty()) {
+                    val safeIdx = savedPos.first.coerceIn(0, state.messages.lastIndex)
                     userPinnedToBottom = false
                     listState.scrollToItem(safeIdx, savedPos.second.coerceAtLeast(0))
                 } else if (state.messages.isNotEmpty() || hasLiveItem) {
