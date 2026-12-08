@@ -142,7 +142,7 @@ public final class TerminalView extends View {
             @Override
             public boolean onUp(MotionEvent event) {
                 mScrollRemainder = 0.0f;
-                if (mEmulator != null && mEmulator.isMouseTrackingActive() && !event.isFromSource(InputDevice.SOURCE_MOUSE) && !isSelectingText() && !scrolledWithFinger) {
+                if (shouldForwardTouchToMouse() && !event.isFromSource(InputDevice.SOURCE_MOUSE) && !isSelectingText() && !scrolledWithFinger) {
                     // Quick event processing when mouse tracking is active - do not wait for check of double tapping
                     // for zooming.
                     sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, true);
@@ -199,7 +199,7 @@ public final class TerminalView extends View {
                 // Do not start scrolling until last fling has been taken care of:
                 if (!mScroller.isFinished()) return true;
 
-                final boolean mouseTrackingAtStartOfFling = mEmulator.isMouseTrackingActive();
+                final boolean mouseTrackingAtStartOfFling = shouldForwardTouchToMouse();
                 float SCALE = 0.25f;
                 if (mouseTrackingAtStartOfFling) {
                     mScroller.fling(0, 0, 0, -(int) (velocityY * SCALE), 0, 0, -mEmulator.mRows / 2, mEmulator.mRows / 2);
@@ -212,7 +212,7 @@ public final class TerminalView extends View {
 
                     @Override
                     public void run() {
-                        if (mouseTrackingAtStartOfFling != mEmulator.isMouseTrackingActive()) {
+                        if (mouseTrackingAtStartOfFling != shouldForwardTouchToMouse()) {
                             mScroller.abortAnimation();
                             return;
                         }
@@ -571,16 +571,26 @@ public final class TerminalView extends View {
         mEmulator.sendMouseEvent(button, x, y, pressed);
     }
 
+    /**
+     * Only forward touch gestures as terminal mouse events when a TUI app is in the alternate screen
+     * buffer AND requested mouse tracking (e.g. vim, htop, tmux, opencode TUI). Windows ConPTY inherits
+     * ENABLE_MOUSE_INPUT and emits ESC[?1003;1006h even at plain primary-buffer shell prompts.
+     */
+    private boolean shouldForwardTouchToMouse() {
+        return mEmulator != null && mEmulator.isMouseTrackingActive() && mEmulator.isAlternateBufferActive();
+    }
+
     /** Perform a scroll, either from dragging the screen or by scrolling a mouse wheel. */
     void doScroll(MotionEvent event, int rowsDown) {
         boolean up = rowsDown < 0;
         int amount = Math.abs(rowsDown);
+        boolean forwardToMouse = shouldForwardTouchToMouse()
+            || (mEmulator.isMouseTrackingActive() && event != null && event.isFromSource(InputDevice.SOURCE_MOUSE));
         for (int i = 0; i < amount; i++) {
-            if (mEmulator.isMouseTrackingActive()) {
+            if (forwardToMouse) {
                 sendMouseEventCode(event, up ? TerminalEmulator.MOUSE_WHEELUP_BUTTON : TerminalEmulator.MOUSE_WHEELDOWN_BUTTON, true);
             } else {
-                // Always scroll the terminal transcript buffer on touch/wheel drag unless mouse tracking is active.
-                // Do not synthesize Up/Down arrow keys in alternate buffer mode, as that hijacks shell command history.
+                // Always scroll the terminal transcript buffer on touch drag in primary-buffer shells.
                 setTopRow(Math.min(0, Math.max(-(mEmulator.getScreen().getActiveTranscriptRows()), mTopRow + (up ? -1 : 1))));
                 if (!awakenScrollBars()) invalidate();
             }

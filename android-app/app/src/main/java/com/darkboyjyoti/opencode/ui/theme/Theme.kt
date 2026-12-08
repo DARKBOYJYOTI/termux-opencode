@@ -341,12 +341,20 @@ fun OpenCodeTheme(
     content: @Composable () -> Unit,
 ) {
     val isDark = resolveIsDarkTheme(themeMode)
-    val scheme = when (colorTheme) {
+    val baseScheme = when (colorTheme) {
         ColorTheme.CLAUDE -> if (isDark) ClaudeDarkScheme else ClaudeLightScheme
         ColorTheme.GEMINI -> if (isDark) GeminiDarkScheme else GeminiLightScheme
         ColorTheme.CHATGPT -> if (isDark) ChatGptDarkScheme else ChatGptLightScheme
         ColorTheme.OPENCODE -> if (isDark) OpenCodeDarkScheme else OpenCodeLightScheme
     }
+    val scheme = baseScheme.copy(
+        surfaceContainerLowest = baseScheme.background,
+        surfaceContainerLow = baseScheme.surface,
+        surfaceContainer = baseScheme.surfaceVariant,
+        surfaceContainerHigh = baseScheme.surfaceVariant,
+        surfaceContainerHighest = baseScheme.secondaryContainer,
+        surfaceTint = Color.Transparent,
+    )
     MaterialTheme(
         colorScheme = scheme,
         typography = ClaudeTypography,

@@ -1,6 +1,7 @@
 package com.darkboyjyoti.opencode.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -296,6 +297,11 @@ fun SettingsScreen(
                                                 DropdownMenu(
                                                     expanded = menuExpanded,
                                                     onDismissRequest = { menuExpanded = false },
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    containerColor = colors.surface,
+                                                    tonalElevation = 0.dp,
+                                                    shadowElevation = 6.dp,
+                                                    border = BorderStroke(1.dp, colors.outline),
                                                 ) {
                                                     DropdownMenuItem(
                                                         text = { Text(if (srv.isPinned) "Unpin" else "Pin to top") },
@@ -519,6 +525,10 @@ fun SettingsScreen(
     deletingServer?.let { srv ->
         AlertDialog(
             onDismissRequest = { deletingServer = null },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = colors.surface,
+            titleContentColor = colors.onSurface,
+            textContentColor = colors.onSurfaceVariant,
             title = { Text("Delete ${srv.name}?") },
             text = {
                 Text(
