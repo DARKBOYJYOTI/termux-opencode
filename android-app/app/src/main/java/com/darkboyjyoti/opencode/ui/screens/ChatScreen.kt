@@ -38,6 +38,7 @@ import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -75,7 +76,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -158,6 +161,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -382,10 +386,50 @@ fun ChatScreen(
         onDispose { voiceController.destroy() }
     }
 
+    LaunchedEffect(Unit) {
+        com.darkboyjyoti.opencode.data.EdgeTtsManager.init(context)
+        com.darkboyjyoti.opencode.data.VoiceInputManager.init(context)
+    }
+    val autoSpeakEnabled by com.darkboyjyoti.opencode.data.EdgeTtsManager.autoSpeakEnabled.collectAsState()
+    val groqRecording by com.darkboyjyoti.opencode.data.VoiceInputManager.isRecording.collectAsState()
+    val groqTranscribing by com.darkboyjyoti.opencode.data.VoiceInputManager.isTranscribing.collectAsState()
+    val groqRecSec by com.darkboyjyoti.opencode.data.VoiceInputManager.recordingSeconds.collectAsState()
+    var voiceInitiatedTurn by remember(state.currentSession?.id) { mutableStateOf(false) }
+    var lastAutoSpokenAssistantId by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
+    var voiceHistorySeeded by remember(state.currentSession?.id) { mutableStateOf(false) }
+
+    // Smart Auto-Voice Reply: speaks new completed AI replies when Header Auto-Voice is ON
+    // OR when the user spoke their prompt via voice input (never auto-speaks old history!).
+    LaunchedEffect(state.currentSession?.id, state.isLoadingMessages, state.messages) {
+        if (state.isLoadingMessages) return@LaunchedEffect
+        val latestAssistant = state.messages.lastOrNull { it.type == "assistant" }
+        if (!voiceHistorySeeded) {
+            voiceHistorySeeded = true
+            lastAutoSpokenAssistantId = latestAssistant?.id
+            return@LaunchedEffect
+        }
+        if (latestAssistant != null && !latestAssistant.isStreaming && latestAssistant.id != lastAutoSpokenAssistantId) {
+            val replyText = latestAssistant.parts.filterIsInstance<ChatPart.Text>()
+                .joinToString("\n\n") { it.text }.trim()
+            if (replyText.isNotBlank()) {
+                lastAutoSpokenAssistantId = latestAssistant.id
+                if (autoSpeakEnabled || voiceInitiatedTurn) {
+                    voiceInitiatedTurn = false
+                    com.darkboyjyoti.opencode.data.EdgeTtsManager.toggleSpeakMessage(
+                        context,
+                        latestAssistant.id,
+                        replyText,
+                    )
+                }
+            }
+        }
+    }
+
     val startVoiceCapture: () -> Unit = {
         val currentText = textFieldState.text.toString()
         voiceBaseText = currentText
         lastVoiceInjectedText = currentText
+        voiceInitiatedTurn = true
         if (voiceController.isAvailable()) {
             voiceController.start()
         } else {
@@ -394,11 +438,45 @@ fun ChatScreen(
         }
     }
 
+    val finishGroqRecording: (Boolean) -> Unit = { autoSend ->
+        scope.launch {
+            when (val res = com.darkboyjyoti.opencode.data.VoiceInputManager.stopAndTranscribe(context)) {
+                is com.darkboyjyoti.opencode.data.VoiceInputManager.TranscribeResult.Success -> {
+                    val spoken = res.text.trim()
+                    if (spoken.isNotBlank()) {
+                        voiceInitiatedTurn = true
+                        val existing = textFieldState.text.toString().trim()
+                        val merged = if (existing.isBlank()) spoken else "$existing $spoken"
+                        if (autoSend && state.connection == ConnectionState.CONNECTED) {
+                            textFieldState.setTextAndPlaceCursorAtEnd("")
+                            vm.sendMessage(merged)
+                        } else {
+                            textFieldState.setTextAndPlaceCursorAtEnd(merged)
+                        }
+                    } else {
+                        vm.showToast("Didn't catch any speech")
+                    }
+                }
+                is com.darkboyjyoti.opencode.data.VoiceInputManager.TranscribeResult.FallbackToAndroid -> {
+                    vm.showToast(res.reason)
+                    startVoiceCapture()
+                }
+                is com.darkboyjyoti.opencode.data.VoiceInputManager.TranscribeResult.Error -> {
+                    vm.showToast(res.message)
+                }
+            }
+        }
+    }
+
     val audioPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            startVoiceCapture()
+            if (com.darkboyjyoti.opencode.data.VoiceInputManager.canUseGroqNow(context)) {
+                com.darkboyjyoti.opencode.data.VoiceInputManager.startRecording(context)
+            } else {
+                startVoiceCapture()
+            }
         } else {
             vm.showToast("Microphone permission is needed for voice typing")
         }
@@ -685,6 +763,20 @@ fun ChatScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                CircularChromeButton(
+                    onClick = {
+                        val next = !autoSpeakEnabled
+                        com.darkboyjyoti.opencode.data.EdgeTtsManager.setAutoSpeakEnabled(context, next)
+                        vm.showToast(if (next) "Auto voice replies ON" else "Auto voice replies muted")
+                    },
+                ) {
+                    Icon(
+                        imageVector = if (autoSpeakEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                        contentDescription = if (autoSpeakEnabled) "Mute auto voice replies" else "Enable auto voice replies",
+                        tint = if (autoSpeakEnabled) colors.primary else colors.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
                 if (state.connection == ConnectionState.CONNECTED && state.currentSession != null && state.messages.isNotEmpty()) {
                     CircularChromeButton(onClick = { vm.openSessionDiff() }) {
                         Icon(Icons.Rounded.Difference, contentDescription = "Diff", tint = colors.onSurface, modifier = Modifier.size(19.dp))
@@ -1291,6 +1383,81 @@ fun ChatScreen(
                     state.agents.sortedBy { agentRank(it.id) }
                 }
                 AnimatedVisibility(
+                    visible = groqRecording || groqTranscribing,
+                    enter = fadeIn(tween(140)) + expandVertically(tween(160)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(140)),
+                ) {
+                    Surface(
+                        color = if (groqRecording) CoralError.copy(alpha = 0.14f) else colors.primaryContainer.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .border(
+                                1.dp,
+                                if (groqRecording) CoralError.copy(alpha = 0.45f) else colors.primary.copy(alpha = 0.35f),
+                                RoundedCornerShape(16.dp),
+                            ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (groqTranscribing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = colors.primary,
+                                )
+                                Text(
+                                    text = "Transcribing with Groq Whisper...",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(CoralError),
+                                )
+                                val mins = groqRecSec / 60
+                                val secs = groqRecSec % 60
+                                Text(
+                                    text = String.format("Recording %d:%02d · Release or tap ✓", mins, secs),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.surfaceVariant)
+                                        .clickable { com.darkboyjyoti.opencode.data.VoiceInputManager.cancelRecording() },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Close, "Cancel recording", tint = CoralError, modifier = Modifier.size(16.dp))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(EmeraldOk)
+                                        .clickable { finishGroqRecording(false) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Check, "Done recording", tint = Color.White, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
                     visible = runningSubagents.isNotEmpty(),
                     enter = fadeIn(tween(150)) + expandVertically(tween(180)),
                     exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
@@ -1698,36 +1865,79 @@ fun ChatScreen(
                                 Spacer(Modifier.weight(1f))
                             }
 
-                            // Native Android Voice Typing button (auto language detection)
+                            // Voice Input button: Hold to record (Push-to-Talk) or tap (Groq Whisper with smart Android fallback)
+                            val activeMic = isVoiceListening || groqRecording
                             Surface(
-                                color = if (isVoiceListening) CoralError else colors.secondaryContainer,
+                                color = if (activeMic) CoralError else colors.secondaryContainer,
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape)
-                                    .clickable {
-                                        if (isVoiceListening) {
-                                            voiceController.stop()
-                                        } else {
-                                            val hasAudio = ContextCompat.checkSelfPermission(
-                                                context,
-                                                Manifest.permission.RECORD_AUDIO,
-                                            ) == PackageManager.PERMISSION_GRANTED
-                                            if (hasAudio) {
-                                                startVoiceCapture()
-                                            } else {
-                                                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                            }
-                                        }
+                                    .pointerInput(isVoiceListening, groqRecording, groqTranscribing) {
+                                        detectTapGestures(
+                                            onPress = {
+                                                if (groqTranscribing) return@detectTapGestures
+                                                if (isVoiceListening) {
+                                                    tryAwaitRelease()
+                                                    voiceController.stop()
+                                                    return@detectTapGestures
+                                                }
+                                                if (groqRecording) {
+                                                    tryAwaitRelease()
+                                                    finishGroqRecording(false)
+                                                    return@detectTapGestures
+                                                }
+                                                val hasAudio = ContextCompat.checkSelfPermission(
+                                                    context,
+                                                    Manifest.permission.RECORD_AUDIO,
+                                                ) == PackageManager.PERMISSION_GRANTED
+                                                if (!hasAudio) {
+                                                    tryAwaitRelease()
+                                                    audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                    return@detectTapGestures
+                                                }
+                                                if (com.darkboyjyoti.opencode.data.VoiceInputManager.canUseGroqNow(context)) {
+                                                    val started = com.darkboyjyoti.opencode.data.VoiceInputManager.startRecording(context)
+                                                    if (!started) {
+                                                        tryAwaitRelease()
+                                                        startVoiceCapture()
+                                                        return@detectTapGestures
+                                                    }
+                                                    val pressMs = System.currentTimeMillis()
+                                                    val released = tryAwaitRelease()
+                                                    val heldMs = System.currentTimeMillis() - pressMs
+                                                    if (heldMs >= 420L) {
+                                                        // Hold-to-talk: release sends directly & AI auto-replies in voice
+                                                        if (released) {
+                                                            finishGroqRecording(true)
+                                                        } else {
+                                                            com.darkboyjyoti.opencode.data.VoiceInputManager.cancelRecording()
+                                                        }
+                                                    }
+                                                    // Quick tap (< 420ms): stays recording until user taps ✓ or 🎤 again
+                                                } else {
+                                                    tryAwaitRelease()
+                                                    startVoiceCapture()
+                                                }
+                                            },
+                                        )
                                     },
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = if (isVoiceListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                                        contentDescription = if (isVoiceListening) "Stop voice input" else "Voice typing",
-                                        tint = if (isVoiceListening) Color.White else colors.onSurface,
-                                        modifier = Modifier.size(19.dp),
-                                    )
+                                    if (groqTranscribing) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 1.8.dp,
+                                            color = colors.primary,
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (activeMic) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                                            contentDescription = if (activeMic) "Stop voice input" else "Hold or tap to speak",
+                                            tint = if (activeMic) Color.White else colors.onSurface,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
                                 }
                             }
 

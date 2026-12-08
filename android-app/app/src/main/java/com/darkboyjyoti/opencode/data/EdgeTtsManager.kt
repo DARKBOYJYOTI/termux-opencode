@@ -46,6 +46,7 @@ object EdgeTtsManager {
     private const val PREFS_NAME = "opencode_tts_prefs"
     private const val KEY_ENGINE = "tts_engine"
     private const val KEY_VOICE = "tts_voice"
+    private const val KEY_AUTO_SPEAK = "tts_auto_speak"
 
     const val ENGINE_EDGE = "edge"
     const val ENGINE_ANDROID = "android"
@@ -74,6 +75,9 @@ object EdgeTtsManager {
 
     private val _preferredVoice = MutableStateFlow("")
     val preferredVoice: StateFlow<String> = _preferredVoice.asStateFlow()
+
+    private val _autoSpeakEnabled = MutableStateFlow(false)
+    val autoSpeakEnabled: StateFlow<Boolean> = _autoSpeakEnabled.asStateFlow()
 
     @Volatile
     private var initialized = false
@@ -104,8 +108,17 @@ object EdgeTtsManager {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             _engine.value = prefs.getString(KEY_ENGINE, ENGINE_EDGE) ?: ENGINE_EDGE
             _preferredVoice.value = prefs.getString(KEY_VOICE, "").orEmpty()
+            _autoSpeakEnabled.value = prefs.getBoolean(KEY_AUTO_SPEAK, false)
             initialized = true
         }
+    }
+
+    fun setAutoSpeakEnabled(context: Context, enabled: Boolean) {
+        init(context)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_SPEAK, enabled).apply()
+        _autoSpeakEnabled.value = enabled
+        if (!enabled) stop()
     }
 
     fun getEngine(context: Context): String {
