@@ -1122,7 +1122,7 @@ fun ChatScreen(
                     state.agents.sortedBy { agentRank(it.id) }
                 }
                 AnimatedVisibility(
-                    visible = !isKeyboardOpen && state.connection == ConnectionState.CONNECTED && orderedAgents.isNotEmpty(),
+                    visible = state.connection == ConnectionState.CONNECTED && orderedAgents.isNotEmpty(),
                     enter = fadeIn(tween(150)) + expandVertically(tween(180)),
                     exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
                 ) {

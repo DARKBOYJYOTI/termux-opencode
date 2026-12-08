@@ -24,7 +24,7 @@ data class UserSettings(
     val workingDirectory: String = "",
     val autoStartTermux: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val colorTheme: ColorTheme = ColorTheme.CLAUDE,
+    val colorTheme: ColorTheme = ColorTheme.OPENCODE,
     val showReasoning: Boolean = true,
     val soundFeedback: Boolean = true,
     val hapticFeedback: Boolean = true,
@@ -63,7 +63,7 @@ class AppPrefs(private val context: Context) {
         }
         val resolvedColor = p[Keys.COLOR_THEME]?.let { raw ->
             runCatching { ColorTheme.valueOf(raw) }.getOrNull()
-        } ?: ColorTheme.CLAUDE
+        } ?: ColorTheme.OPENCODE
         UserSettings(
             serverUrl = p[Keys.SERVER_URL] ?: "http://127.0.0.1:$port",
             serverPort = port,

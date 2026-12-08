@@ -353,12 +353,18 @@ fun SessionDrawerContent(
             }
 
             val drawerListState = rememberLazyListState()
-            val visibleFolderCount = if (folderSessions.isEmpty() && normActiveDir.isNotBlank()) 1 else folderSessions.take(25).size
-            val recentHeaderItemIndex = pinnedSessions.size + visibleFolderCount
-            val showingRecentSection by remember(recentHeaderItemIndex, otherFolderSessions.size, normActiveDir) {
+            val showingRecentSection by remember(otherFolderSessions.size, normActiveDir) {
                 derivedStateOf {
-                    normActiveDir.isBlank() ||
-                        (otherFolderSessions.isNotEmpty() && drawerListState.firstVisibleItemIndex >= recentHeaderItemIndex)
+                    if (normActiveDir.isBlank()) return@derivedStateOf true
+                    if (otherFolderSessions.isEmpty()) return@derivedStateOf false
+                    val visible = drawerListState.layoutInfo.visibleItemsInfo
+                    val hdr = visible.find { it.key == "other_folders_header" }
+                    if (hdr != null) {
+                        hdr.offset < -(hdr.size / 2)
+                    } else {
+                        val firstKey = visible.firstOrNull()?.key as? String
+                        firstKey != null && firstKey.startsWith("oth_")
+                    }
                 }
             }
 
@@ -385,8 +391,7 @@ fun SessionDrawerContent(
                     )
                     Text(
                         text = if (isRecent) {
-                            val recentCount = if (normActiveDir.isBlank()) recentSessions.size else otherFolderSessions.size
-                            "Recent ($recentCount)"
+                            "Recent"
                         } else {
                             "$folderDisplay (${folderSessions.size})"
                         },
@@ -490,7 +495,7 @@ fun SessionDrawerContent(
                                     modifier = Modifier.size(15.dp),
                                 )
                                 Text(
-                                    text = "Recent (${otherFolderSessions.size})",
+                                    text = "Recent",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.primary,

@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -249,49 +250,53 @@ private fun ColorThemeSelector(
     onSelect: (com.darkboyjyoti.opencode.data.ColorTheme) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    // Brand-free round color theme chips (OpenCode default Indigo first)
     val options = listOf(
-        Triple(com.darkboyjyoti.opencode.data.ColorTheme.CLAUDE, "Claude", Color(0xFFD97757)),
-        Triple(com.darkboyjyoti.opencode.data.ColorTheme.GEMINI, "Gemini", Color(0xFF1A73E8)),
-        Triple(com.darkboyjyoti.opencode.data.ColorTheme.CHATGPT, "ChatGPT", Color(0xFF10A37F)),
-        Triple(com.darkboyjyoti.opencode.data.ColorTheme.OPENCODE, "OpenCode", Color(0xFF6366F1)),
+        com.darkboyjyoti.opencode.data.ColorTheme.OPENCODE to Color(0xFF6366F1),
+        com.darkboyjyoti.opencode.data.ColorTheme.CLAUDE to Color(0xFFD97757),
+        com.darkboyjyoti.opencode.data.ColorTheme.GEMINI to Color(0xFF1A73E8),
+        com.darkboyjyoti.opencode.data.ColorTheme.CHATGPT to Color(0xFF10A37F),
     )
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(colors.background)
-            .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .border(1.dp, colors.outline, RoundedCornerShape(16.dp))
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        options.forEach { (theme, label, swatch) ->
+        options.forEach { (theme, swatch) ->
             val isSelected = theme == selected
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (isSelected) colors.secondary else Color.Transparent)
-                    .clickable { onSelect(theme) }
-                    .padding(vertical = 9.dp, horizontal = 2.dp),
+                    .size(42.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(if (isSelected) swatch.copy(alpha = 0.16f) else Color.Transparent)
+                    .border(
+                        width = if (isSelected) 2.dp else 1.dp,
+                        color = if (isSelected) swatch else colors.outline.copy(alpha = 0.65f),
+                        shape = androidx.compose.foundation.shape.CircleShape,
+                    )
+                    .clickable { onSelect(theme) },
                 contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(swatch),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(androidx.compose.foundation.shape.CircleShape)
-                            .background(swatch)
-                    )
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isSelected) colors.onSecondary else colors.onSurfaceVariant,
-                        maxLines = 1,
-                    )
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected theme",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
         }

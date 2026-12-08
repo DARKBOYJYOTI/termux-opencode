@@ -2584,24 +2584,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val curDir = shellTabCwds[tabId].orEmpty().ifBlank { effectiveDir() }
 
         viewModelScope.launch {
+            val startMarker = "__OC_START_MARKER__"
             val pwdMarker = "__OC_PWD_MARKER__"
             val isWindowsDir = curDir.contains("\\") || (curDir.length >= 2 && curDir[1] == ':')
+            val useStartMarker = !isWindowsDir
             val wrapped = if (isWindowsDir) {
                 cmd
             } else {
-                // Non-interactive bash with 256-color/truecolor env & silent rc sourcing:
-                // - Never prints "exit" or job-control noise
-                // - Prevents zoxide _ZO_DOCTOR warnings while still enabling aliases/functions (like `z`)
-                // - Works globally across Termux, Linux, and macOS
+                // Global POSIX real-PTY command runner via standard `script` (util-linux / BSD / Termux):
+                // - Runs interactive bash (-i) inside a genuine pseudo-TTY so ~/.bashrc loads completely
+                //   (aliases like `la`, functions like `z`/zoxide, dircolors, and 256-color/truecolor)
+                // - Strips any startup clear/MOTD emitted before startMarker
+                // - Never prints "exit" (lets bash finish naturally without an explicit exit command)
                 val innerScript = buildString {
-                    append("export TERM=xterm-256color COLORTERM=truecolor CLICOLOR=1 CLICOLOR_FORCE=1 FORCE_COLOR=1 _ZO_DOCTOR=0\n")
-                    append("shopt -s expand_aliases 2>/dev/null || true\n")
-                    append("[ -f \"\$HOME/.bashrc\" ] && . \"\$HOME/.bashrc\" >/dev/null 2>&1 || true\n")
+                    append("printf '%s\\n' '").append(startMarker).append("'\n")
                     append(cmd).append('\n')
-                    append("printf '\\n").append(pwdMarker).append("%s\\n' \"\$PWD\"\n")
+                    append("printf '\\n%s%s\\n' '").append(pwdMarker).append("' \"\$PWD\"\n")
                 }
                 val escapedInner = innerScript.replace("'", "'\"'\"'")
-                "if command -v bash >/dev/null 2>&1; then bash -c '$escapedInner' </dev/null; else export TERM=xterm-256color COLORTERM=truecolor CLICOLOR=1 CLICOLOR_FORCE=1 FORCE_COLOR=1 _ZO_DOCTOR=0; $cmd; printf '\\n$pwdMarker%s\\n' \"\$PWD\"; fi"
+                val envPrefix = "TERM=xterm-256color COLORTERM=truecolor CLICOLOR=1 CLICOLOR_FORCE=1 FORCE_COLOR=1 _ZO_DOCTOR=0"
+                val bashCall = "bash -ic '$escapedInner'"
+                val escapedBashCall = bashCall.replace("'", "'\"'\"'")
+                "if command -v script >/dev/null 2>&1 && command -v bash >/dev/null 2>&1; then " +
+                    "$envPrefix script -q -c '$escapedBashCall' /dev/null </dev/null 2>&1; " +
+                    "elif command -v bash >/dev/null 2>&1; then " +
+                    "$envPrefix bash -ic '$escapedInner' </dev/null; " +
+                    "else $envPrefix sh -c '$escapedInner' </dev/null; fi"
             }
             val dirParam = curDir.ifBlank { null }
             runCatching {
@@ -2610,18 +2618,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 activeShellRunIds[tabId] = runInfo.id
                 var cursor = 0L
                 val rawBuf = StringBuilder()
+                val preStartBuf = StringBuilder()
+                var started = !useStartMarker
                 var pollCount = 0
 
-                fun filterShellNoise(text: String): String {
-                    val cleaned = text
+                fun emitCleanBody(raw: String) {
+                    val cleaned = raw
                         .replace("\r\n", "\n")
                         .split("\n")
                         .filterNot { line ->
                             line.startsWith(pwdMarker) ||
+                                line.contains(startMarker) ||
                                 line.contains("cannot set terminal process group") ||
-                                line.contains("no job control in this shell")
+                                line.contains("no job control in this shell") ||
+                                line.trim() == "exit"
                         }
-                    return cleaned.joinToString("\r\n")
+                        .joinToString("\r\n")
+                    if (cleaned.isNotEmpty()) {
+                        appendPtyChunk(tabId, cleaned)
+                    }
+                }
+
+                fun processChunk(text: String) {
+                    rawBuf.append(text)
+                    if (started) {
+                        emitCleanBody(text)
+                    } else {
+                        preStartBuf.append(text)
+                        val idx = preStartBuf.indexOf(startMarker)
+                        if (idx >= 0) {
+                            started = true
+                            var afterIdx = idx + startMarker.length
+                            if (afterIdx < preStartBuf.length && preStartBuf[afterIdx] == '\r') afterIdx++
+                            if (afterIdx < preStartBuf.length && preStartBuf[afterIdx] == '\n') afterIdx++
+                            val tail = preStartBuf.substring(afterIdx)
+                            preStartBuf.clear()
+                            if (tail.isNotEmpty()) emitCleanBody(tail)
+                        }
+                    }
                 }
 
                 while (pollCount < 600) {
@@ -2629,20 +2663,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val chunk = runCatching { api.getShellOutput(runInfo.id, cursor, dirParam) }.getOrNull()
                     if (chunk != null && chunk.output.isNotEmpty()) {
                         cursor = chunk.cursor
-                        rawBuf.append(chunk.output)
-                        val visible = filterShellNoise(chunk.output)
-                        if (visible.isNotEmpty()) {
-                            appendPtyChunk(tabId, visible)
-                        }
+                        processChunk(chunk.output)
                     }
                     val statusInfo = runCatching { api.getShellInfo(runInfo.id, dirParam) }.getOrNull()
                     if (statusInfo == null || statusInfo.status != "running") {
                         // Drain any final bytes after completion
                         val finalChunk = runCatching { api.getShellOutput(runInfo.id, cursor, dirParam) }.getOrNull()
                         if (finalChunk != null && finalChunk.output.isNotEmpty()) {
-                            rawBuf.append(finalChunk.output)
-                            val visible = filterShellNoise(finalChunk.output)
-                            if (visible.isNotEmpty()) appendPtyChunk(tabId, visible)
+                            processChunk(finalChunk.output)
+                        }
+                        // If startMarker was never emitted (e.g. syntax error before marker), still show output
+                        if (!started && preStartBuf.isNotEmpty()) {
+                            emitCleanBody(preStartBuf.toString())
+                            preStartBuf.clear()
                         }
                         if (rawBuf.isNotEmpty() && !rawBuf.endsWith("\n")) {
                             appendPtyChunk(tabId, "\r\n")
