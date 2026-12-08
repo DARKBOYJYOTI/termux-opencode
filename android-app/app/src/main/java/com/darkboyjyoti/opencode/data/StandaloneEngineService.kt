@@ -107,6 +107,7 @@ class StandaloneEngineService : Service() {
             runCatching {
                 val extraEnv = mutableMapOf<String, String>()
                 if (password.isNotBlank()) {
+                    extraEnv["OPENCODE_PASSWORD"] = password
                     extraEnv["OPENCODE_SERVER_PASSWORD"] = password
                 }
                 val pb = runtime.buildProotProcess(
