@@ -430,6 +430,111 @@ class StandaloneRuntime(private val context: Context) {
         val aptConfD = File(etcDir, "apt/apt.conf.d")
         aptConfD.mkdirs()
         File(aptConfD, "99proot-sandbox").writeText("APT::Sandbox::User \"root\";\n")
+        ensureBridgeAndAgentsConfig()
+    }
+
+    /**
+     * Installs lightweight Android Bridge CLI wrappers (/usr/local/bin/xdg-open, open-edit, android-clip)
+     * and writes default OpenCode global AGENTS.md instructions (if not already present) so the AI knows
+     * it is running inside Debian arm64 proot on Android.
+     */
+    fun ensureBridgeAndAgentsConfig() {
+        val localBin = File(rootfsDir, "usr/local/bin")
+        localBin.mkdirs()
+
+        val xdgOpen = File(localBin, "xdg-open")
+        xdgOpen.writeText(
+            """#!/bin/sh
+if [ -z "${'$'}1" ]; then
+  echo "Usage: xdg-open <url-or-file>" >&2
+  exit 1
+fi
+if [ -z "${'$'}OPENCODE_ANDROID_BRIDGE_URL" ]; then
+  echo "Android bridge not active." >&2
+  exit 1
+fi
+TARGET="${'$'}1"
+case "${'$'}TARGET" in
+  http://*|https://*|mailto:*|tel:*|geo:*) ;;
+  /*) ;;
+  *) TARGET="${'$'}PWD/${'$'}TARGET" ;;
+esac
+exec curl -fsS -H "X-Bridge-Token: ${'$'}OPENCODE_ANDROID_BRIDGE_TOKEN" \
+  -X POST --data-raw "${'$'}TARGET" \
+  "${'$'}OPENCODE_ANDROID_BRIDGE_URL/open?mode=view" >/dev/null
+"""
+        )
+        runCatching { Os.chmod(xdgOpen.absolutePath, 0b111_101_101) }
+
+        val openEdit = File(localBin, "open-edit")
+        openEdit.writeText(
+            """#!/bin/sh
+if [ -z "${'$'}1" ]; then
+  echo "Usage: open-edit <file>" >&2
+  exit 1
+fi
+if [ -z "${'$'}OPENCODE_ANDROID_BRIDGE_URL" ]; then
+  echo "Android bridge not active." >&2
+  exit 1
+fi
+TARGET="${'$'}1"
+case "${'$'}TARGET" in
+  /*) ;;
+  *) TARGET="${'$'}PWD/${'$'}TARGET" ;;
+esac
+exec curl -fsS -H "X-Bridge-Token: ${'$'}OPENCODE_ANDROID_BRIDGE_TOKEN" \
+  -X POST --data-raw "${'$'}TARGET" \
+  "${'$'}OPENCODE_ANDROID_BRIDGE_URL/open?mode=edit" >/dev/null
+"""
+        )
+        runCatching { Os.chmod(openEdit.absolutePath, 0b111_101_101) }
+
+        val androidClip = File(localBin, "android-clip")
+        androidClip.writeText(
+            """#!/bin/sh
+if [ -z "${'$'}OPENCODE_ANDROID_BRIDGE_URL" ]; then
+  echo "Android bridge not active." >&2
+  exit 1
+fi
+if [ "${'$'}1" = "--set" ] || [ "${'$'}1" = "-i" ]; then
+  exec curl -fsS -H "X-Bridge-Token: ${'$'}OPENCODE_ANDROID_BRIDGE_TOKEN" \
+    -X POST --data-binary @- \
+    "${'$'}OPENCODE_ANDROID_BRIDGE_URL/clipboard" >/dev/null
+else
+  exec curl -fsS -H "X-Bridge-Token: ${'$'}OPENCODE_ANDROID_BRIDGE_TOKEN" \
+    "${'$'}OPENCODE_ANDROID_BRIDGE_URL/clipboard"
+fi
+"""
+        )
+        runCatching { Os.chmod(androidClip.absolutePath, 0b111_101_101) }
+
+        listOf("open", "termux-open", "termux-open-url").forEach { alias ->
+            val link = File(localBin, alias)
+            runCatching {
+                if (link.exists()) link.delete()
+                Os.symlink("/usr/local/bin/xdg-open", link.absolutePath)
+            }
+        }
+
+        // Write default global OpenCode AGENTS.md only if user hasn't created one yet
+        val agentsDir = File(homeDir, ".config/opencode")
+        agentsDir.mkdirs()
+        val agentsFile = File(agentsDir, "AGENTS.md")
+        if (!agentsFile.exists()) {
+            agentsFile.writeText(
+                """# Runtime Environment (OpenCode Android Standalone)
+
+- **OS & Architecture**: Debian Linux (`aarch64` / `arm64`) running inside `proot` on an Android device (not bare-metal desktop Linux).
+- **Limitations**: No `systemd`/`systemctl`, no Docker daemon, no kernel modules, no X11/Wayland display server. Do not use `sudo` (you already run as `root` inside `proot`).
+- **Packages**: Use `apt-get install -y` for Debian `arm64` packages. Always install `arm64`/`aarch64` binaries (never `x86_64`/`amd64`).
+- **Android Storage**: The user's Android internal storage is mounted at `/sdcard` (also linked at `/root/storage/shared`, `/root/storage/downloads`, `/root/storage/documents`). Files inside `/root` are also accessible to other Android apps via the Android Files app (`OpenCode`).
+- **Android Bridge Commands**:
+  - `xdg-open <url-or-file>` (or `open`): Opens URLs (including OAuth login links) in the user's Android browser, or opens files in Android viewer apps.
+  - `open-edit <file>`: Opens a file in an Android text editor with read/write permission so edits save back directly.
+  - `android-clip` / `android-clip --set`: Reads or writes the Android clipboard.
+"""
+            )
+        }
     }
 
     private fun extractTarXzStrippingRoot(tarXzFile: File, destRoot: File) {

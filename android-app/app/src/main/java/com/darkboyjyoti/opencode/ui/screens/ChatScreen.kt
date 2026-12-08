@@ -1084,36 +1084,117 @@ fun ChatScreen(
                     }
                 }
 
-                // Interactive Question / Form Modal Dialog with smooth dimmed backdrop
+                // Interactive Question / Form Modal Dialog with non-blocking Minimize pill
                 val activePendingForm = remember(state.pendingForms, state.currentSession?.id) {
                     val curId = state.currentSession?.id
                     if (curId != null) state.pendingForms.firstOrNull { it.sessionID == curId }
                     else state.pendingForms.firstOrNull()
                 }
+                var minimizedFormId by remember { mutableStateOf<String?>(null) }
                 activePendingForm?.let { form ->
-                    androidx.compose.ui.window.Dialog(
-                        onDismissRequest = { vm.cancelForm(form) },
-                        properties = androidx.compose.ui.window.DialogProperties(
-                            usePlatformDefaultWidth = false,
-                            decorFitsSystemWindows = false,
-                            dismissOnClickOutside = false,
-                        ),
-                    ) {
-                        Box(
+                    val isMinimized = minimizedFormId == form.id
+                    if (isMinimized) {
+                        val visibleCount = form.fields.count { !it.hidden }
+                        Surface(
+                            color = colors.surfaceVariant,
+                            shape = RoundedCornerShape(18.dp),
+                            shadowElevation = 3.dp,
                             modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.54f))
-                                .statusBarsPadding()
-                                .navigationBarsPadding()
-                                .imePadding(),
-                            contentAlignment = Alignment.Center,
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .border(1.dp, colors.primary.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable { minimizedFormId = null },
                         ) {
-                            QuestionFormCard(
-                                form = form,
-                                onSubmit = { answer -> vm.submitFormReply(form, answer) },
-                                onCancel = { vm.cancelForm(form) },
-                                modifier = Modifier.fillMaxWidth(0.92f),
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Surface(
+                                    color = colors.primaryContainer,
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(26.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Info,
+                                            contentDescription = null,
+                                            tint = colors.primary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = form.title.ifBlank { "Questions" },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "Tap to answer ($visibleCount item${if (visibleCount == 1) "" else "s"})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.primary,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ExpandLess,
+                                    contentDescription = "Expand question",
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        androidx.compose.ui.window.Dialog(
+                            onDismissRequest = { minimizedFormId = form.id },
+                            properties = androidx.compose.ui.window.DialogProperties(
+                                usePlatformDefaultWidth = false,
+                                decorFitsSystemWindows = false,
+                                dismissOnClickOutside = true,
+                            ),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.54f))
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = { minimizedFormId = form.id },
+                                    )
+                                    .statusBarsPadding()
+                                    .navigationBarsPadding()
+                                    .imePadding(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.92f)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = {},
+                                        ),
+                                ) {
+                                    QuestionFormCard(
+                                        form = form,
+                                        onSubmit = { answer ->
+                                            minimizedFormId = null
+                                            vm.submitFormReply(form, answer)
+                                        },
+                                        onCancel = {
+                                            minimizedFormId = null
+                                            vm.cancelForm(form)
+                                        },
+                                        onMinimize = { minimizedFormId = form.id },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -2407,6 +2488,51 @@ private fun MessageItem(
             }
         }
         "user" -> {
+            val trimmedUserText = msg.text.trim()
+            val isInternalBgResult = trimmedUserText.startsWith("<background-result")
+            val isServerRestartResume = trimmedUserText.startsWith("The server restarted while you were working")
+            if (isInternalBgResult || isServerRestartResume) {
+                val pillLabel = if (isInternalBgResult) {
+                    val kind = Regex("""kind="([^"]+)"""").find(trimmedUserText)?.groupValues?.getOrNull(1)
+                        ?.replaceFirstChar { it.uppercase() } ?: "Background task"
+                    val stateTag = Regex("""state="([^"]+)"""").find(trimmedUserText)?.groupValues?.getOrNull(1) ?: "completed"
+                    "$kind · $stateTag"
+                } else {
+                    "Server restarted · resumed"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Surface(
+                        color = colors.surfaceVariant.copy(alpha = 0.75f),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.border(1.dp, colors.outline.copy(alpha = 0.6f), RoundedCornerShape(999.dp)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = null,
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = pillLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                return
+            }
+
             val clipboard = LocalClipboardManager.current
             val isLong = remember(msg.text) {
                 msg.text.length > 220 || msg.text.count { it == '\n' } >= 4

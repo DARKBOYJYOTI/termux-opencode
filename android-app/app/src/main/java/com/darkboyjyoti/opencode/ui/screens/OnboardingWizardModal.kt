@@ -219,155 +219,254 @@ fun OnboardingWizardModal(
             }
             val envReady = state.standaloneEnv.isBootstrapped && state.standaloneEnv.isOpenCodeInstalled
 
-            AlertDialog(
-                onDismissRequest = { if (!state.standaloneBusy) vm.setSetupStep(SetupStep.CHOOSE_MODE) },
-                shape = RoundedCornerShape(22.dp),
-                containerColor = colors.surface,
-                icon = { Icon(Icons.Rounded.Terminal, null, tint = colors.primary) },
-                title = { Text("Set Up Debian Linux") },
-                text = {
-                    val logScroll = rememberScrollState()
-                    androidx.compose.runtime.LaunchedEffect(state.standaloneLogs.size) {
-                        logScroll.animateScrollTo(logScroll.maxValue)
-                    }
-                    Column(
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (!envReady) {
-                            Text(
-                                text = "Downloads minimal Debian arm64 rootfs, upgrades base packages, and installs official OpenCode + selected dev tools.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                            com.darkboyjyoti.opencode.data.StandaloneRuntime.DEFAULT_PACKAGE_BUNDLES.forEach { bundle ->
-                                val checked = bundle.id in selectedBundleIds
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(colors.background)
-                                        .border(1.dp, colors.outline, RoundedCornerShape(10.dp))
-                                        .clickable(enabled = !state.standaloneBusy) {
-                                            selectedBundleIds = if (checked) selectedBundleIds - bundle.id else selectedBundleIds + bundle.id
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Checkbox(
-                                        checked = checked,
-                                        enabled = !state.standaloneBusy,
-                                        onCheckedChange = { c ->
-                                            selectedBundleIds = if (c) selectedBundleIds + bundle.id else selectedBundleIds - bundle.id
-                                        },
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(bundle.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = colors.onSurface)
-                                        Text(bundle.subtitle, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                                    }
-                                }
-                            }
-                        } else {
-                            Text(
-                                text = "Debian Linux + OpenCode ${state.standaloneEnv.openCodeVersion} is ready! Tap Continue to set a password and start your local server on :4097.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurface,
-                            )
-                        }
+            val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+            val isLandscape = cfg.screenWidthDp > cfg.screenHeightDp
+            val logScroll = rememberScrollState()
+            androidx.compose.runtime.LaunchedEffect(state.standaloneLogs.size) {
+                logScroll.animateScrollTo(logScroll.maxValue)
+            }
 
-                        if (state.standaloneBusy || state.standaloneLogs.isNotEmpty()) {
-                            // Terminal-style live console output
-                            Surface(
-                                color = androidx.compose.ui.graphics.Color(0xFF0B0D10),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, androidx.compose.ui.graphics.Color(0xFF282E38), RoundedCornerShape(12.dp)),
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = { if (!state.standaloneBusy) vm.setSetupStep(SetupStep.CHOOSE_MODE) },
+                properties = androidx.compose.ui.window.DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false,
+                ),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.56f))
+                        .padding(horizontal = if (isLandscape) 24.dp else 14.dp, vertical = 20.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        color = colors.surface,
+                        shape = RoundedCornerShape(24.dp),
+                        shadowElevation = 14.dp,
+                        modifier = Modifier
+                            .fillMaxWidth(if (isLandscape) 0.90f else 0.96f)
+                            .border(1.dp, colors.outline, RoundedCornerShape(24.dp)),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(androidx.compose.ui.graphics.Color(0xFF141820))
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
+                                Icon(Icons.Rounded.Terminal, null, tint = colors.primary, modifier = Modifier.size(24.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Set Up Debian Linux",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        text = "Self-contained Debian arm64 + official OpenCode (:4097)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                            }
+
+                            @Composable
+                            fun PackagesSection(modifier: Modifier = Modifier) {
+                                Column(
+                                    modifier = modifier.verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (!envReady) {
                                         Text(
-                                            text = "debian@opencode:~#",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.darkboyjyoti.opencode.ui.theme.MonoFontFamily),
-                                            color = androidx.compose.ui.graphics.Color(0xFF3FB950),
+                                            text = "Downloads minimal Debian arm64 rootfs, upgrades base packages, and installs official OpenCode + selected dev tools.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant,
                                         )
-                                        if (state.standaloneBusy) {
-                                            Text(
-                                                text = "${(state.standaloneProgress * 100).toInt()}%",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.darkboyjyoti.opencode.ui.theme.MonoFontFamily),
-                                                color = androidx.compose.ui.graphics.Color(0xFF58A6FF),
-                                            )
+                                        com.darkboyjyoti.opencode.data.StandaloneRuntime.DEFAULT_PACKAGE_BUNDLES.forEach { bundle ->
+                                            val checked = bundle.id in selectedBundleIds
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(colors.background)
+                                                    .border(1.dp, if (checked) colors.primary.copy(alpha = 0.55f) else colors.outline, RoundedCornerShape(12.dp))
+                                                    .clickable(enabled = !state.standaloneBusy) {
+                                                        selectedBundleIds = if (checked) selectedBundleIds - bundle.id else selectedBundleIds + bundle.id
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Checkbox(
+                                                    checked = checked,
+                                                    enabled = !state.standaloneBusy,
+                                                    onCheckedChange = { c ->
+                                                        selectedBundleIds = if (c) selectedBundleIds + bundle.id else selectedBundleIds - bundle.id
+                                                    },
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(bundle.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = colors.onSurface)
+                                                    Text(bundle.subtitle, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Text(
+                                            text = "Debian Linux + OpenCode ${state.standaloneEnv.openCodeVersion} is ready! Tap Continue to set a password and start your local server on :4097.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurface,
+                                        )
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && !android.os.Environment.isExternalStorageManager()) {
+                                                    runCatching {
+                                                        val intent = android.content.Intent(
+                                                            android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                                            android.net.Uri.parse("package:${ctx.packageName}"),
+                                                        )
+                                                        ctx.startActivity(intent)
+                                                    }
+                                                }
+                                                vm.setupStandaloneStorage()
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(12.dp),
+                                        ) {
+                                            Text(if (state.standaloneEnv.hasAllFilesAccess) "Storage Access Granted (/sdcard)" else "Grant Storage Access (/sdcard)")
                                         }
                                     }
-                                    Box(
+                                }
+                            }
+
+                            @Composable
+                            fun ConsoleSection(consoleHeightDp: Int, modifier: Modifier = Modifier) {
+                                Column(
+                                    modifier = modifier,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Surface(
+                                        color = androidx.compose.ui.graphics.Color(0xFF0B0D10),
+                                        shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(120.dp)
-                                            .verticalScroll(logScroll)
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            .border(1.dp, androidx.compose.ui.graphics.Color(0xFF282E38), RoundedCornerShape(12.dp)),
                                     ) {
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(androidx.compose.ui.graphics.Color(0xFF141820))
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Text(
+                                                    text = "debian@opencode:~#",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.darkboyjyoti.opencode.ui.theme.MonoFontFamily),
+                                                    color = androidx.compose.ui.graphics.Color(0xFF3FB950),
+                                                )
+                                                if (state.standaloneBusy) {
+                                                    Text(
+                                                        text = "${(state.standaloneProgress * 100).toInt()}%",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.darkboyjyoti.opencode.ui.theme.MonoFontFamily),
+                                                        color = androidx.compose.ui.graphics.Color(0xFF58A6FF),
+                                                    )
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(consoleHeightDp.dp)
+                                                    .verticalScroll(logScroll)
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            ) {
+                                                Text(
+                                                    text = state.standaloneLogs.takeLast(50).joinToString("\n").ifBlank { "$ Ready to install Debian arm64..." },
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.darkboyjyoti.opencode.ui.theme.MonoFontFamily),
+                                                    color = androidx.compose.ui.graphics.Color(0xFFE6EDF3),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (state.standaloneStepText.isNotBlank()) {
                                         Text(
-                                            text = state.standaloneLogs.takeLast(40).joinToString("\n"),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.darkboyjyoti.opencode.ui.theme.MonoFontFamily),
-                                            color = androidx.compose.ui.graphics.Color(0xFFE6EDF3),
+                                            text = state.standaloneStepText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.primary,
+                                        )
+                                    }
+                                    if (state.standaloneBusy) {
+                                        LinearProgressIndicator(
+                                            progress = { state.standaloneProgress.coerceIn(0f, 1f) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(6.dp)),
                                         )
                                     }
                                 }
                             }
-                            if (state.standaloneStepText.isNotBlank()) {
-                                Text(
-                                    text = state.standaloneStepText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.primary,
-                                )
+
+                            if (isLandscape) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().height(230.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    PackagesSection(modifier = Modifier.weight(1f))
+                                    ConsoleSection(consoleHeightDp = 160, modifier = Modifier.weight(1f))
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    PackagesSection(modifier = Modifier.fillMaxWidth())
+                                    if (state.standaloneBusy || state.standaloneLogs.isNotEmpty()) {
+                                        ConsoleSection(consoleHeightDp = 175, modifier = Modifier.fillMaxWidth())
+                                    }
+                                }
                             }
-                            if (state.standaloneBusy) {
-                                LinearProgressIndicator(
-                                    progress = { state.standaloneProgress.coerceIn(0f, 1f) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(6.dp)),
-                                )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (state.standaloneBusy) {
+                                    TextButton(onClick = { vm.cancelStandaloneOperation() }) {
+                                        Text("Cancel", color = com.darkboyjyoti.opencode.ui.theme.CoralError, fontWeight = FontWeight.SemiBold)
+                                    }
+                                } else {
+                                    TextButton(onClick = { vm.setSetupStep(SetupStep.CHOOSE_MODE) }) {
+                                        Text("Back")
+                                    }
+                                }
+                                if (envReady) {
+                                    Button(
+                                        onClick = { vm.setSetupStep(SetupStep.TERMUX_PASSWORD) },
+                                        colors = primaryBtnColors,
+                                        shape = RoundedCornerShape(14.dp),
+                                    ) { Text("Continue") }
+                                } else if (!state.standaloneBusy) {
+                                    Button(
+                                        onClick = {
+                                            val pkgs = com.darkboyjyoti.opencode.data.StandaloneRuntime.DEFAULT_PACKAGE_BUNDLES
+                                                .filter { it.id in selectedBundleIds }
+                                                .flatMap { it.packages }
+                                            vm.setupStandaloneEnvironment(pkgs)
+                                        },
+                                        colors = primaryBtnColors,
+                                        shape = RoundedCornerShape(14.dp),
+                                    ) { Text("Install") }
+                                }
                             }
                         }
                     }
-                },
-                confirmButton = {
-                    if (envReady) {
-                        Button(
-                            onClick = { vm.setSetupStep(SetupStep.TERMUX_PASSWORD) },
-                            colors = primaryBtnColors,
-                        ) { Text("Continue") }
-                    } else if (!state.standaloneBusy) {
-                        Button(
-                            onClick = {
-                                val pkgs = com.darkboyjyoti.opencode.data.StandaloneRuntime.DEFAULT_PACKAGE_BUNDLES
-                                    .filter { it.id in selectedBundleIds }
-                                    .flatMap { it.packages }
-                                vm.setupStandaloneEnvironment(pkgs)
-                            },
-                            colors = primaryBtnColors,
-                        ) { Text("Install") }
-                    }
-                },
-                dismissButton = {
-                    if (state.standaloneBusy) {
-                        TextButton(onClick = { vm.cancelStandaloneOperation() }) {
-                            Text("Cancel", color = com.darkboyjyoti.opencode.ui.theme.CoralError, fontWeight = FontWeight.SemiBold)
-                        }
-                    } else {
-                        TextButton(onClick = { vm.setSetupStep(SetupStep.CHOOSE_MODE) }) { Text("Back") }
-                    }
-                },
-            )
+                }
+            }
         }
 
         SetupStep.TERMUX_PASSWORD -> {

@@ -65,6 +65,7 @@ class StandaloneEngineService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverProcess: Process? = null
     private var readerJob: Job? = null
+    private var bridgeServer: StandaloneBridgeServer? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -105,7 +106,14 @@ class StandaloneEngineService : Service() {
 
         readerJob = scope.launch {
             runCatching {
-                val extraEnv = mutableMapOf<String, String>()
+                runtime.ensureBridgeAndAgentsConfig()
+                val bridge = StandaloneBridgeServer(applicationContext).also { it.start() }
+                bridgeServer = bridge
+                val extraEnv = mutableMapOf(
+                    "OPENCODE_ANDROID_BRIDGE_URL" to bridge.baseUrl,
+                    "OPENCODE_ANDROID_BRIDGE_TOKEN" to bridge.token,
+                    "BROWSER" to "/usr/local/bin/xdg-open",
+                )
                 if (password.isNotBlank()) {
                     extraEnv["OPENCODE_PASSWORD"] = password
                     extraEnv["OPENCODE_SERVER_PASSWORD"] = password
@@ -144,6 +152,8 @@ class StandaloneEngineService : Service() {
     private fun stopEngine() {
         readerJob?.cancel()
         readerJob = null
+        runCatching { bridgeServer?.stop() }
+        bridgeServer = null
         runCatching { serverProcess?.destroy() }
         runCatching { serverProcess?.destroyForcibly() }
         serverProcess = null
