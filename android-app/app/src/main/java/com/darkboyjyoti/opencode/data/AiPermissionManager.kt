@@ -338,6 +338,7 @@ data class BridgeApprovalRequest(
 
 object AiPermissionManager {
     private const val PREFS_NAME = "opencode_ai_permissions"
+    private const val KEY_DEFAULT_TTS_LANG = "__default_tts_lang__"
 
     private val approvalLock = Any()
     private val _pendingRequest = MutableStateFlow<BridgeApprovalRequest?>(null)
@@ -347,6 +348,9 @@ object AiPermissionManager {
         AiCapability.entries.associateWith { it.defaultPolicy }
     )
     val policies: StateFlow<Map<AiCapability, PermissionPolicy>> = _policies.asStateFlow()
+
+    private val _defaultTtsLang = MutableStateFlow("")
+    val defaultTtsLang: StateFlow<String> = _defaultTtsLang.asStateFlow()
 
     @Volatile
     private var foregroundActivityRef: WeakReference<Activity>? = null

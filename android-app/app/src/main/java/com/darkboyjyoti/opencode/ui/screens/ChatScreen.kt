@@ -1219,14 +1219,17 @@ fun ChatScreen(
                     exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
                 ) {
                     val activeAgentId = state.currentSession?.agent ?: "build"
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    androidx.compose.foundation.layout.BoxWithConstraints(
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .widthIn(min = maxWidth)
+                                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                         orderedAgents.forEach { agent ->
                             val isSelected = agent.id == activeAgentId
                             Surface(
@@ -1268,6 +1271,7 @@ fun ChatScreen(
                                     )
                                 }
                             }
+                        }
                         }
                     }
                 }

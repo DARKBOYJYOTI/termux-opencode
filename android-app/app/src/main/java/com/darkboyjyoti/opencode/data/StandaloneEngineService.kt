@@ -105,7 +105,13 @@ class StandaloneEngineService : Service() {
         }
 
         readerJob = scope.launch {
+            var proc: Process? = null
             runCatching {
+                // Ensure any orphaned proot/opencode child from a prior run is fully terminated
+                // and TCP port is released before starting the fresh bridge & proot mount.
+                killOwnProotAndOpenCodeProcesses()
+                waitForPortFree(port, timeoutMs = 3500L)
+
                 runtime.ensureBridgeAndAgentsConfig()
                 val bridge = StandaloneBridgeServer(applicationContext).also { it.start() }
                 bridgeServer = bridge
@@ -122,16 +128,16 @@ class StandaloneEngineService : Service() {
                     command = listOf(
                         "/bin/bash",
                         "-lc",
-                        "opencode serve --hostname 127.0.0.1 --port $port",
+                        "exec opencode serve --hostname 127.0.0.1 --port $port",
                     ),
                     extraEnv = extraEnv,
                 )
-                val proc = pb.start()
+                proc = pb.start()
                 serverProcess = proc
                 _isRunning.value = true
                 _lastLog.value = "OpenCode server started on 127.0.0.1:$port"
 
-                BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                BufferedReader(InputStreamReader(proc!!.inputStream)).use { reader ->
                     var line: String?
                     while (reader.readLine().also { line = it } != null) {
                         val txt = line?.trim().orEmpty()
@@ -140,12 +146,18 @@ class StandaloneEngineService : Service() {
                         }
                     }
                 }
-                val code = proc.waitFor()
-                _lastLog.value = "OpenCode server exited (code $code)"
+                val code = proc!!.waitFor()
+                if (serverProcess === proc) {
+                    _lastLog.value = "OpenCode server exited (code $code)"
+                }
             }.onFailure { e ->
-                _lastLog.value = "Server error: ${e.message ?: "unknown"}"
+                if (serverProcess === proc) {
+                    _lastLog.value = "Server error: ${e.message ?: "unknown"}"
+                }
             }
-            _isRunning.value = false
+            if (serverProcess === proc) {
+                _isRunning.value = false
+            }
         }
     }
 
@@ -157,7 +169,45 @@ class StandaloneEngineService : Service() {
         runCatching { serverProcess?.destroy() }
         runCatching { serverProcess?.destroyForcibly() }
         serverProcess = null
+        killOwnProotAndOpenCodeProcesses()
         _isRunning.value = false
+    }
+
+    private fun killOwnProotAndOpenCodeProcesses() {
+        val myPid = android.os.Process.myPid()
+        val procDir = java.io.File("/proc")
+        val targetPids = mutableListOf<Int>()
+        procDir.listFiles()?.forEach { entry ->
+            val pid = entry.name.toIntOrNull() ?: return@forEach
+            if (pid == myPid) return@forEach
+            val cmdline = runCatching {
+                java.io.File(entry, "cmdline").readBytes()
+                    .toString(Charsets.UTF_8)
+                    .replace('\u0000', ' ')
+            }.getOrNull() ?: return@forEach
+            if (cmdline.contains("libproot.so") || cmdline.contains("opencode serve") || cmdline.contains("/usr/local/bin/opencode")) {
+                targetPids.add(pid)
+            }
+        }
+        if (targetPids.isEmpty()) return
+        targetPids.forEach { pid ->
+            runCatching { android.system.Os.kill(pid, android.system.OsConstants.SIGTERM) }
+        }
+        runCatching { Thread.sleep(250L) }
+        targetPids.forEach { pid ->
+            runCatching { android.system.Os.kill(pid, android.system.OsConstants.SIGKILL) }
+        }
+    }
+
+    private fun waitForPortFree(port: Int, timeoutMs: Long) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val inUse = runCatching {
+                java.net.Socket("127.0.0.1", port).use { true }
+            }.getOrDefault(false)
+            if (!inUse) return
+            runCatching { Thread.sleep(150L) }
+        }
     }
 
     private fun buildNotification(port: Int): Notification {

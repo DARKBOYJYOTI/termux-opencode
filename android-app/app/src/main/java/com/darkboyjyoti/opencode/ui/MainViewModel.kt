@@ -1071,16 +1071,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        sseJob?.cancel()
+        fallbackPollJob?.cancel()
         com.darkboyjyoti.opencode.data.StandaloneEngineService.start(ctx, port, pass)
         feedback.hapticConfirm(s.hapticFeedback)
         _state.update {
             it.copy(
+                connection = ConnectionState.CONNECTING,
                 standaloneEngineRunning = true,
-                toastMessage = "Starting built-in OpenCode server on :$port...",
+                toastMessage = "Restarting built-in OpenCode server on :$port...",
             )
         }
         viewModelScope.launch {
-            delay(1800L)
+            delay(1200L)
+            repeat(12) {
+                if (api.health()) return@repeat
+                delay(500L)
+            }
             connectAndLoad(autoStartIfDown = false, showErrors = true)
         }
     }

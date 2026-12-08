@@ -573,10 +573,24 @@ _bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/vibrate?ms=${'$'}MS"
         writeBin(
             "android-tts",
             """#!/bin/sh
-[ -z "${'$'}1" ] && { echo "Usage: android-tts <text>" >&2; exit 1; }
 $guard
 $curlHelper
-_bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/tts"
+if [ "${'$'}1" = "--langs" ] || [ "${'$'}1" = "-l" ]; then
+  _bridge_req "${'$'}OPENCODE_ANDROID_BRIDGE_URL/tts?list=1"
+fi
+LANG_TAG=""
+RATE=""
+PITCH=""
+while [ "${'$'}#" -gt 0 ]; do
+  case "${'$'}1" in
+    --lang) LANG_TAG="${'$'}2"; shift 2 ;;
+    --rate) RATE="${'$'}2"; shift 2 ;;
+    --pitch) PITCH="${'$'}2"; shift 2 ;;
+    *) break ;;
+  esac
+done
+[ -z "${'$'}1" ] && { echo "Usage: android-tts [--langs] | [--lang bn-IN] [--rate 1.0] [--pitch 1.0] <text>" >&2; exit 1; }
+_bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/tts?lang=${'$'}LANG_TAG&rate=${'$'}RATE&pitch=${'$'}PITCH"
 """
         )
 

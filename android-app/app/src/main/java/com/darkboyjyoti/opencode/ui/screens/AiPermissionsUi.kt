@@ -309,6 +309,8 @@ fun AiPermissionsModal(
 
     LaunchedEffect(Unit) { AiPermissionManager.init(ctx) }
     val policies by AiPermissionManager.policies.collectAsStateWithLifecycle()
+    val defaultTtsLang by AiPermissionManager.defaultTtsLang.collectAsStateWithLifecycle()
+    var ttsLangDraft by remember(defaultTtsLang) { mutableStateOf(defaultTtsLang) }
 
     var osPermTick by remember { mutableIntStateOf(0) }
     var sdcardChanged by remember { mutableStateOf(false) }
@@ -575,6 +577,79 @@ fun AiPermissionsModal(
                                                 color = pillFg,
                                             )
                                         }
+                                    }
+                                }
+                            }
+
+                            if (cap == AiCapability.TTS && current != PermissionPolicy.DENY) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Default TTS Language (optional BCP-47 tag)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        listOf("" to "Auto", "bn-IN" to "bn-IN", "hi-IN" to "hi-IN", "en-IN" to "en-IN", "en-US" to "en-US").forEach { (tag, label) ->
+                                            val isPicked = defaultTtsLang.equals(tag, ignoreCase = true)
+                                            Surface(
+                                                color = if (isPicked) colors.primaryContainer else colors.background,
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .border(
+                                                        1.dp,
+                                                        if (isPicked) colors.primary else colors.outline,
+                                                        RoundedCornerShape(8.dp),
+                                                    )
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable {
+                                                        ttsLangDraft = tag
+                                                        AiPermissionManager.setDefaultTtsLang(ctx, tag)
+                                                    },
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(vertical = 5.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = if (isPicked) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (isPicked) colors.primary else colors.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        OutlinedTextField(
+                                            value = ttsLangDraft,
+                                            onValueChange = { ttsLangDraft = it },
+                                            placeholder = { Text("Custom e.g. bn-BD, ja-JP, fr-FR", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            singleLine = true,
+                                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Button(
+                                            onClick = {
+                                                AiPermissionManager.setDefaultTtsLang(ctx, ttsLangDraft)
+                                                android.widget.Toast.makeText(
+                                                    ctx,
+                                                    if (ttsLangDraft.isBlank()) "TTS language set to Auto" else "TTS language saved: ${ttsLangDraft.trim()}",
+                                                    android.widget.Toast.LENGTH_SHORT,
+                                                ).show()
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                        ) { Text("Set") }
                                     }
                                 }
                             }
