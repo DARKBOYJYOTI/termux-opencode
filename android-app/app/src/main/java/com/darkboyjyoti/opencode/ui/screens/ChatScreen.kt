@@ -146,6 +146,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -547,13 +548,51 @@ fun ChatScreen(
         }
     }
 
-    // Initial jump to bottom when opening an existing historical session (no extra spacer)
+    val savedSessionScrollPositions = remember { mutableMapOf<String, Pair<Int, Int>>() }
+    val transitionOffsetX = remember { androidx.compose.animation.core.Animatable(0f) }
+    val transitionAlpha = remember { androidx.compose.animation.core.Animatable(1f) }
+    var prevSessionNav by remember { mutableStateOf<Pair<String?, Boolean>?>(null) }
+
+    val curSessionIdForNav = state.currentSession?.id
+    val curIsSubagentForNav = !state.currentSession?.parentID.isNullOrBlank()
+    LaunchedEffect(curSessionIdForNav) {
+        val prev = prevSessionNav
+        prevSessionNav = curSessionIdForNav to curIsSubagentForNav
+        if (prev != null && prev.first != null && curSessionIdForNav != null && prev.first != curSessionIdForNav) {
+            if (prev.second != curIsSubagentForNav || curIsSubagentForNav) {
+                val shiftPx = with(density) { 36.dp.toPx() }
+                val startX = if (curIsSubagentForNav) shiftPx else -shiftPx
+                transitionOffsetX.snapTo(startX)
+                transitionAlpha.snapTo(0.45f)
+                launch {
+                    transitionOffsetX.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(210, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                    )
+                }
+                launch {
+                    transitionAlpha.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(190, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                    )
+                }
+            }
+        }
+    }
+
+    // Initial jump to bottom when opening an existing historical session (or restore saved scroll position when returning from subagent)
     LaunchedEffect(state.currentSession?.id, state.isLoadingMessages) {
         if (!state.isLoadingMessages) {
             if (!initialHistorySynced) {
                 initialHistorySynced = true
                 lastKnownUserMsgId = state.messages.lastOrNull { it.type == "user" }?.id
-                if (state.messages.isNotEmpty() || hasLiveItem) {
+                val sid = state.currentSession?.id
+                val savedPos = sid?.let { savedSessionScrollPositions.remove(it) }
+                if (savedPos != null && displayMessages.isNotEmpty()) {
+                    val safeIdx = savedPos.first.coerceIn(0, displayMessages.lastIndex)
+                    userPinnedToBottom = false
+                    listState.scrollToItem(safeIdx, savedPos.second.coerceAtLeast(0))
+                } else if (state.messages.isNotEmpty() || hasLiveItem) {
                     scrollToAbsoluteBottom(animate = false)
                 }
             }
@@ -613,7 +652,11 @@ fun ChatScreen(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 10.dp)
+                    .graphicsLayer {
+                        translationX = transitionOffsetX.value * 0.45f
+                        alpha = transitionAlpha.value
+                    },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -671,7 +714,11 @@ fun ChatScreen(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            translationX = transitionOffsetX.value
+                            alpha = transitionAlpha.value
+                        },
                 ) {
                     when {
                         state.setupStep != SetupStep.NONE -> {
@@ -878,7 +925,13 @@ fun ChatScreen(
                                             contextLimit = state.activeContextLimit,
                                             models = state.models,
                                             childSubagents = childSubagents,
-                                            onOpenSubagent = { vm.selectSession(it) },
+                                            onOpenSubagent = { sub ->
+                                                state.currentSession?.id?.let { curId ->
+                                                    savedSessionScrollPositions[curId] =
+                                                        listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+                                                }
+                                                vm.selectSession(sub)
+                                            },
                                             onHeaderCollapsed = if (isAnchoredReply && msg.type == "assistant") {
                                                 {
                                                     scope.launch {
@@ -1243,7 +1296,13 @@ fun ChatScreen(
                         SubagentsStrip(
                             subagents = runningSubagents,
                             activeIds = state.activeSessionIds,
-                            onOpenSubagent = { vm.selectSession(it) },
+                            onOpenSubagent = { sub ->
+                                state.currentSession?.id?.let { curId ->
+                                    savedSessionScrollPositions[curId] =
+                                        listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+                                }
+                                vm.selectSession(sub)
+                            },
                         )
                     }
                 }
