@@ -106,9 +106,9 @@ fun OnboardingWizardModal(
                             ) {
                                 Icon(Icons.Rounded.Terminal, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Built-in Termux (This Device)", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                                    Text("Debian Linux (Built-in)", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
                                     Text(
-                                        "Self-contained Termux + latest OpenCode on :4097 (no external Termux app required).",
+                                        "Self-contained Debian arm64 + official OpenCode on :4097 (no external apps required).",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.onSurfaceVariant,
                                     )
@@ -224,57 +224,19 @@ fun OnboardingWizardModal(
                 shape = RoundedCornerShape(22.dp),
                 containerColor = colors.surface,
                 icon = { Icon(Icons.Rounded.Terminal, null, tint = colors.primary) },
-                title = { Text("Set Up Built-in Environment") },
+                title = { Text("Set Up Debian Linux") },
                 text = {
+                    val logScroll = rememberScrollState()
+                    androidx.compose.runtime.LaunchedEffect(state.standaloneLogs.size) {
+                        logScroll.animateScrollTo(logScroll.maxValue)
+                    }
                     Column(
                         modifier = Modifier.verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        // Runtime selector (Termux active, Debian Coming Soon)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(colors.background)
-                                .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
-                                .padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(colors.secondary)
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text("Termux", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = colors.onSecondary)
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .clickable { vm.showToast("Debian (proot) backend coming soon") }
-                                    .padding(vertical = 8.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("Debian", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                                Spacer(Modifier.width(4.dp))
-                                Surface(color = colors.secondaryContainer, shape = RoundedCornerShape(6.dp)) {
-                                    Text(
-                                        text = "Soon",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.primary,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                    )
-                                }
-                            }
-                        }
-
                         if (!envReady) {
                             Text(
-                                text = "Downloads official Termux bootstrap (Cloudflare CDN), upgrades base packages, and installs latest OpenCode + selected dev tools.",
+                                text = "Downloads minimal Debian arm64 rootfs, upgrades base packages, and installs official OpenCode + selected dev tools.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                             )
@@ -307,20 +269,61 @@ fun OnboardingWizardModal(
                             }
                         } else {
                             Text(
-                                text = "Built-in Termux + OpenCode ${state.standaloneEnv.openCodeVersion} is ready! Tap Continue to set a password and start the local server on :4097.",
+                                text = "Debian Linux + OpenCode ${state.standaloneEnv.openCodeVersion} is ready! Tap Continue to set a password and start your local server on :4097.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurface,
                             )
                         }
 
                         if (state.standaloneBusy || state.standaloneLogs.isNotEmpty()) {
+                            // Terminal-style live console output
+                            Surface(
+                                color = androidx.compose.ui.graphics.Color(0xFF0B0D10),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, androidx.compose.ui.graphics.Color(0xFF282E38), RoundedCornerShape(12.dp)),
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(androidx.compose.ui.graphics.Color(0xFF141820))
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "debian@opencode:~#",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.darkboyjyoti.opencode.ui.theme.MonoFontFamily),
+                                            color = androidx.compose.ui.graphics.Color(0xFF3FB950),
+                                        )
+                                        if (state.standaloneBusy) {
+                                            Text(
+                                                text = "${(state.standaloneProgress * 100).toInt()}%",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.darkboyjyoti.opencode.ui.theme.MonoFontFamily),
+                                                color = androidx.compose.ui.graphics.Color(0xFF58A6FF),
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(120.dp)
+                                            .verticalScroll(logScroll)
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    ) {
+                                        Text(
+                                            text = state.standaloneLogs.takeLast(40).joinToString("\n"),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.darkboyjyoti.opencode.ui.theme.MonoFontFamily),
+                                            color = androidx.compose.ui.graphics.Color(0xFFE6EDF3),
+                                        )
+                                    }
+                                }
+                            }
                             if (state.standaloneStepText.isNotBlank()) {
                                 Text(
-                                    text = if (state.standaloneBusy) {
-                                        "${state.standaloneStepText} • ${(state.standaloneProgress * 100).toInt()}%"
-                                    } else {
-                                        state.standaloneStepText
-                                    },
+                                    text = state.standaloneStepText,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.primary,
                                 )
@@ -333,22 +336,6 @@ fun OnboardingWizardModal(
                                         .height(6.dp)
                                         .clip(RoundedCornerShape(6.dp)),
                                 )
-                            }
-                            if (state.standaloneLogs.isNotEmpty()) {
-                                Surface(
-                                    color = colors.background,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .border(1.dp, colors.outline, RoundedCornerShape(10.dp)),
-                                ) {
-                                    Text(
-                                        text = state.standaloneLogs.takeLast(4).joinToString("\n"),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant,
-                                        modifier = Modifier.padding(8.dp),
-                                    )
-                                }
                             }
                         }
                     }

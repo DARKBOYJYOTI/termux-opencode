@@ -863,9 +863,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update {
                 it.copy(
                     standaloneBusy = true,
-                    standaloneStepText = "Preparing Termux environment...",
+                    standaloneStepText = "Preparing Debian Linux environment...",
                     standaloneProgress = 0.02f,
-                    standaloneLogs = listOf("Starting standalone Termux bootstrap..."),
+                    standaloneLogs = listOf("$ Initializing Debian arm64 (proot) environment..."),
                 )
             }
             val result = standaloneRuntime.bootstrapAndSetup(selectedPackages) { step, pct, log ->
@@ -887,7 +887,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         standaloneBusy = false,
                         standaloneStepText = "Ready (OpenCode ${env.openCodeVersion})",
                         standaloneProgress = 1f,
-                        toastMessage = "Standalone Termux + OpenCode ready!",
+                        toastMessage = "Debian Linux + OpenCode ready!",
                     )
                 }
             }.onFailure { e ->
@@ -1064,8 +1064,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!standaloneRuntime.isBootstrapped() || !standaloneRuntime.isOpenCodeInstalled()) {
             _state.update {
                 it.copy(
-                    connectionErrorDialog = "Local Environment Not Set Up" to
-                        "Set up the built-in Termux environment in Settings → Local Environment first."
+                    connectionErrorDialog = "Debian Environment Not Set Up" to
+                        "Set up the built-in Debian Linux environment in Settings → Debian Environment first."
                 )
             }
             return

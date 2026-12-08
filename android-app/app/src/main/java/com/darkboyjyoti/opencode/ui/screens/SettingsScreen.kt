@@ -102,6 +102,8 @@ fun SettingsScreen(
     var addingServer by remember { mutableStateOf(false) }
     var showLocalEnvModal by remember { mutableStateOf(false) }
     var confirmRemoveEnv by remember { mutableStateOf(false) }
+    var phantomInfo by remember { mutableStateOf(com.darkboyjyoti.opencode.data.PhantomProcessHelper.inspect(ctx)) }
+    var showPhantomGuide by remember { mutableStateOf(false) }
     var selectedBundleIds by remember {
         mutableStateOf(
             com.darkboyjyoti.opencode.data.StandaloneRuntime.DEFAULT_PACKAGE_BUNDLES
@@ -407,8 +409,8 @@ fun SettingsScreen(
                             }
                         }
 
-                        // ── Compact Local Environment Summary Card (opens full modal) ──
-                        SectionCard("Local Environment") {
+                        // ── Compact Debian Environment Summary Card (opens full modal) ──
+                        SectionCard("Debian Environment") {
                             val env = state.standaloneEnv
                             val envReady = env.isBootstrapped && env.isOpenCodeInstalled
                             Row(
@@ -439,7 +441,7 @@ fun SettingsScreen(
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Text(
-                                        text = if (envReady) "Termux • OpenCode ${env.openCodeVersion.ifBlank { "Ready" }}" else "Termux / Debian Environment",
+                                        text = if (envReady) "Debian Linux • OpenCode ${env.openCodeVersion.ifBlank { "Ready" }}" else "Debian Linux (arm64)",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
                                         color = colors.onSurface,
@@ -449,8 +451,8 @@ fun SettingsScreen(
                                     Text(
                                         text = when {
                                             state.standaloneBusy -> state.standaloneStepText.ifBlank { "Setting up..." }
-                                            envReady -> "${env.diskUsageMb} MB • Cloudflare CDN • Files app access"
-                                            else -> "Tap to install Termux + latest OpenCode & dev tools"
+                                            envReady -> "${env.diskUsageMb} MB • /root accessible via Files app"
+                                            else -> "Tap to install Debian + official OpenCode & dev tools"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.onSurfaceVariant,
@@ -500,6 +502,68 @@ fun SettingsScreen(
                                             .height(5.dp)
                                             .clip(RoundedCornerShape(6.dp)),
                                     )
+                                }
+                            }
+                        }
+
+                        // ── System & Stability (Phantom Process Killer Check) ──
+                        SectionCard("System & Stability") {
+                            val ppkOk = phantomInfo.status != com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.background)
+                                    .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        phantomInfo = com.darkboyjyoti.opencode.data.PhantomProcessHelper.inspect(ctx)
+                                        if (phantomInfo.steps.isNotEmpty()) showPhantomGuide = true
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(if (ppkOk) EmeraldOk else AmberWarn)
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "Phantom Process Killer",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        text = "${phantomInfo.androidVersionLabel} • ${
+                                            when (phantomInfo.status) {
+                                                com.darkboyjyoti.opencode.data.PhantomProcessStatus.DISABLED -> "Disabled (Optimal)"
+                                                com.darkboyjyoti.opencode.data.PhantomProcessStatus.NOT_AFFECTED -> "Not affected"
+                                                com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE -> "Active (Tap to fix)"
+                                            }
+                                        }",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (ppkOk) colors.onSurfaceVariant else AmberWarn,
+                                    )
+                                }
+                                if (phantomInfo.steps.isNotEmpty()) {
+                                    Surface(
+                                        color = if (ppkOk) colors.secondaryContainer else AmberWarn.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(10.dp),
+                                    ) {
+                                        Text(
+                                            text = if (ppkOk) "Guide" else "Fix",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (ppkOk) colors.onSurfaceVariant else AmberWarn,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -709,6 +773,70 @@ fun SettingsScreen(
             },
         )
     }
+
+    if (showPhantomGuide) {
+        AlertDialog(
+            onDismissRequest = { showPhantomGuide = false },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = colors.surface,
+            titleContentColor = colors.onSurface,
+            textContentColor = colors.onSurfaceVariant,
+            title = { Text("Phantom Process Killer (${phantomInfo.androidVersionLabel})") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(phantomInfo.summary, style = MaterialTheme.typography.bodySmall, color = colors.onSurface)
+                    phantomInfo.steps.forEach { step ->
+                        Text(step, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                    if (phantomInfo.adbCommands.isNotBlank()) {
+                        Surface(
+                            color = colors.background,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, colors.outline, RoundedCornerShape(12.dp)),
+                        ) {
+                            Text(
+                                text = phantomInfo.adbCommands,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                color = colors.onSurface,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FilledTonalButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(phantomInfo.adbCommands))
+                                    vm.showToast("ADB command copied")
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) { Text("Copy ADB") }
+                            if (phantomInfo.hasDeveloperToggle) {
+                                Button(
+                                    onClick = { com.darkboyjyoti.opencode.data.PhantomProcessHelper.openDeveloperOptions(ctx) },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
+                                ) { Text("Dev Options") }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        phantomInfo = com.darkboyjyoti.opencode.data.PhantomProcessHelper.inspect(ctx)
+                        showPhantomGuide = false
+                    },
+                ) { Text("Done", fontWeight = FontWeight.SemiBold) }
+            },
+        )
+    }
 }
 
 @Composable
@@ -769,13 +897,13 @@ private fun LocalEnvironmentModal(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Local Environment",
+                                text = "Debian Linux Environment",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.onSurface,
                             )
                             Text(
-                                text = if (envReady) "OpenCode ${env.openCodeVersion.ifBlank { "installed" }} • ${env.diskUsageMb} MB" else "Self-contained Linux runtime",
+                                text = if (envReady) "OpenCode ${env.openCodeVersion.ifBlank { "installed" }} • ${env.diskUsageMb} MB" else "Self-contained Debian arm64 (proot)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.onSurfaceVariant,
                             )
@@ -803,51 +931,9 @@ private fun LocalEnvironmentModal(
                             .padding(horizontal = 20.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        // Runtime Backend Selector
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(colors.background)
-                                .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.secondary)
-                                    .padding(vertical = 9.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text("Termux", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = colors.onSecondary)
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(onClick = onDebianClick)
-                                    .padding(vertical = 9.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("Debian", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                                Spacer(Modifier.width(5.dp))
-                                Surface(color = colors.secondaryContainer, shape = RoundedCornerShape(6.dp)) {
-                                    Text(
-                                        text = "Soon",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.primary,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                    )
-                                }
-                            }
-                        }
-
                         if (!envReady) {
                             Text(
-                                text = "Downloads official Termux bootstrap, switches to Cloudflare CDN mirror, runs non-interactive upgrade, and installs latest OpenCode + selected dev tools.",
+                                text = "Downloads minimal Debian arm64 rootfs, upgrades base packages, and installs official OpenCode Linux arm64 + selected dev tools.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                             )
@@ -886,7 +972,7 @@ private fun LocalEnvironmentModal(
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                             ) {
-                                Text(if (state.standaloneBusy) "Installing..." else "Install Termux + Latest OpenCode")
+                                Text(if (state.standaloneBusy) "Installing..." else "Install Debian + Official OpenCode")
                             }
                         } else {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -905,7 +991,7 @@ private fun LocalEnvironmentModal(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 OutlinedButton(
-                                    onClick = { onInstallExtraPackages(listOf("python", "nodejs-lts")) },
+                                    onClick = { onInstallExtraPackages(listOf("python3", "python3-pip", "nodejs", "npm")) },
                                     enabled = !state.standaloneBusy,
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(14.dp),
@@ -919,22 +1005,22 @@ private fun LocalEnvironmentModal(
                                 ) { Text("Remove Env") }
                             }
                             Text(
-                                text = "Home directory (~/) is also directly accessible from Android's Files app under OpenCode.",
+                                text = "Debian home (/root) is directly accessible from Android's Files app under OpenCode.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.onSurfaceVariant,
                             )
                             if (state.standaloneEngineLog.isNotBlank()) {
                                 Surface(
-                                    color = colors.background,
+                                    color = Color(0xFF0B0D10),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .border(1.dp, colors.outline, RoundedCornerShape(10.dp)),
+                                        .border(1.dp, Color(0xFF282E38), RoundedCornerShape(10.dp)),
                                 ) {
                                     Text(
-                                        text = "Engine: ${state.standaloneEngineLog}",
+                                        text = "root@debian:~# ${state.standaloneEngineLog}",
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                        color = colors.onSurfaceVariant,
+                                        color = Color(0xFFE6EDF3),
                                         modifier = Modifier.padding(10.dp),
                                     )
                                 }
@@ -942,8 +1028,12 @@ private fun LocalEnvironmentModal(
                         }
                     }
 
-                    // Bottom Progress Bar + Live Log + Cancel Area
+                    // Bottom Terminal-Style Live Console + Progress Bar + Cancel Area
                     if (state.standaloneBusy || state.standaloneLogs.isNotEmpty()) {
+                        val termLogScroll = rememberScrollState()
+                        LaunchedEffect(state.standaloneLogs.size) {
+                            termLogScroll.animateScrollTo(termLogScroll.maxValue)
+                        }
                         HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
                         Column(
                             modifier = Modifier
@@ -952,6 +1042,52 @@ private fun LocalEnvironmentModal(
                                 .padding(horizontal = 20.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            if (state.standaloneLogs.isNotEmpty()) {
+                                Surface(
+                                    color = Color(0xFF0B0D10),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, Color(0xFF282E38), RoundedCornerShape(12.dp)),
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(Color(0xFF141820))
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = "debian@opencode:~#",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                                color = Color(0xFF3FB950),
+                                            )
+                                            if (state.standaloneBusy) {
+                                                Text(
+                                                    text = "${(state.standaloneProgress * 100).toInt()}%",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                                    color = Color(0xFF58A6FF),
+                                                )
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(130.dp)
+                                                .verticalScroll(termLogScroll)
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        ) {
+                                            Text(
+                                                text = state.standaloneLogs.takeLast(50).joinToString("\n"),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                                color = Color(0xFFE6EDF3),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -961,7 +1097,7 @@ private fun LocalEnvironmentModal(
                                     text = if (state.standaloneBusy) {
                                         "${state.standaloneStepText} • ${(state.standaloneProgress * 100).toInt()}%"
                                     } else {
-                                        state.standaloneStepText.ifBlank { "Log" }
+                                        state.standaloneStepText.ifBlank { "Finished" }
                                     },
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Medium,
@@ -984,22 +1120,6 @@ private fun LocalEnvironmentModal(
                                         .height(6.dp)
                                         .clip(RoundedCornerShape(6.dp)),
                                 )
-                            }
-                            if (state.standaloneLogs.isNotEmpty()) {
-                                Surface(
-                                    color = colors.surface,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .border(1.dp, colors.outline, RoundedCornerShape(10.dp)),
-                                ) {
-                                    Text(
-                                        text = state.standaloneLogs.takeLast(5).joinToString("\n"),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                        color = colors.onSurfaceVariant,
-                                        modifier = Modifier.padding(10.dp),
-                                    )
-                                }
                             }
                         }
                     }

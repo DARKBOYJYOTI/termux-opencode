@@ -112,7 +112,7 @@ class StandaloneEngineService : Service() {
                 }
                 val pb = runtime.buildProotProcess(
                     command = listOf(
-                        "${StandaloneRuntime.TERMUX_PREFIX_VIRTUAL}/bin/bash",
+                        "/bin/bash",
                         "-lc",
                         "opencode serve --hostname 127.0.0.1 --port $port",
                     ),

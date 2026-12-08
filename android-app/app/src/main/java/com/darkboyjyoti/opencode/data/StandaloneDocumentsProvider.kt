@@ -41,7 +41,7 @@ class StandaloneDocumentsProvider : DocumentsProvider() {
     }
 
     private fun baseDir(): File {
-        val dir = File(context!!.filesDir, "rootfs/home")
+        val dir = File(context!!.filesDir, "debian-rootfs/root")
         if (!dir.exists()) dir.mkdirs()
         return dir
     }
@@ -55,7 +55,7 @@ class StandaloneDocumentsProvider : DocumentsProvider() {
             add(Root.COLUMN_ROOT_ID, ROOT_ID)
             add(Root.COLUMN_DOCUMENT_ID, home.absolutePath)
             add(Root.COLUMN_TITLE, "OpenCode")
-            add(Root.COLUMN_SUMMARY, "Standalone Linux Home")
+            add(Root.COLUMN_SUMMARY, "Debian Linux Home")
             add(
                 Root.COLUMN_FLAGS,
                 Root.FLAG_SUPPORTS_CREATE or Root.FLAG_LOCAL_ONLY or Root.FLAG_SUPPORTS_IS_CHILD,

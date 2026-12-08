@@ -3354,7 +3354,7 @@ private fun DisconnectedOnboardingCard(
 
                 if (isLocalActive && !envReady) {
                     Text(
-                        text = "Built-in Termux environment is not installed yet.",
+                        text = "Built-in Debian Linux environment is not installed yet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
@@ -3365,7 +3365,7 @@ private fun DisconnectedOnboardingCard(
                     ) {
                         Icon(Icons.Rounded.Download, null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Set Up Built-in Environment")
+                        Text("Set Up Debian Environment")
                     }
                 } else if (isLocalActive) {
                     Button(

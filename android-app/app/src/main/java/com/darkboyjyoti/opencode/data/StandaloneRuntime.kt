@@ -11,17 +11,16 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
+import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
+import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
-import java.util.zip.ZipInputStream
-
-enum class RuntimeBackend(val displayName: String, val available: Boolean) {
-    TERMUX("Termux (Native Android)", true),
-    DEBIAN("Debian Linux (proot)", false),
-}
 
 data class PackageBundle(
     val id: String,
@@ -32,7 +31,6 @@ data class PackageBundle(
 )
 
 data class StandaloneEnvStatus(
-    val backend: RuntimeBackend = RuntimeBackend.TERMUX,
     val isBootstrapped: Boolean = false,
     val isOpenCodeInstalled: Boolean = false,
     val openCodeVersion: String = "",
@@ -44,33 +42,34 @@ data class StandaloneEnvStatus(
 class StandaloneRuntime(private val context: Context) {
 
     companion object {
-        const val TERMUX_PREFIX_VIRTUAL = "/data/data/com.termux/files/usr"
-        const val TERMUX_HOME_VIRTUAL = "/data/data/com.termux/files/home"
-        private const val TERMUX_BOOTSTRAP_RELEASE_API =
-            "https://api.github.com/repos/termux/termux-packages/releases/latest"
-        private const val OPENCODE_RELEASE_API =
-            "https://api.github.com/repos/DARKBOYJYOTI/termux-opencode/releases/latest"
+        private const val PROOT_DISTRO_RELEASES_API =
+            "https://api.github.com/repos/termux/proot-distro/releases?per_page=30"
+        private const val OPENCODE_LINUX_RELEASE_API =
+            "https://api.github.com/repos/anomalyco/opencode/releases/latest"
 
         val DEFAULT_PACKAGE_BUNDLES = listOf(
             PackageBundle(
                 id = "core_cli",
                 title = "Core Dev & Search Tools",
-                subtitle = "git, curl, ripgrep, bat, fd, jq, grep, tree, unzip, openssh",
-                packages = listOf("git", "curl", "ripgrep", "bat", "fd", "jq", "grep", "tree", "unzip", "openssh"),
+                subtitle = "git, curl, ca-certificates, ripgrep, bat, fd-find, jq, grep, tree, unzip, openssh-client",
+                packages = listOf(
+                    "git", "curl", "ca-certificates", "ripgrep", "bat",
+                    "fd-find", "jq", "grep", "tree", "unzip", "openssh-client",
+                ),
                 defaultSelected = true,
             ),
             PackageBundle(
                 id = "python",
                 title = "Python 3 Runtime",
-                subtitle = "python (for scripts, MCP servers & automation)",
-                packages = listOf("python"),
+                subtitle = "python3, python3-pip, python3-venv",
+                packages = listOf("python3", "python3-pip", "python3-venv"),
                 defaultSelected = false,
             ),
             PackageBundle(
                 id = "nodejs",
-                title = "Node.js LTS",
-                subtitle = "nodejs-lts (npm, npx, TypeScript & JS tooling)",
-                packages = listOf("nodejs-lts"),
+                title = "Node.js & npm",
+                subtitle = "nodejs, npm (for TypeScript, JS & MCP servers)",
+                packages = listOf("nodejs", "npm"),
                 defaultSelected = false,
             ),
         )
@@ -79,7 +78,7 @@ class StandaloneRuntime(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
     private val http = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(180, TimeUnit.SECONDS)
+        .readTimeout(240, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -103,10 +102,9 @@ class StandaloneRuntime(private val context: Context) {
         if (cancelled) throw java.util.concurrent.CancellationException("Cancelled by user")
     }
 
-    val rootfsDir: File get() = File(context.filesDir, "rootfs")
-    val usrDir: File get() = File(rootfsDir, "usr")
-    val homeDir: File get() = File(rootfsDir, "home")
-    val tmpDir: File get() = File(rootfsDir, "tmp")
+    val rootfsDir: File get() = File(context.filesDir, "debian-rootfs")
+    val homeDir: File get() = File(rootfsDir, "root")
+    val tmpDir: File get() = File(context.cacheDir, "proot-tmp")
 
     private val nativeLibDir: File get() = File(context.applicationInfo.nativeLibraryDir)
     val prootBin: File get() = File(nativeLibDir, "libproot.so")
@@ -115,10 +113,11 @@ class StandaloneRuntime(private val context: Context) {
     fun isProotAvailable(): Boolean = prootBin.exists() && prootLoader.exists()
 
     fun isBootstrapped(): Boolean =
-        File(usrDir, "bin/bash").exists() && File(usrDir, "bin/dpkg").exists()
+        (File(rootfsDir, "bin/bash").exists() || File(rootfsDir, "usr/bin/bash").exists()) &&
+            File(rootfsDir, "usr/bin/apt-get").exists()
 
     fun isOpenCodeInstalled(): Boolean =
-        File(usrDir, "bin/opencode").exists() || File(usrDir, "lib/opencode/opencode").exists()
+        File(rootfsDir, "usr/local/bin/opencode").exists()
 
     fun isStorageLinked(): Boolean =
         File(homeDir, "storage/shared").exists()
@@ -138,7 +137,6 @@ class StandaloneRuntime(private val context: Context) {
         val ver = if (oc && versionFile.exists()) versionFile.readText().trim() else ""
         val sizeMb = if (rootfsDir.exists()) dirSizeBytes(rootfsDir) / (1024L * 1024L) else 0L
         return StandaloneEnvStatus(
-            backend = RuntimeBackend.TERMUX,
             isBootstrapped = boot,
             isOpenCodeInstalled = oc,
             openCodeVersion = ver,
@@ -151,18 +149,22 @@ class StandaloneRuntime(private val context: Context) {
     fun buildProotProcess(
         command: List<String>,
         extraEnv: Map<String, String> = emptyMap(),
-        workDirVirtual: String = TERMUX_HOME_VIRTUAL,
+        workDirVirtual: String = "/root",
     ): ProcessBuilder {
-        usrDir.mkdirs()
+        rootfsDir.mkdirs()
         homeDir.mkdirs()
         tmpDir.mkdirs()
+        File(rootfsDir, "tmp").mkdirs()
 
         val args = mutableListOf(
             prootBin.absolutePath,
             "--link2symlink",
-            "-b", "${usrDir.absolutePath}:$TERMUX_PREFIX_VIRTUAL",
-            "-b", "${homeDir.absolutePath}:$TERMUX_HOME_VIRTUAL",
-            "-b", "${tmpDir.absolutePath}:$TERMUX_PREFIX_VIRTUAL/tmp",
+            "-0",
+            "-r", rootfsDir.absolutePath,
+            "-b", "/dev",
+            "-b", "/proc",
+            "-b", "/sys",
+            "-b", "${tmpDir.absolutePath}:/dev/shm",
         )
         val sdcard = File("/sdcard")
         if (sdcard.exists()) {
@@ -175,18 +177,16 @@ class StandaloneRuntime(private val context: Context) {
         args.addAll(
             listOf(
                 "-w", workDirVirtual,
-                "$TERMUX_PREFIX_VIRTUAL/bin/env", "-i",
-                "HOME=$TERMUX_HOME_VIRTUAL",
-                "PREFIX=$TERMUX_PREFIX_VIRTUAL",
-                "PATH=$TERMUX_PREFIX_VIRTUAL/bin:/system/bin:/system/xbin",
-                "LD_LIBRARY_PATH=$TERMUX_PREFIX_VIRTUAL/lib",
-                "TMPDIR=$TERMUX_PREFIX_VIRTUAL/tmp",
+                "/usr/bin/env", "-i",
+                "HOME=/root",
+                "USER=root",
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                 "TERM=xterm-256color",
-                "LANG=en_US.UTF-8",
-                "SSL_CERT_FILE=$TERMUX_PREFIX_VIRTUAL/etc/tls/cert.pem",
-                "CURL_CA_BUNDLE=$TERMUX_PREFIX_VIRTUAL/etc/tls/cert.pem",
-                "BUN_PTY_LIB=$TERMUX_PREFIX_VIRTUAL/lib/librust_pty.so",
-                "SHELL=$TERMUX_PREFIX_VIRTUAL/bin/bash",
+                "LANG=C.UTF-8",
+                "LC_ALL=C.UTF-8",
+                "TMPDIR=/tmp",
+                "SHELL=/bin/bash",
+                "DEBIAN_FRONTEND=noninteractive",
             )
         )
         extraEnv.forEach { (k, v) -> args.add("$k=$v") }
@@ -209,7 +209,7 @@ class StandaloneRuntime(private val context: Context) {
     ): Int = withContext(Dispatchers.IO) {
         checkNotCancelled()
         val pb = buildProotProcess(
-            command = listOf("$TERMUX_PREFIX_VIRTUAL/bin/bash", "-lc", shellCmd),
+            command = listOf("/bin/bash", "-lc", shellCmd),
             extraEnv = extraEnv,
         )
         val proc = pb.start()
@@ -243,122 +243,144 @@ class StandaloneRuntime(private val context: Context) {
                 error("Embedded proot runtime is missing from this APK build.")
             }
 
+            // Clean up any legacy Termux rootfs from earlier prototype builds
+            val legacyRootfs = File(context.filesDir, "rootfs")
+            if (legacyRootfs.exists()) {
+                onProgress("Cleaning legacy files...", 0.02f, "$ rm -rf legacy rootfs")
+                legacyRootfs.deleteRecursively()
+            }
+
             if (!isBootstrapped()) {
                 checkNotCancelled()
-                onProgress("Resolving latest Termux bootstrap...", 0.04f, "Fetching termux-packages latest release...")
-                val bootstrapUrl = fetchLatestReleaseAssetUrl(
-                    apiUrl = TERMUX_BOOTSTRAP_RELEASE_API,
-                    assetMatcher = { it == "bootstrap-aarch64.zip" },
-                ) ?: error("Could not find bootstrap-aarch64.zip in Termux releases")
+                onProgress("Resolving Debian arm64 rootfs...", 0.04f, "$ curl -s termux/proot-distro releases (debian aarch64)")
+                val (tag, rootfsUrl) = fetchDebianRootfsUrl()
+                    ?: error("Could not find Debian aarch64 rootfs in proot-distro releases")
 
-                val zipFile = File(context.cacheDir, "bootstrap-aarch64.zip")
-                onProgress("Downloading Termux bootstrap...", 0.08f, "Downloading $bootstrapUrl")
-                downloadFile(bootstrapUrl, zipFile) { dlPct ->
-                    onProgress("Downloading Termux bootstrap...", 0.08f + dlPct * 0.24f, "")
+                val tarXzFile = File(context.cacheDir, "debian-aarch64.tar.xz")
+                onProgress("Downloading Debian rootfs ($tag)...", 0.08f, "$ curl -L $rootfsUrl")
+                downloadFile(rootfsUrl, tarXzFile) { dlPct ->
+                    onProgress("Downloading Debian rootfs...", 0.08f + dlPct * 0.24f, "")
                 }
 
                 checkNotCancelled()
-                onProgress("Extracting Termux environment...", 0.34f, "Extracting bootstrap archive...")
-                extractTermuxBootstrap(zipFile)
-                zipFile.delete()
-                ensureDnsConfig()
-                configureCloudflareMirror()
-                onProgress("Configured Cloudflare mirror", 0.42f, "Set apt repo -> packages-cf.termux.dev")
+                onProgress("Extracting Debian rootfs...", 0.34f, "$ tar -xJf debian-aarch64.tar.xz -C /")
+                extractTarXzStrippingRoot(tarXzFile, rootfsDir)
+                tarXzFile.delete()
+                ensureDebianConfig()
+                onProgress("Debian base extracted", 0.44f, "Debian arm64 rootfs ready.")
             } else {
-                configureCloudflareMirror()
-                onProgress("Termux base already installed", 0.40f, "Using Cloudflare Termux mirror (packages-cf.termux.dev).")
+                ensureDebianConfig()
+                onProgress("Debian base already installed", 0.42f, "Reusing existing Debian rootfs.")
             }
 
             setupStorageSymlinks()
             checkNotCancelled()
 
-            // Safe non-interactive apt-get update & upgrade using Cloudflare mirror (zero prompts, keeps conffiles)
-            onProgress("Updating & upgrading Termux packages...", 0.46f, "apt-get update && apt-get upgrade -y (Cloudflare CDN)...")
+            // Safe non-interactive Debian apt update & upgrade
+            onProgress("Updating & upgrading Debian...", 0.48f, "$ apt-get update && apt-get upgrade -y")
             val upgradeCode = runInProot(
-                "DEBIAN_FRONTEND=noninteractive apt-get update -y </dev/null && " +
-                    "DEBIAN_FRONTEND=noninteractive apt-get upgrade -y " +
+                "apt-get update -y </dev/null && " +
+                    "apt-get upgrade -y " +
                     "-o Dpkg::Options::=\"--force-confdef\" " +
                     "-o Dpkg::Options::=\"--force-confold\" </dev/null"
             ) { line ->
-                onProgress("Upgrading base packages...", 0.56f, line)
+                onProgress("Upgrading Debian packages...", 0.58f, line)
             }
             if (upgradeCode != 0) {
-                onProgress("Base upgrade finished (code $upgradeCode)", 0.58f, "Continuing setup...")
+                onProgress("Base upgrade finished (code $upgradeCode)", 0.60f, "Continuing setup...")
             }
 
             checkNotCancelled()
-            // Install latest OpenCode release from GitHub
-            onProgress("Downloading latest OpenCode...", 0.62f, "Checking DARKBOYJYOTI/termux-opencode latest release...")
+            // Install official upstream OpenCode Linux arm64 binary
+            onProgress("Downloading latest OpenCode...", 0.64f, "$ curl -s anomalyco/opencode releases/latest (linux-arm64)")
             installLatestOpenCodeInternal { line ->
-                onProgress("Installing OpenCode...", 0.74f, line)
+                onProgress("Installing OpenCode...", 0.76f, line)
             }
 
             checkNotCancelled()
-            // Install selected Termux packages
+            // Install selected Debian dev tool bundles
             val cleanPkgs = selectedPackages.map { it.trim() }.filter { it.isNotBlank() }.distinct()
             if (cleanPkgs.isNotEmpty()) {
-                onProgress("Installing dev tools (${cleanPkgs.size})...", 0.80f, "apt-get install -y ${cleanPkgs.joinToString(" ")}")
+                onProgress("Installing tools (${cleanPkgs.size})...", 0.80f, "$ apt-get install -y ${cleanPkgs.joinToString(" ")}")
                 val pkgList = cleanPkgs.joinToString(" ")
                 val code = runInProot(
-                    "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends " +
+                    "apt-get install -y --no-install-recommends " +
                         "-o Dpkg::Options::=\"--force-confdef\" " +
-                        "-o Dpkg::Options::=\"--force-confold\" $pkgList </dev/null"
+                        "-o Dpkg::Options::=\"--force-confold\" $pkgList </dev/null && " +
+                        "([ -x /usr/bin/batcat ] && ln -sf /usr/bin/batcat /usr/local/bin/bat || true) && " +
+                        "([ -x /usr/bin/fdfind ] && ln -sf /usr/bin/fdfind /usr/local/bin/fd || true)"
                 ) { line ->
-                    onProgress("Installing dev tools...", 0.90f, line)
+                    onProgress("Installing Debian tools...", 0.90f, line)
                 }
                 if (code != 0) {
-                    onProgress("Packages finished with warnings (exit $code)", 0.96f, "Some optional packages exited with code $code")
+                    onProgress("Packages finished (code $code)", 0.96f, "Some optional packages exited with code $code")
                 }
             }
 
-            onProgress("Environment ready!", 1.0f, "Standalone OpenCode environment is ready.")
+            onProgress("Debian environment ready!", 1.0f, "✓ Debian Linux + OpenCode ready on 127.0.0.1:4097")
         }
     }
 
     suspend fun installLatestOpenCode(onLog: (String) -> Unit = {}): Result<String> = withContext(Dispatchers.IO) {
         cancelled = false
         runCatching {
-            if (!isBootstrapped()) error("Termux environment is not installed yet.")
-            configureCloudflareMirror()
+            if (!isBootstrapped()) error("Debian environment is not installed yet.")
             installLatestOpenCodeInternal(onLog)
         }
     }
 
     private suspend fun installLatestOpenCodeInternal(onLog: (String) -> Unit): String {
-        val (tag, debUrl) = fetchLatestReleaseAssetWithTag(
-            apiUrl = OPENCODE_RELEASE_API,
-            assetMatcher = { it.endsWith("_aarch64.deb") && it.startsWith("opencode") },
-        ) ?: error("Could not find opencode_*_aarch64.deb in latest GitHub release")
+        val (tag, tarGzUrl) = fetchLatestReleaseAssetWithTag(
+            apiUrl = OPENCODE_LINUX_RELEASE_API,
+            assetMatcher = { it == "opencode-linux-arm64.tar.gz" },
+        ) ?: error("Could not find opencode-linux-arm64.tar.gz in latest anomalyco/opencode release")
 
-        val debName = debUrl.substringAfterLast('/')
-        tmpDir.mkdirs()
-        val debFile = File(tmpDir, debName)
-        onLog("Downloading $debName ($tag)...")
-        downloadFile(debUrl, debFile) {}
+        val tarGzFile = File(context.cacheDir, "opencode-linux-arm64.tar.gz")
+        onLog("$ curl -L $tarGzUrl")
+        downloadFile(tarGzUrl, tarGzFile) {}
 
-        onLog("Installing $debName via dpkg...")
-        val exitCode = runInProot(
-            "DEBIAN_FRONTEND=noninteractive dpkg -i $TERMUX_PREFIX_VIRTUAL/tmp/$debName || " +
-                "DEBIAN_FRONTEND=noninteractive apt-get install -f -y"
-        ) { line -> onLog(line) }
-        debFile.delete()
-        if (exitCode != 0 && !isOpenCodeInstalled()) {
-            error("OpenCode installation failed (exit $exitCode)")
+        checkNotCancelled()
+        onLog("$ tar -xzf opencode-linux-arm64.tar.gz -C /usr/local/bin/")
+        val targetBin = File(rootfsDir, "usr/local/bin/opencode")
+        targetBin.parentFile?.mkdirs()
+        var extracted = false
+        TarArchiveInputStream(GzipCompressorInputStream(BufferedInputStream(FileInputStream(tarGzFile)))).use { tis ->
+            var entry = tis.nextEntry
+            while (entry != null) {
+                val baseName = entry.name.substringAfterLast('/')
+                if (!entry.isDirectory && baseName == "opencode") {
+                    FileOutputStream(targetBin).use { fos ->
+                        tis.copyTo(fos, 32 * 1024)
+                    }
+                    runCatching { Os.chmod(targetBin.absolutePath, 0b111_101_101) } // 0755
+                    extracted = true
+                    break
+                }
+                entry = tis.nextEntry
+            }
         }
+        tarGzFile.delete()
+        if (!extracted || !targetBin.exists()) {
+            error("Failed to extract opencode binary from $tarGzUrl")
+        }
+
         val cleanVer = tag.removePrefix("opencode-").removePrefix("v")
         File(rootfsDir, ".opencode_version").writeText(cleanVer)
-        onLog("OpenCode $cleanVer installed.")
+        onLog("✓ Installed OpenCode $cleanVer -> /usr/local/bin/opencode")
         return cleanVer
     }
 
     suspend fun installPackages(packages: List<String>, onLog: (String) -> Unit = {}): Result<Unit> = withContext(Dispatchers.IO) {
+        cancelled = false
         runCatching {
-            if (!isBootstrapped()) error("Termux environment is not installed yet.")
+            if (!isBootstrapped()) error("Debian environment is not installed yet.")
             val clean = packages.map { it.trim() }.filter { it.isNotBlank() }.distinct()
             if (clean.isEmpty()) return@runCatching
             val code = runInProot(
-                "DEBIAN_FRONTEND=noninteractive apt-get update -y && " +
-                    "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ${clean.joinToString(" ")}"
+                "apt-get update -y </dev/null && " +
+                    "apt-get install -y --no-install-recommends " +
+                    "-o Dpkg::Options::=\"--force-confdef\" " +
+                    "-o Dpkg::Options::=\"--force-confold\" ${clean.joinToString(" ")} </dev/null"
             ) { onLog(it) }
             if (code != 0) error("Package install exited with code $code")
         }
@@ -388,91 +410,101 @@ class StandaloneRuntime(private val context: Context) {
 
     suspend fun removeEnvironment(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            if (rootfsDir.exists()) {
-                rootfsDir.deleteRecursively()
-            }
+            if (rootfsDir.exists()) rootfsDir.deleteRecursively()
+            val legacy = File(context.filesDir, "rootfs")
+            if (legacy.exists()) legacy.deleteRecursively()
         }
     }
 
-    private fun extractTermuxBootstrap(zipFile: File) {
-        usrDir.mkdirs()
-        homeDir.mkdirs()
-        tmpDir.mkdirs()
+    private fun ensureDebianConfig() {
+        val etcDir = File(rootfsDir, "etc")
+        etcDir.mkdirs()
+        File(etcDir, "resolv.conf").writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
+        File(rootfsDir, "tmp").apply {
+            mkdirs()
+            runCatching { Os.chmod(absolutePath, 0b111_111_111) }
+        }
+        // Ensure /usr/local/bin exists
+        File(rootfsDir, "usr/local/bin").mkdirs()
+        // Prevent apt sandbox user (_apt) permission issues inside proot
+        val aptConfD = File(etcDir, "apt/apt.conf.d")
+        aptConfD.mkdirs()
+        File(aptConfD, "99proot-sandbox").writeText("APT::Sandbox::User \"root\";\n")
+    }
 
-        val symlinks = mutableListOf<Pair<String, String>>()
-        ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
-            val buffer = ByteArray(32 * 1024)
-            var entry = zis.nextEntry
+    private fun extractTarXzStrippingRoot(tarXzFile: File, destRoot: File) {
+        destRoot.mkdirs()
+        TarArchiveInputStream(XZCompressorInputStream(BufferedInputStream(FileInputStream(tarXzFile)))).use { tis ->
+            val buf = ByteArray(32 * 1024)
+            var entry = tis.nextEntry
             while (entry != null) {
-                val name = entry.name
-                if (name == "SYMLINKS.txt") {
-                    val text = zis.readBytes().toString(Charsets.UTF_8)
-                    text.lineSequence().forEach { line ->
-                        val parts = line.split("←")
-                        if (parts.size == 2) {
-                            symlinks.add(parts[0] to parts[1])
+                checkNotCancelled()
+                val rawName = entry.name.trimStart('.', '/')
+                val rel = if (rawName.contains('/')) rawName.substringAfter('/') else ""
+                if (rel.isNotEmpty() && !rel.startsWith("dev/") && rel != "dev") {
+                    val outFile = File(destRoot, rel)
+                    when {
+                        entry.isDirectory -> {
+                            outFile.mkdirs()
+                            runCatching { Os.chmod(outFile.absolutePath, entry.mode and 0xFFF) }
                         }
-                    }
-                } else {
-                    val outFile = File(usrDir, name)
-                    if (entry.isDirectory) {
-                        outFile.mkdirs()
-                    } else {
-                        outFile.parentFile?.mkdirs()
-                        FileOutputStream(outFile).use { fos ->
-                            var read: Int
-                            while (zis.read(buffer).also { read = it } != -1) {
-                                fos.write(buffer, 0, read)
+                        entry.isSymbolicLink -> {
+                            outFile.parentFile?.mkdirs()
+                            if (outFile.exists()) outFile.delete()
+                            runCatching { Os.symlink(entry.linkName, outFile.absolutePath) }
+                        }
+                        entry.isLink -> {
+                            val linkTargetRel = entry.linkName.trimStart('.', '/').substringAfter('/', "")
+                            val targetFile = File(destRoot, linkTargetRel)
+                            outFile.parentFile?.mkdirs()
+                            if (outFile.exists()) outFile.delete()
+                            runCatching {
+                                if (targetFile.exists()) Os.link(targetFile.absolutePath, outFile.absolutePath)
                             }
                         }
-                        if (name.startsWith("bin/") ||
-                            name.startsWith("libexec/") ||
-                            name.startsWith("lib/apt/methods/") ||
-                            name.endsWith(".sh")
-                        ) {
-                            runCatching { Os.chmod(outFile.absolutePath, 0b111_101_101) } // 0755
+                        entry.isFile -> {
+                            outFile.parentFile?.mkdirs()
+                            if (outFile.exists()) outFile.delete()
+                            FileOutputStream(outFile).use { fos ->
+                                var n: Int
+                                while (tis.read(buf).also { n = it } != -1) {
+                                    fos.write(buf, 0, n)
+                                }
+                            }
+                            runCatching { Os.chmod(outFile.absolutePath, entry.mode and 0xFFF) }
                         }
                     }
                 }
-                zis.closeEntry()
-                entry = zis.nextEntry
-            }
-        }
-
-        symlinks.forEach { (target, linkRel) ->
-            val linkFile = File(usrDir, linkRel)
-            runCatching {
-                linkFile.parentFile?.mkdirs()
-                if (linkFile.exists()) linkFile.delete()
-                Os.symlink(target, linkFile.absolutePath)
+                entry = tis.nextEntry
             }
         }
     }
 
-    private fun ensureDnsConfig() {
-        val etcDir = File(usrDir, "etc")
-        etcDir.mkdirs()
-        val resolv = File(etcDir, "resolv.conf")
-        if (!resolv.exists()) {
-            resolv.writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
+    private fun fetchDebianRootfsUrl(): Pair<String, String>? {
+        val req = Request.Builder()
+            .url(PROOT_DISTRO_RELEASES_API)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "OpenCode-Android-Standalone")
+            .build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("GitHub API returned HTTP ${resp.code}")
+            val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonArray
+            for (rel in arr) {
+                val obj = rel.jsonObject
+                val tag = obj["tag_name"]?.jsonPrimitive?.content.orEmpty()
+                val assets = obj["assets"]?.jsonArray ?: continue
+                for (asset in assets) {
+                    val aObj = asset.jsonObject
+                    val name = aObj["name"]?.jsonPrimitive?.content.orEmpty()
+                    val dl = aObj["browser_download_url"]?.jsonPrimitive?.content.orEmpty()
+                    if (name.startsWith("debian-") && name.contains("aarch64") && name.endsWith(".tar.xz") && dl.isNotBlank()) {
+                        return tag to dl
+                    }
+                }
+            }
+            return null
         }
     }
-
-    /** Configure Termux APT to use the fast Cloudflare-cached mirror. */
-    private fun configureCloudflareMirror() {
-        val aptDir = File(usrDir, "etc/apt")
-        aptDir.mkdirs()
-        val sources = File(aptDir, "sources.list")
-        sources.writeText(
-            "# Official Termux Cloudflare-cached repository\n" +
-                "deb https://packages-cf.termux.dev/apt/termux-main stable main\n"
-        )
-    }
-
-    private fun fetchLatestReleaseAssetUrl(
-        apiUrl: String,
-        assetMatcher: (String) -> Boolean,
-    ): String? = fetchLatestReleaseAssetWithTag(apiUrl, assetMatcher)?.second
 
     private fun fetchLatestReleaseAssetWithTag(
         apiUrl: String,
@@ -485,8 +517,7 @@ class StandaloneRuntime(private val context: Context) {
             .build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("GitHub API returned HTTP ${resp.code}")
-            val body = resp.body?.string().orEmpty()
-            val obj = json.parseToJsonElement(body).jsonObject
+            val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
             val tag = obj["tag_name"]?.jsonPrimitive?.content.orEmpty()
             val assets = obj["assets"]?.jsonArray ?: return null
             for (asset in assets) {
@@ -539,7 +570,6 @@ class StandaloneRuntime(private val context: Context) {
         if (file.isFile) return file.length()
         var sum = 0L
         file.listFiles()?.forEach { child ->
-            // Do not follow symlinks (especially ~/storage -> /sdcard)
             val isSymlink = runCatching {
                 child.canonicalPath != child.absolutePath
             }.getOrDefault(false)
