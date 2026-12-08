@@ -857,7 +857,7 @@ private fun rememberConsumeVerticalScroll(): androidx.compose.ui.input.nestedscr
 }
 
 @Composable
-private fun PickerModalDialog(
+internal fun PickerModalDialog(
     title: String,
     badge: String? = null,
     dismissOnClickOutside: Boolean = true,
