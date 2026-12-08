@@ -2239,6 +2239,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var terminalInitJob: Job? = null
     private var terminalCols = 64
     private var terminalRows = 28
+    private var ptyResizeJob: Job? = null
+    private val lastSentPtySize = mutableMapOf<String, Pair<Int, Int>>()
 
     private fun formatPromptDir(rawDir: String): String {
         val d = rawDir.trim().trimEnd('/', '\\')
@@ -2365,8 +2367,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (rows >= 8) terminalRows = rows
         val ptyId = _state.value.activePtyId ?: return
         if (ptyId.startsWith("shell_")) return
-        viewModelScope.launch {
-            api.resizePty(ptyId, cols = terminalCols, rows = terminalRows, directory = effectiveDir())
+        val targetCols = terminalCols.coerceAtLeast(20)
+        val targetRows = terminalRows.coerceAtLeast(8)
+        if (lastSentPtySize[ptyId] == (targetCols to targetRows)) return
+        ptyResizeJob?.cancel()
+        ptyResizeJob = viewModelScope.launch {
+            delay(200L)
+            if (_state.value.activePtyId != ptyId) return@launch
+            if (lastSentPtySize[ptyId] == (targetCols to targetRows)) return@launch
+            lastSentPtySize[ptyId] = targetCols to targetRows
+            api.resizePty(ptyId, cols = targetCols, rows = targetRows, directory = effectiveDir())
         }
     }
 
@@ -2410,6 +2420,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closePtySession(ptyId: String) {
         ptySockets.remove(ptyId)?.close(1000, "closed")
+        lastSentPtySize.remove(ptyId)
         val runningShell = activeShellRunIds.remove(ptyId)
         shellTabCwds.remove(ptyId)
         shellTabHistory.remove(ptyId)
@@ -2847,7 +2858,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             directory = dir,
             listener = object : okhttp3.WebSocketListener() {
                 override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) {
-                    viewModelScope.launch { api.resizePty(ptyId, cols = 64, rows = 28, directory = dir) }
+                    val cols = terminalCols.coerceAtLeast(20)
+                    val rows = terminalRows.coerceAtLeast(8)
+                    if (lastSentPtySize[ptyId] != (cols to rows)) {
+                        lastSentPtySize[ptyId] = cols to rows
+                        viewModelScope.launch { api.resizePty(ptyId, cols = cols, rows = rows, directory = dir) }
+                    }
                 }
 
                 override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
@@ -2875,12 +2891,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (chunk.isEmpty()) return
         _state.update { st ->
             val cur = st.ptyOutputs[ptyId].orEmpty()
-            val combined = if (chunk.contains("\u001B[2J")) {
-                chunk.substringAfterLast("\u001B[2J")
-            } else {
-                cur + chunk
-            }
-            val trimmed = if (combined.length > 40_000) combined.takeLast(32_000) else combined
+            // Preserve the raw VT byte stream verbatim so TerminalEmulator handles clear-screen (\u001B[2J),
+            // cursor positioning, alternate-screen exits, and ConPTY repaints natively without hard resets.
+            val combined = cur + chunk
+            val trimmed = if (combined.length > 60_000) combined.takeLast(48_000) else combined
             st.copy(ptyOutputs = st.ptyOutputs + (ptyId to trimmed))
         }
     }
@@ -2908,6 +2922,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshJob?.cancel()
         loadMessagesJob?.cancel()
         terminalInitJob?.cancel()
+        ptyResizeJob?.cancel()
+        lastSentPtySize.clear()
         pendingStreamClear = false
         pendingMarkIdleSessionId = null
         _liveStream.value = "" to ""
@@ -3039,7 +3055,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteServer(serverId: String) {
-        if (serverId == com.darkboyjyoti.opencode.data.LOCAL_TERMUX_SERVER_ID) return
+        if (_state.value.settings.servers.size <= 1) {
+            _state.update { it.copy(toastMessage = "At least one server is required") }
+            return
+        }
         viewModelScope.launch {
             val wasActive = serverId == _state.value.settings.activeServerId
             prefs.deleteServer(serverId)

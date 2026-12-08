@@ -29,11 +29,15 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -44,6 +48,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -90,6 +95,7 @@ fun SettingsScreen(
     var showAdvanced by remember { mutableStateOf(false) }
     var showRawConfig by remember { mutableStateOf(false) }
     var editingServer by remember { mutableStateOf<ServerProfile?>(null) }
+    var deletingServer by remember { mutableStateOf<ServerProfile?>(null) }
     var addingServer by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -197,6 +203,7 @@ fun SettingsScreen(
                                         ConnectionState.CONNECTING -> AmberWarn
                                         ConnectionState.DISCONNECTED -> CoralError
                                     }
+                                    var menuExpanded by remember(srv.id) { mutableStateOf(false) }
                                     Surface(
                                         color = if (isActive) colors.primaryContainer.copy(alpha = 0.55f) else colors.background,
                                         shape = RoundedCornerShape(14.dp),
@@ -214,106 +221,145 @@ fun SettingsScreen(
                                                 }
                                             },
                                     ) {
-                                        Column(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(9.dp)
+                                                    .clip(CircleShape)
+                                                    .background(dotColor)
+                                            )
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
                                             ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(9.dp)
-                                                        .clip(CircleShape)
-                                                        .background(dotColor)
-                                                )
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    ) {
-                                                        Text(
-                                                            text = srv.name,
-                                                            style = MaterialTheme.typography.bodyMedium,
-                                                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
-                                                            color = colors.onSurface,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f, fill = false),
-                                                        )
-                                                        if (isDefault) {
-                                                            Surface(
-                                                                color = colors.secondaryContainer,
-                                                                shape = RoundedCornerShape(6.dp),
-                                                            ) {
-                                                                Text(
-                                                                    text = "Default",
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    color = colors.primary,
-                                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                    Text(
-                                                        text = srv.url,
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                                        color = colors.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 ) {
-                                                    IconButton(
-                                                        onClick = { vm.togglePinServer(srv.id) },
-                                                        modifier = Modifier.size(30.dp),
-                                                    ) {
+                                                    Text(
+                                                        text = srv.name,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                                                        color = colors.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                    if (srv.isPinned) {
                                                         Icon(
                                                             imageVector = Icons.Rounded.PushPin,
-                                                            contentDescription = if (srv.isPinned) "Unpin" else "Pin",
-                                                            tint = if (srv.isPinned) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.5f),
-                                                            modifier = Modifier.size(16.dp),
+                                                            contentDescription = "Pinned",
+                                                            tint = colors.primary,
+                                                            modifier = Modifier.size(13.dp),
                                                         )
                                                     }
-                                                    IconButton(
-                                                        onClick = { vm.setDefaultServer(srv.id) },
-                                                        modifier = Modifier.size(30.dp),
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = if (isDefault) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                                                            contentDescription = "Set as default",
-                                                            tint = if (isDefault) AmberWarn else colors.onSurfaceVariant.copy(alpha = 0.55f),
-                                                            modifier = Modifier.size(17.dp),
-                                                        )
-                                                    }
-                                                    IconButton(
-                                                        onClick = { editingServer = srv },
-                                                        modifier = Modifier.size(30.dp),
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.Edit,
-                                                            contentDescription = "Edit server",
-                                                            tint = colors.onSurfaceVariant,
-                                                            modifier = Modifier.size(16.dp),
-                                                        )
-                                                    }
-                                                    if (!srv.isTermuxLocal) {
-                                                        IconButton(
-                                                            onClick = { vm.deleteServer(srv.id) },
-                                                            modifier = Modifier.size(30.dp),
+                                                    if (isDefault) {
+                                                        Surface(
+                                                            color = colors.secondaryContainer,
+                                                            shape = RoundedCornerShape(6.dp),
                                                         ) {
-                                                            Icon(
-                                                                imageVector = Icons.Rounded.Delete,
-                                                                contentDescription = "Delete server",
-                                                                tint = CoralError.copy(alpha = 0.85f),
-                                                                modifier = Modifier.size(16.dp),
+                                                            Text(
+                                                                text = "Default",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = colors.primary,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                                                             )
                                                         }
+                                                    }
+                                                }
+                                                Text(
+                                                    text = srv.url,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                                    color = colors.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Box {
+                                                IconButton(
+                                                    onClick = { menuExpanded = true },
+                                                    modifier = Modifier.size(34.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.MoreVert,
+                                                        contentDescription = "Server options",
+                                                        tint = colors.onSurfaceVariant,
+                                                        modifier = Modifier.size(19.dp),
+                                                    )
+                                                }
+                                                DropdownMenu(
+                                                    expanded = menuExpanded,
+                                                    onDismissRequest = { menuExpanded = false },
+                                                ) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(if (srv.isPinned) "Unpin" else "Pin to top") },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.PushPin,
+                                                                contentDescription = null,
+                                                                tint = if (srv.isPinned) colors.primary else colors.onSurfaceVariant,
+                                                                modifier = Modifier.size(18.dp),
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            menuExpanded = false
+                                                            vm.togglePinServer(srv.id)
+                                                        },
+                                                    )
+                                                    if (!isDefault) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Set as default") },
+                                                            leadingIcon = {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.StarOutline,
+                                                                    contentDescription = null,
+                                                                    tint = AmberWarn,
+                                                                    modifier = Modifier.size(18.dp),
+                                                                )
+                                                            },
+                                                            onClick = {
+                                                                menuExpanded = false
+                                                                vm.setDefaultServer(srv.id)
+                                                            },
+                                                        )
+                                                    }
+                                                    DropdownMenuItem(
+                                                        text = { Text("Edit") },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Edit,
+                                                                contentDescription = null,
+                                                                tint = colors.onSurfaceVariant,
+                                                                modifier = Modifier.size(18.dp),
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            menuExpanded = false
+                                                            editingServer = srv
+                                                        },
+                                                    )
+                                                    if (state.settings.servers.size > 1) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Delete", color = CoralError) },
+                                                            leadingIcon = {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.Delete,
+                                                                    contentDescription = null,
+                                                                    tint = CoralError,
+                                                                    modifier = Modifier.size(18.dp),
+                                                                )
+                                                            },
+                                                            onClick = {
+                                                                menuExpanded = false
+                                                                deletingServer = srv
+                                                            },
+                                                        )
                                                     }
                                                 }
                                             }
@@ -451,9 +497,13 @@ fun SettingsScreen(
 
     if (addingServer || editingServer != null) {
         val target = editingServer
+        val hasTermuxServer = state.settings.servers.any {
+            it.isTermuxLocal || it.id == com.darkboyjyoti.opencode.data.LOCAL_TERMUX_SERVER_ID
+        }
         ServerEditModal(
             initial = target,
             isCurrentlyDefault = target?.id == state.settings.defaultServerId,
+            showTermuxPreset = target == null && !hasTermuxServer,
             onDismiss = {
                 addingServer = false
                 editingServer = null
@@ -465,17 +515,47 @@ fun SettingsScreen(
             },
         )
     }
+
+    deletingServer?.let { srv ->
+        AlertDialog(
+            onDismissRequest = { deletingServer = null },
+            title = { Text("Delete ${srv.name}?") },
+            text = {
+                Text(
+                    text = "Remove ${srv.url} from your saved servers? You can add it back anytime.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.deleteServer(srv.id)
+                        deletingServer = null
+                    },
+                ) {
+                    Text("Delete", color = CoralError, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingServer = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 }
 
 @Composable
 private fun ServerEditModal(
     initial: ServerProfile?,
     isCurrentlyDefault: Boolean,
+    showTermuxPreset: Boolean,
     onDismiss: () -> Unit,
     onSave: (ServerProfile, Boolean, Boolean) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val isTermux = initial?.isTermuxLocal == true
+    var isTermux by remember(initial) { mutableStateOf(initial?.isTermuxLocal == true) }
     var name by remember(initial) { mutableStateOf(initial?.name ?: "") }
     var url by remember(initial) { mutableStateOf(initial?.url ?: "") }
     var password by remember(initial) { mutableStateOf(initial?.password ?: "") }
@@ -542,6 +622,43 @@ private fun ServerEditModal(
                         }
                     }
 
+                    if (showTermuxPreset) {
+                        Surface(
+                            color = if (isTermux) colors.primaryContainer else colors.secondaryContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    if (!isTermux) {
+                                        isTermux = true
+                                        if (name.isBlank()) name = "Termux (Local)"
+                                        url = "http://127.0.0.1:4096"
+                                    } else {
+                                        isTermux = false
+                                    }
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isTermux) Icons.Rounded.Check else Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = if (isTermux) "Using Termux (Local) preset" else "Add Termux (Local) preset",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.primary,
+                                )
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
@@ -590,7 +707,7 @@ private fun ServerEditModal(
                                     else runCatching { java.net.URI(com.darkboyjyoti.opencode.data.normalizeServerUrl(url)).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: "OpenCode Server"
                                 }
                                 val profile = ServerProfile(
-                                    id = initial?.id ?: "srv_${System.currentTimeMillis()}",
+                                    id = initial?.id ?: if (isTermux) com.darkboyjyoti.opencode.data.LOCAL_TERMUX_SERVER_ID else "srv_${System.currentTimeMillis()}",
                                     name = resolvedName,
                                     url = url.trim(),
                                     password = password.trim(),

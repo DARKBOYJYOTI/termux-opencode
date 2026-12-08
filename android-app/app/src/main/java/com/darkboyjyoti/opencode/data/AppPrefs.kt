@@ -122,16 +122,7 @@ class AppPrefs(private val context: Context) {
         }?.takeIf { it.isNotEmpty() }
 
         val servers = if (parsed != null) {
-            if (parsed.any { it.id == LOCAL_TERMUX_SERVER_ID }) parsed
-            else listOf(
-                ServerProfile(
-                    id = LOCAL_TERMUX_SERVER_ID,
-                    name = "Termux (Local)",
-                    url = "http://127.0.0.1:4096",
-                    isTermuxLocal = true,
-                    isPinned = true,
-                )
-            ) + parsed
+            parsed
         } else {
             if (isLocalhostUrl(legacyUrl)) {
                 listOf(
@@ -273,7 +264,6 @@ class AppPrefs(private val context: Context) {
     }
 
     suspend fun deleteServer(serverId: String) {
-        if (serverId == LOCAL_TERMUX_SERVER_ID) return
         context.dataStore.edit { p ->
             val (current, curActive, curDefault) = resolveServers(p)
             val updated = current.filterNot { it.id == serverId }
