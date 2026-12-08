@@ -10,7 +10,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.darkboyjyoti.opencode"
+        applicationId = "com.darkboyjyoti.opencode.standalone"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
@@ -69,6 +69,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }

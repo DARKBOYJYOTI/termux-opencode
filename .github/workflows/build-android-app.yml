@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - android-app
+      - android-standalone
     paths:
       - "android-app/**"
       - ".github/workflows/build-android-app.yml"
@@ -37,6 +38,66 @@ jobs:
             -o android-app/app/src/main/res/font/jetbrains_mono_semibold.ttf
           curl -fsSL "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/fonts/ttf/JetBrainsMono-Bold.ttf" \
             -o android-app/app/src/main/res/font/jetbrains_mono_bold.ttf
+
+      - name: Fetch & patch embedded proot runtime (arm64-v8a)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq patchelf binutils
+          python3 - << 'PYEOF'
+          import gzip, os, shutil, subprocess, tempfile, urllib.request
+
+          REPO = "https://packages-cf.termux.dev/apt/termux-main"
+          IDX = f"{REPO}/dists/stable/main/binary-aarch64/Packages.gz"
+          req = urllib.request.Request(IDX, headers={"User-Agent": "Termux-APT"})
+          raw = gzip.decompress(urllib.request.urlopen(req, timeout=30).read()).decode("utf-8", "ignore")
+
+          pkgs = {}
+          for block in raw.split("\n\n"):
+              meta = dict(l.split(": ", 1) for l in block.splitlines() if ": " in l)
+              p = meta.get("Package")
+              if p in ("proot", "libtalloc", "libandroid-shmem") and "Filename" in meta:
+                  pkgs[p] = meta["Filename"]
+
+          assert len(pkgs) == 3, f"Missing packages: {pkgs}"
+          out_dir = "android-app/app/src/main/jniLibs/arm64-v8a"
+          os.makedirs(out_dir, exist_ok=True)
+
+          with tempfile.TemporaryDirectory() as tmp:
+              for name, rel in pkgs.items():
+                  deb = os.path.join(tmp, f"{name}.deb")
+                  url = f"{REPO}/{rel}"
+                  print(f"Fetching {url}")
+                  with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Termux-APT"}), timeout=60) as r, open(deb, "wb") as f:
+                      shutil.copyfileobj(r, f)
+                  ext = os.path.join(tmp, name)
+                  os.makedirs(ext, exist_ok=True)
+                  subprocess.check_call(["dpkg-deb", "-x", deb, ext])
+
+              usr_proot = os.path.join(tmp, "proot/data/data/com.termux/files/usr")
+              usr_talloc = os.path.join(tmp, "libtalloc/data/data/com.termux/files/usr")
+              usr_shmem = os.path.join(tmp, "libandroid-shmem/data/data/com.termux/files/usr")
+
+              shutil.copy2(os.path.join(usr_proot, "bin/proot"), os.path.join(out_dir, "libproot.so"))
+              loader_src = os.path.join(usr_proot, "libexec/proot/loader")
+              shutil.copy2(loader_src, os.path.join(out_dir, "libproot_loader.so"))
+
+              talloc_lib = os.path.realpath(os.path.join(usr_talloc, "lib/libtalloc.so.2"))
+              shutil.copy2(talloc_lib, os.path.join(out_dir, "libtalloc.so"))
+
+              shmem_lib = os.path.realpath(os.path.join(usr_shmem, "lib/libandroid-shmem.so"))
+              shutil.copy2(shmem_lib, os.path.join(out_dir, "libandroid-shmem.so"))
+
+              # Patch RUNPATH and SONAME/NEEDED so libproot.so loads siblings from nativeLibraryDir
+              subprocess.check_call(["patchelf", "--set-soname", "libtalloc.so", os.path.join(out_dir, "libtalloc.so")])
+              subprocess.check_call(["patchelf", "--set-rpath", "$ORIGIN", os.path.join(out_dir, "libtalloc.so")])
+              subprocess.check_call(["patchelf", "--set-rpath", "$ORIGIN", os.path.join(out_dir, "libandroid-shmem.so")])
+              subprocess.check_call(["patchelf", "--replace-needed", "libtalloc.so.2", "libtalloc.so", os.path.join(out_dir, "libproot.so")])
+              subprocess.check_call(["patchelf", "--set-rpath", "$ORIGIN", os.path.join(out_dir, "libproot.so")])
+
+              for fn in sorted(os.listdir(out_dir)):
+                  p = os.path.join(out_dir, fn)
+                  os.chmod(p, 0o755)
+                  print(fn, os.path.getsize(p))
+          PYEOF
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4

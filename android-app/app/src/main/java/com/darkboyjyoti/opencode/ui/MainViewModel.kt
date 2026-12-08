@@ -130,6 +130,12 @@ data class AppUiState(
     val passwordPromptServer: com.darkboyjyoti.opencode.data.ServerProfile? = null,
     val passwordPromptError: String? = null,
     val connectionErrorDialog: Pair<String, String>? = null,
+    val standaloneEnv: com.darkboyjyoti.opencode.data.StandaloneEnvStatus = com.darkboyjyoti.opencode.data.StandaloneEnvStatus(),
+    val standaloneEngineRunning: Boolean = false,
+    val standaloneBusy: Boolean = false,
+    val standaloneStepText: String = "",
+    val standaloneProgress: Float = 0f,
+    val standaloneLogs: List<String> = emptyList(),
     val toastMessage: String? = null,
     val errorMessage: String? = null,
 ) {
@@ -364,6 +370,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             refreshTermuxStatus()
+            refreshStandaloneStatus()
+
+            launch {
+                com.darkboyjyoti.opencode.data.StandaloneEngineService.isRunning.collect { running ->
+                    _state.update { it.copy(standaloneEngineRunning = running) }
+                }
+            }
 
             launch {
                 prefs.settingsFlow.collect { updated ->
@@ -798,17 +811,204 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val standaloneRuntime = com.darkboyjyoti.opencode.data.StandaloneRuntime(app)
+
+    fun refreshStandaloneStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val st = standaloneRuntime.inspectStatus()
+            _state.update {
+                it.copy(
+                    standaloneEnv = st,
+                    standaloneEngineRunning = com.darkboyjyoti.opencode.data.StandaloneEngineService.isRunning.value,
+                )
+            }
+        }
+    }
+
+    fun setupStandaloneEnvironment(selectedPackages: List<String>) {
+        if (_state.value.standaloneBusy) return
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    standaloneBusy = true,
+                    standaloneStepText = "Preparing Termux environment...",
+                    standaloneProgress = 0.02f,
+                    standaloneLogs = listOf("Starting standalone Termux bootstrap..."),
+                )
+            }
+            val result = standaloneRuntime.bootstrapAndSetup(selectedPackages) { step, pct, log ->
+                _state.update { st ->
+                    val nextLogs = if (log.isNotBlank()) (st.standaloneLogs + log).takeLast(60) else st.standaloneLogs
+                    st.copy(
+                        standaloneStepText = step,
+                        standaloneProgress = pct,
+                        standaloneLogs = nextLogs,
+                    )
+                }
+            }
+            val env = withContext(Dispatchers.IO) { standaloneRuntime.inspectStatus() }
+            result.onSuccess {
+                feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                _state.update {
+                    it.copy(
+                        standaloneEnv = env,
+                        standaloneBusy = false,
+                        standaloneStepText = "Ready (OpenCode ${env.openCodeVersion})",
+                        standaloneProgress = 1f,
+                        toastMessage = "Standalone Termux + OpenCode ready!",
+                    )
+                }
+            }.onFailure { e ->
+                _state.update {
+                    it.copy(
+                        standaloneEnv = env,
+                        standaloneBusy = false,
+                        standaloneStepText = "Setup failed",
+                        connectionErrorDialog = "Environment Setup Failed" to (e.message ?: "Bootstrap failed"),
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateStandaloneOpenCode() {
+        if (_state.value.standaloneBusy) return
+        viewModelScope.launch {
+            val wasRunning = com.darkboyjyoti.opencode.data.StandaloneEngineService.isRunning.value
+            if (wasRunning) {
+                com.darkboyjyoti.opencode.data.StandaloneEngineService.stop(getApplication())
+            }
+            _state.update {
+                it.copy(
+                    standaloneBusy = true,
+                    standaloneStepText = "Updating OpenCode to latest release...",
+                    standaloneProgress = 0.25f,
+                    standaloneLogs = listOf("Checking latest DARKBOYJYOTI/termux-opencode release..."),
+                )
+            }
+            val res = standaloneRuntime.installLatestOpenCode { line ->
+                _state.update { st ->
+                    st.copy(
+                        standaloneProgress = (st.standaloneProgress + 0.08f).coerceAtMost(0.92f),
+                        standaloneLogs = (st.standaloneLogs + line).takeLast(60),
+                    )
+                }
+            }
+            val env = withContext(Dispatchers.IO) { standaloneRuntime.inspectStatus() }
+            res.onSuccess { ver ->
+                feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                _state.update {
+                    it.copy(
+                        standaloneEnv = env,
+                        standaloneBusy = false,
+                        standaloneProgress = 1f,
+                        standaloneStepText = "Updated to OpenCode $ver",
+                        toastMessage = "OpenCode updated to $ver",
+                    )
+                }
+                if (wasRunning) startTermuxServer()
+            }.onFailure { e ->
+                _state.update {
+                    it.copy(
+                        standaloneEnv = env,
+                        standaloneBusy = false,
+                        connectionErrorDialog = "OpenCode Update Failed" to (e.message ?: "Update failed"),
+                    )
+                }
+            }
+        }
+    }
+
+    fun installStandalonePackages(packages: List<String>) {
+        if (_state.value.standaloneBusy || packages.isEmpty()) return
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    standaloneBusy = true,
+                    standaloneStepText = "Installing ${packages.joinToString(", ")}...",
+                    standaloneProgress = 0.2f,
+                    standaloneLogs = listOf("apt-get install ${packages.joinToString(" ")}"),
+                )
+            }
+            val res = standaloneRuntime.installPackages(packages) { line ->
+                _state.update { st ->
+                    st.copy(
+                        standaloneProgress = (st.standaloneProgress + 0.04f).coerceAtMost(0.95f),
+                        standaloneLogs = (st.standaloneLogs + line).takeLast(60),
+                    )
+                }
+            }
+            val env = withContext(Dispatchers.IO) { standaloneRuntime.inspectStatus() }
+            res.onSuccess {
+                feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                _state.update {
+                    it.copy(
+                        standaloneEnv = env,
+                        standaloneBusy = false,
+                        standaloneProgress = 1f,
+                        standaloneStepText = "Packages installed",
+                        toastMessage = "Installed: ${packages.joinToString(", ")}",
+                    )
+                }
+            }.onFailure { e ->
+                _state.update {
+                    it.copy(
+                        standaloneEnv = env,
+                        standaloneBusy = false,
+                        connectionErrorDialog = "Package Install Failed" to (e.message ?: "Install failed"),
+                    )
+                }
+            }
+        }
+    }
+
+    fun setupStandaloneStorage() {
+        viewModelScope.launch(Dispatchers.IO) {
+            standaloneRuntime.setupStorageSymlinks()
+            val env = standaloneRuntime.inspectStatus()
+            _state.update {
+                it.copy(
+                    standaloneEnv = env,
+                    toastMessage = "~/storage linked to /sdcard",
+                )
+            }
+        }
+    }
+
+    fun removeStandaloneEnvironment() {
+        if (_state.value.standaloneBusy) return
+        viewModelScope.launch {
+            com.darkboyjyoti.opencode.data.StandaloneEngineService.stop(getApplication())
+            sseJob?.cancel()
+            fallbackPollJob?.cancel()
+            _state.update {
+                it.copy(
+                    standaloneBusy = true,
+                    standaloneStepText = "Removing standalone environment...",
+                    standaloneProgress = 0.5f,
+                    connection = ConnectionState.DISCONNECTED,
+                    serverInfo = null,
+                )
+            }
+            standaloneRuntime.removeEnvironment()
+            val env = withContext(Dispatchers.IO) { standaloneRuntime.inspectStatus() }
+            feedback.hapticTick(_state.value.settings.hapticFeedback)
+            _state.update {
+                it.copy(
+                    standaloneEnv = env,
+                    standaloneEngineRunning = false,
+                    standaloneBusy = false,
+                    standaloneStepText = "",
+                    standaloneProgress = 0f,
+                    standaloneLogs = emptyList(),
+                    toastMessage = "Standalone environment removed",
+                )
+            }
+        }
+    }
+
     fun startTermuxServer() {
         val ctx = getApplication<Application>()
-        refreshTermuxStatus()
-        if (!_state.value.termuxInstalled) {
-            _state.update { it.copy(connectionErrorDialog = "Termux Not Installed" to "Termux is not installed on this device.") }
-            return
-        }
-        if (!_state.value.hasTermuxPermission) {
-            _state.update { it.copy(connectionErrorDialog = "Permission Required" to "Grant Termux RUN_COMMAND permission first.") }
-            return
-        }
         val s = _state.value.settings
         val localSrv = s.servers.find { it.isTermuxLocal } ?: s.activeServer
         val pass = localSrv?.password?.trim().orEmpty().ifBlank { s.serverPassword.trim() }
@@ -816,12 +1016,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update {
                 it.copy(
                     passwordPromptServer = localSrv,
-                    passwordPromptError = "Password is required to start OpenCode in Termux.",
+                    passwordPromptError = "Password is required to start the local OpenCode server.",
                 )
             }
             return
         }
         val port = localSrv?.let { com.darkboyjyoti.opencode.data.extractPortFromUrl(it.url) } ?: s.serverPort
+
+        // Prefer built-in standalone Termux runtime whenever installed!
+        if (standaloneRuntime.isBootstrapped() && standaloneRuntime.isOpenCodeInstalled()) {
+            com.darkboyjyoti.opencode.data.StandaloneEngineService.start(ctx, port, pass)
+            feedback.hapticConfirm(s.hapticFeedback)
+            _state.update {
+                it.copy(
+                    standaloneEngineRunning = true,
+                    toastMessage = "Starting built-in OpenCode server on :$port...",
+                )
+            }
+            viewModelScope.launch {
+                delay(1800L)
+                connectAndLoad(autoStartIfDown = false, showErrors = true)
+            }
+            return
+        }
+
+        // Fallback to external Termux if installed
+        refreshTermuxStatus()
+        if (!_state.value.termuxInstalled) {
+            _state.update {
+                it.copy(
+                    connectionErrorDialog = "Local Environment Not Set Up" to
+                        "Set up the built-in Termux environment in Settings → Local Environment first."
+                )
+            }
+            return
+        }
+        if (!_state.value.hasTermuxPermission) {
+            _state.update { it.copy(connectionErrorDialog = "Permission Required" to "Grant Termux RUN_COMMAND permission first.") }
+            return
+        }
         val dir = localSrv?.workingDirectory?.ifBlank { s.workingDirectory } ?: s.workingDirectory
         TermuxBridge.startOpenCodeServer(ctx, port, pass, dir)
             .onSuccess {
@@ -838,12 +1071,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopTermuxServer() {
         val ctx = getApplication<Application>()
-        TermuxBridge.stopOpenCodeServer(ctx)
+        if (com.darkboyjyoti.opencode.data.StandaloneEngineService.isRunning.value) {
+            com.darkboyjyoti.opencode.data.StandaloneEngineService.stop(ctx)
+        } else {
+            TermuxBridge.stopOpenCodeServer(ctx)
+        }
         sseJob?.cancel()
         fallbackPollJob?.cancel()
         feedback.hapticTick(_state.value.settings.hapticFeedback)
         _state.update {
             it.copy(
+                standaloneEngineRunning = false,
                 connection = ConnectionState.DISCONNECTED,
                 serverInfo = null,
                 toastMessage = "OpenCode server stopped.",
