@@ -1112,8 +1112,17 @@ fun ChatScreen(
 
                 // Slim Horizontal Agent Mode Chip Strip above Composer (1-tap switch, long-press details modal, auto-hides with keyboard)
                 var inspectedAgent by remember { mutableStateOf<com.darkboyjyoti.opencode.data.AgentInfo?>(null) }
+                val orderedAgents = remember(state.agents) {
+                    fun agentRank(id: String): Int = when (id.lowercase()) {
+                        "build" -> 0
+                        "plan" -> 1
+                        "general" -> 2
+                        else -> 3
+                    }
+                    state.agents.sortedBy { agentRank(it.id) }
+                }
                 AnimatedVisibility(
-                    visible = !isKeyboardOpen && state.connection == ConnectionState.CONNECTED && state.agents.isNotEmpty(),
+                    visible = !isKeyboardOpen && state.connection == ConnectionState.CONNECTED && orderedAgents.isNotEmpty(),
                     enter = fadeIn(tween(150)) + expandVertically(tween(180)),
                     exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
                 ) {
@@ -1126,7 +1135,7 @@ fun ChatScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        state.agents.forEach { agent ->
+                        orderedAgents.forEach { agent ->
                             val isSelected = agent.id == activeAgentId
                             Surface(
                                 color = if (isSelected) colors.primaryContainer else colors.surfaceVariant.copy(alpha = 0.72f),

@@ -8,17 +8,25 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,6 +47,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -298,92 +308,93 @@ fun TerminalScreen(
         }
     }
 
-    Column(
+    var showSessionsSidebar by remember { mutableStateOf(false) }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(TermBg)
             .statusBarsPadding()
             .imePadding(),
     ) {
-        // Top Header + Multi-Session Tabs ([1], [2], +) + Paste / Clear
+    Column(
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        val activePtyIdx = state.ptySessions.indexOfFirst { it.id == activePtyId }.coerceAtLeast(0)
+        val activePty = state.ptySessions.find { it.id == activePtyId }
+        val isRealPty = activePty != null && !activePty.id.startsWith("shell_")
+        val displayCwd = remember(activePty?.cwd, state.settings.workingDirectory) {
+            val raw = (activePty?.cwd?.ifBlank { null } ?: state.settings.workingDirectory).trim().trimEnd('/', '\\')
+            val termuxHome = "/data/data/com.termux/files/home"
+            when {
+                raw.isBlank() -> "~"
+                raw == termuxHome -> "~"
+                raw.startsWith("$termuxHome/") -> "~/" + raw.removePrefix("$termuxHome/")
+                else -> {
+                    val m = Regex("^/(?:home|Users)/[^/]+(/.*)?$").matchEntire(raw)
+                    if (m != null) {
+                        val rest = m.groupValues[1]
+                        if (rest.isEmpty()) "~" else "~$rest"
+                    } else {
+                        raw
+                    }
+                }
+            }
+        }
+
+        // Ultra-Clean Minimal Terminal Header (Sessions live in the Termux-style Sidebar!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(TermBarBg)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(32.dp)
                     .clip(CircleShape)
                     .background(TermKeyBg)
                     .clickable(onClick = onOpenDrawer),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Menu, "Menu", tint = TermTextDefault, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Menu, "Menu", tint = TermTextDefault, modifier = Modifier.size(17.dp))
             }
 
+            // Sessions Sidebar Trigger ([1] / count)
             Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(TermKeyBg)
+                    .border(1.dp, Color(0xFF282E38), RoundedCornerShape(10.dp))
+                    .clickable { showSessionsSidebar = true }
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                state.ptySessions.forEachIndexed { idx, pty ->
-                    val isActive = pty.id == activePtyId
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isActive) colors.primary.copy(alpha = 0.24f) else TermKeyBg)
-                            .border(
-                                width = 1.dp,
-                                color = if (isActive) colors.primary else Color(0xFF282E38),
-                                shape = RoundedCornerShape(10.dp),
-                            )
-                            .clickable { vm.selectPtySession(pty.id) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (pty.status == "running") EmeraldOk else AmberWarn)
-                        )
-                        Text(
-                            text = "[${idx + 1}] ${pty.title.ifBlank { "shell" }}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                            color = if (isActive) Color.White else Color(0xFFB1BAC4),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close session",
-                            tint = Color(0xFF8B949E),
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clickable { vm.closePtySession(pty.id) },
-                        )
-                    }
-                }
-
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(TermKeyBg)
-                        .border(1.dp, Color(0xFF282E38), RoundedCornerShape(10.dp))
-                        .clickable { vm.createPtySession() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.Add, "New Terminal Session", tint = TermTextDefault, modifier = Modifier.size(17.dp))
-                }
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (isRealPty) EmeraldOk else AmberWarn)
+                )
+                Text(
+                    text = if (state.ptySessions.isEmpty()) "[0]" else "[${activePtyIdx + 1}/${state.ptySessions.size}]",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.SemiBold),
+                    color = Color.White,
+                    maxLines = 1,
+                )
             }
+
+            Text(
+                text = displayCwd,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 11.5.sp),
+                color = Color(0xFFB1BAC4),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
 
             Box(
                 modifier = Modifier
@@ -414,56 +425,6 @@ fun TerminalScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Rounded.DeleteSweep, "Clear", tint = Color(0xFFB1BAC4), modifier = Modifier.size(16.dp))
-            }
-        }
-
-        // VS Code-style Real Working Directory + Mode Status Strip
-        val activePty = state.ptySessions.find { it.id == activePtyId }
-        if (activePty != null) {
-            val isRealPty = !activePty.id.startsWith("shell_")
-            val displayCwd = remember(activePty.cwd, state.settings.workingDirectory) {
-                val raw = activePty.cwd.ifBlank { state.settings.workingDirectory }.trim()
-                when {
-                    raw.isBlank() -> "~"
-                    raw == "/data/data/com.termux/files/home" -> "~"
-                    raw.startsWith("/data/data/com.termux/files/home/") ->
-                        "~/" + raw.removePrefix("/data/data/com.termux/files/home/")
-                    else -> raw
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF0E1116))
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = displayCwd,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 11.sp),
-                    color = Color(0xFF8B949E),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(8.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(if (isRealPty) EmeraldOk else AmberWarn)
-                    )
-                    Text(
-                        text = if (isRealPty) "PTY" else "Shell",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 10.sp),
-                        color = Color(0xFF8B949E),
-                    )
-                }
             }
         }
 
@@ -594,6 +555,209 @@ fun TerminalScreen(
                 TermExtraKey("PGDN", Modifier.weight(1f)) { sendKey("\u001B[6~") }
             }
         }
+    }
+
+    // Termux-style Slide-Out Terminal Sessions Sidebar
+    AnimatedVisibility(
+        visible = showSessionsSidebar,
+        enter = fadeIn(tween(160)),
+        exit = fadeOut(tween(140)),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.54f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { showSessionsSidebar = false },
+                ),
+        )
+    }
+
+    AnimatedVisibility(
+        visible = showSessionsSidebar,
+        enter = slideInHorizontally(tween(200)) { -it },
+        exit = slideOutHorizontally(tween(180)) { -it },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .width(256.dp)
+                .background(Color(0xFF11141A))
+                .border(1.dp, Color(0xFF232833))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Terminal Sessions",
+                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = MonoFontFamily),
+                    fontWeight = FontWeight.SemiBold,
+                    color = TermTextDefault,
+                )
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(TermKeyBg)
+                        .clickable { showSessionsSidebar = false },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Close, "Close", tint = Color(0xFFB1BAC4), modifier = Modifier.size(15.dp))
+                }
+            }
+
+            HorizontalDivider(color = Color(0xFF222731))
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 6.dp),
+            ) {
+                if (state.ptySessions.isEmpty()) {
+                    Text(
+                        text = "No open sessions",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                        color = Color(0xFF8B949E),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    )
+                } else {
+                    state.ptySessions.forEachIndexed { idx, pty ->
+                        val isActive = pty.id == activePtyId
+                        val ptyIsReal = !pty.id.startsWith("shell_")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (isActive) colors.primary.copy(alpha = 0.2f) else Color.Transparent)
+                                .clickable {
+                                    vm.selectPtySession(pty.id)
+                                    showSessionsSidebar = false
+                                }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (ptyIsReal) EmeraldOk else AmberWarn)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "[${idx + 1}] ${pty.title.ifBlank { "shell" }}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (isActive) Color.White else Color(0xFFC9D1D9),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (pty.cwd.isNotBlank()) {
+                                    Text(
+                                        text = pty.cwd,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 10.sp),
+                                        color = Color(0xFF8B949E),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .clickable { vm.closePtySession(pty.id) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Close session",
+                                    tint = Color(0xFF8B949E),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = Color(0xFF222731))
+
+            // Termux-style Bottom Action Row: KEYBOARD | NEW SESSION
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0D1016))
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    color = TermKeyBg,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            showSessionsSidebar = false
+                            val tv = terminalViewRef
+                            if (tv != null) {
+                                tv.requestFocus()
+                                val imm = tv.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                                imm?.showSoftInput(tv, InputMethodManager.SHOW_IMPLICIT)
+                            }
+                        },
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "KEYBOARD",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.SemiBold),
+                            color = TermTextDefault,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Surface(
+                    color = colors.primary.copy(alpha = 0.22f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .border(1.dp, colors.primary.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            vm.createPtySession()
+                            showSessionsSidebar = false
+                        },
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "NEW SESSION",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
     }
 }
 

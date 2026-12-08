@@ -2126,11 +2126,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var terminalInitJob: Job? = null
 
     private fun formatPromptDir(rawDir: String): String {
-        val d = rawDir.trim().trimEnd('/')
+        val d = rawDir.trim().trimEnd('/', '\\')
         if (d.isBlank()) return "~"
-        if (d == "/data/data/com.termux/files/home") return "~"
-        if (d.startsWith("/data/data/com.termux/files/home/")) {
-            return "~/" + d.removePrefix("/data/data/com.termux/files/home/")
+        // Abbreviate home prefix cleanly across Termux, Linux, macOS, and Windows without hardcoding a single OS
+        val termuxHome = "/data/data/com.termux/files/home"
+        if (d == termuxHome) return "~"
+        if (d.startsWith("$termuxHome/")) return "~/" + d.removePrefix("$termuxHome/")
+        val posixHome = Regex("^/(?:home|Users)/[^/]+(/.*)?$").matchEntire(d)
+        if (posixHome != null) {
+            val rest = posixHome.groupValues[1]
+            return if (rest.isEmpty()) "~" else "~$rest"
         }
         return d
     }
@@ -2584,10 +2589,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val wrapped = if (isWindowsDir) {
                 cmd
             } else {
-                // Run via interactive bash (-i) on POSIX so ~/.bashrc aliases, functions, and PATH work!
-                val innerScript = "$cmd\n__oc_ec=\$?\nprintf '\\n$pwdMarker%s\\n' \"\$PWD\"\nexit \$__oc_ec"
+                // Non-interactive bash with 256-color/truecolor env & silent rc sourcing:
+                // - Never prints "exit" or job-control noise
+                // - Prevents zoxide _ZO_DOCTOR warnings while still enabling aliases/functions (like `z`)
+                // - Works globally across Termux, Linux, and macOS
+                val innerScript = buildString {
+                    append("export TERM=xterm-256color COLORTERM=truecolor CLICOLOR=1 CLICOLOR_FORCE=1 FORCE_COLOR=1 _ZO_DOCTOR=0\n")
+                    append("shopt -s expand_aliases 2>/dev/null || true\n")
+                    append("[ -f \"\$HOME/.bashrc\" ] && . \"\$HOME/.bashrc\" >/dev/null 2>&1 || true\n")
+                    append(cmd).append('\n')
+                    append("printf '\\n").append(pwdMarker).append("%s\\n' \"\$PWD\"\n")
+                }
                 val escapedInner = innerScript.replace("'", "'\"'\"'")
-                "if command -v bash >/dev/null 2>&1; then bash -ic '$escapedInner' </dev/null; else $cmd; __oc_ec=\$?; printf '\\n$pwdMarker%s\\n' \"\$PWD\"; exit \$__oc_ec; fi"
+                "if command -v bash >/dev/null 2>&1; then bash -c '$escapedInner' </dev/null; else export TERM=xterm-256color COLORTERM=truecolor CLICOLOR=1 CLICOLOR_FORCE=1 FORCE_COLOR=1 _ZO_DOCTOR=0; $cmd; printf '\\n$pwdMarker%s\\n' \"\$PWD\"; fi"
             }
             val dirParam = curDir.ifBlank { null }
             runCatching {
@@ -2598,14 +2612,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val rawBuf = StringBuilder()
                 var pollCount = 0
 
-                fun filterShellNoise(text: String): String = text
-                    .lines()
-                    .filterNot { line ->
-                        line.startsWith(pwdMarker) ||
-                            line.contains("cannot set terminal process group") ||
-                            line.contains("no job control in this shell")
-                    }
-                    .joinToString("\r\n")
+                fun filterShellNoise(text: String): String {
+                    val cleaned = text
+                        .replace("\r\n", "\n")
+                        .split("\n")
+                        .filterNot { line ->
+                            line.startsWith(pwdMarker) ||
+                                line.contains("cannot set terminal process group") ||
+                                line.contains("no job control in this shell")
+                        }
+                    return cleaned.joinToString("\r\n")
+                }
 
                 while (pollCount < 600) {
                     pollCount++
