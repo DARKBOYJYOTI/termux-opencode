@@ -35,6 +35,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -67,6 +69,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,6 +106,9 @@ fun TerminalScreen(
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val hostView = LocalView.current
 
     var ctrlState by remember { mutableStateOf(ModKeyState.OFF) }
     var altState by remember { mutableStateOf(ModKeyState.OFF) }
@@ -194,6 +202,16 @@ fun TerminalScreen(
         vm.ensureTerminalReady()
     }
 
+    // Automatically hide soft keyboard whenever all terminal sessions are closed (e.g. after typing `exit`)
+    LaunchedEffect(state.ptySessions.isEmpty()) {
+        if (state.ptySessions.isEmpty()) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow((terminalViewRef ?: hostView).windowToken, 0)
+        }
+    }
+
     // Stream incremental chunks or full reset into native Termux TerminalEmulator
     LaunchedEffect(activePtyId, rawOutput) {
         if (activePtyId == null) return@LaunchedEffect
@@ -227,6 +245,27 @@ fun TerminalScreen(
         val seq = if (mod > 1) "\u001B[1;${mod}$code" else "\u001B[$code"
         consumeLatchedModifiers()
         vm.sendPtyInput(seq)
+    }
+
+    fun sendFnKey(n: Int) {
+        val mod = xtermModCode()
+        val seq = when (n) {
+            1 -> if (mod > 1) "\u001B[1;${mod}P" else "\u001BOP"
+            2 -> if (mod > 1) "\u001B[1;${mod}Q" else "\u001BOQ"
+            3 -> if (mod > 1) "\u001B[1;${mod}R" else "\u001BOR"
+            4 -> if (mod > 1) "\u001B[1;${mod}S" else "\u001BOS"
+            5 -> if (mod > 1) "\u001B[15;${mod}~" else "\u001B[15~"
+            6 -> if (mod > 1) "\u001B[17;${mod}~" else "\u001B[17~"
+            7 -> if (mod > 1) "\u001B[18;${mod}~" else "\u001B[18~"
+            8 -> if (mod > 1) "\u001B[19;${mod}~" else "\u001B[19~"
+            9 -> if (mod > 1) "\u001B[20;${mod}~" else "\u001B[20~"
+            10 -> if (mod > 1) "\u001B[21;${mod}~" else "\u001B[21~"
+            11 -> if (mod > 1) "\u001B[23;${mod}~" else "\u001B[23~"
+            12 -> if (mod > 1) "\u001B[24;${mod}~" else "\u001B[24~"
+            else -> ""
+        }
+        consumeLatchedModifiers()
+        if (seq.isNotEmpty()) vm.sendPtyInput(seq)
     }
 
     fun sendKey(seq: String) {
@@ -352,7 +391,7 @@ fun TerminalScreen(
             }
         }
 
-        // Ultra-Clean Minimal Terminal Header (≡ opens Terminal Sessions Sidebar directly!)
+        // Ultra-Clean Minimal Terminal Header (sidebar is toggled from ≡ in the Extra Keys bar)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -361,18 +400,7 @@ fun TerminalScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(TermKeyBg)
-                    .clickable { showSessionsSidebar = true },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.Menu, "Terminal Sessions", tint = TermTextDefault, modifier = Modifier.size(17.dp))
-            }
-
-            // Sessions Sidebar Trigger ([1] / count)
+            // Sessions count badge ([1/1])
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
@@ -505,68 +533,155 @@ fun TerminalScreen(
             )
         }
 
-        // Authentic 2-Row Termux Extra Keys Bar (with SHIFT + Tap=Latch / LongPress=Lock)
+        // Authentic Swipeable 2-Page Termux Extra Keys Bar (Page 0: Primary + ≡ drawer toggle, Page 1: F1–F12 + INS/DEL/|/~)
+        val extraKeysPagerState = rememberPagerState(pageCount = { 2 })
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF07090C))
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(top = 4.dp, bottom = 3.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Row(
+            HorizontalPager(
+                state = extraKeysPagerState,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                TermExtraKey("ESC", Modifier.weight(1f)) { sendKey("\u001B") }
-                TermExtraKey("/", Modifier.weight(1f)) { sendKey("/") }
-                TermExtraKey("-", Modifier.weight(1f)) { sendKey("-") }
-                TermExtraKey("HOME", Modifier.weight(1f)) { sendKey("\u001B[H") }
-                TermExtraKey("↑", Modifier.weight(1f)) { sendArrow('A') }
-                TermExtraKey("END", Modifier.weight(1f)) { sendKey("\u001B[F") }
-                TermExtraKey("PGUP", Modifier.weight(1f)) { sendKey("\u001B[5~") }
+            ) { page ->
+                if (page == 0) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            TermExtraKey("ESC", Modifier.weight(1f)) { sendKey("\u001B") }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (showSessionsSidebar) colors.primary.copy(alpha = 0.25f) else TermKeyBg)
+                                    .border(
+                                        1.dp,
+                                        if (showSessionsSidebar) colors.primary else Color(0xFF282E38),
+                                        RoundedCornerShape(7.dp),
+                                    )
+                                    .clickable { showSessionsSidebar = !showSessionsSidebar },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Menu,
+                                    contentDescription = "Toggle Terminal Sidebar",
+                                    tint = if (showSessionsSidebar) colors.primary else TermTextDefault,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            TermExtraKey("/", Modifier.weight(0.85f)) { sendKey("/") }
+                            TermExtraKey("-", Modifier.weight(0.85f)) { sendKey("-") }
+                            TermExtraKey("HOME", Modifier.weight(1.05f)) { sendKey("\u001B[H") }
+                            TermExtraKey("↑", Modifier.weight(0.9f)) { sendArrow('A') }
+                            TermExtraKey("END", Modifier.weight(1f)) { sendKey("\u001B[F") }
+                            TermExtraKey("PGUP", Modifier.weight(1.05f)) { sendKey("\u001B[5~") }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            TermExtraKey("⇥", Modifier.weight(1f)) { sendKey("\t") }
+                            TermExtraKey(
+                                label = if (ctrlState == ModKeyState.LOCKED) "CTRL●" else "CTRL",
+                                modifier = Modifier.weight(1.1f),
+                                modState = ctrlState,
+                                onClick = {
+                                    ctrlState = if (ctrlState == ModKeyState.OFF) ModKeyState.LATCHED else ModKeyState.OFF
+                                },
+                                onLongClick = {
+                                    ctrlState = if (ctrlState == ModKeyState.LOCKED) ModKeyState.OFF else ModKeyState.LOCKED
+                                },
+                            )
+                            TermExtraKey(
+                                label = if (altState == ModKeyState.LOCKED) "ALT●" else "ALT",
+                                modifier = Modifier.weight(0.95f),
+                                modState = altState,
+                                onClick = {
+                                    altState = if (altState == ModKeyState.OFF) ModKeyState.LATCHED else ModKeyState.OFF
+                                },
+                                onLongClick = {
+                                    altState = if (altState == ModKeyState.LOCKED) ModKeyState.OFF else ModKeyState.LOCKED
+                                },
+                            )
+                            TermExtraKey(
+                                label = if (shiftState == ModKeyState.LOCKED) "SHFT●" else "SHIFT",
+                                modifier = Modifier.weight(1.1f),
+                                modState = shiftState,
+                                onClick = {
+                                    shiftState = if (shiftState == ModKeyState.OFF) ModKeyState.LATCHED else ModKeyState.OFF
+                                },
+                                onLongClick = {
+                                    shiftState = if (shiftState == ModKeyState.LOCKED) ModKeyState.OFF else ModKeyState.LOCKED
+                                },
+                            )
+                            TermExtraKey("←", Modifier.weight(0.85f)) { sendArrow('D') }
+                            TermExtraKey("↓", Modifier.weight(0.85f)) { sendArrow('B') }
+                            TermExtraKey("→", Modifier.weight(0.85f)) { sendArrow('C') }
+                            TermExtraKey("PGDN", Modifier.weight(1.05f)) { sendKey("\u001B[6~") }
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            TermExtraKey("F1", Modifier.weight(1f)) { sendFnKey(1) }
+                            TermExtraKey("F2", Modifier.weight(1f)) { sendFnKey(2) }
+                            TermExtraKey("F3", Modifier.weight(1f)) { sendFnKey(3) }
+                            TermExtraKey("F4", Modifier.weight(1f)) { sendFnKey(4) }
+                            TermExtraKey("F5", Modifier.weight(1f)) { sendFnKey(5) }
+                            TermExtraKey("F6", Modifier.weight(1f)) { sendFnKey(6) }
+                            TermExtraKey("INS", Modifier.weight(1f)) { sendKey("\u001B[2~") }
+                            TermExtraKey("DEL", Modifier.weight(1f)) { sendKey("\u001B[3~") }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            TermExtraKey("F7", Modifier.weight(1f)) { sendFnKey(7) }
+                            TermExtraKey("F8", Modifier.weight(1f)) { sendFnKey(8) }
+                            TermExtraKey("F9", Modifier.weight(1f)) { sendFnKey(9) }
+                            TermExtraKey("F10", Modifier.weight(1f)) { sendFnKey(10) }
+                            TermExtraKey("F11", Modifier.weight(1f)) { sendFnKey(11) }
+                            TermExtraKey("F12", Modifier.weight(1f)) { sendFnKey(12) }
+                            TermExtraKey("|", Modifier.weight(1f)) { sendKey("|") }
+                            TermExtraKey("~", Modifier.weight(1f)) { sendKey("~") }
+                        }
+                    }
+                }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                TermExtraKey("⇥", Modifier.weight(1f)) { sendKey("\t") }
-                TermExtraKey(
-                    label = if (ctrlState == ModKeyState.LOCKED) "CTRL●" else "CTRL",
-                    modifier = Modifier.weight(1.1f),
-                    modState = ctrlState,
-                    onClick = {
-                        ctrlState = if (ctrlState == ModKeyState.OFF) ModKeyState.LATCHED else ModKeyState.OFF
-                    },
-                    onLongClick = {
-                        ctrlState = if (ctrlState == ModKeyState.LOCKED) ModKeyState.OFF else ModKeyState.LOCKED
-                    },
-                )
-                TermExtraKey(
-                    label = if (altState == ModKeyState.LOCKED) "ALT●" else "ALT",
-                    modifier = Modifier.weight(1f),
-                    modState = altState,
-                    onClick = {
-                        altState = if (altState == ModKeyState.OFF) ModKeyState.LATCHED else ModKeyState.OFF
-                    },
-                    onLongClick = {
-                        altState = if (altState == ModKeyState.LOCKED) ModKeyState.OFF else ModKeyState.LOCKED
-                    },
-                )
-                TermExtraKey(
-                    label = if (shiftState == ModKeyState.LOCKED) "SHFT●" else "SHIFT",
-                    modifier = Modifier.weight(1.1f),
-                    modState = shiftState,
-                    onClick = {
-                        shiftState = if (shiftState == ModKeyState.OFF) ModKeyState.LATCHED else ModKeyState.OFF
-                    },
-                    onLongClick = {
-                        shiftState = if (shiftState == ModKeyState.LOCKED) ModKeyState.OFF else ModKeyState.LOCKED
-                    },
-                )
-                TermExtraKey("←", Modifier.weight(0.9f)) { sendArrow('D') }
-                TermExtraKey("↓", Modifier.weight(0.9f)) { sendArrow('B') }
-                TermExtraKey("→", Modifier.weight(0.9f)) { sendArrow('C') }
-                TermExtraKey("PGDN", Modifier.weight(1f)) { sendKey("\u001B[6~") }
+                repeat(2) { idx ->
+                    val selected = extraKeysPagerState.currentPage == idx
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 3.dp)
+                            .width(if (selected) 14.dp else 5.dp)
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) Color(0xFF8B949E) else Color(0xFF30363D)),
+                    )
+                }
             }
         }
     }
