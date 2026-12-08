@@ -74,6 +74,7 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -576,7 +577,12 @@ fun ChatScreen(
             .statusBarsPadding()
             .imePadding(),
     ) {
-        // Claude-style Top Bar with Menu on left, Title in center, Diff + New Chat on right
+        val parentSessionId = state.currentSession?.parentID?.takeIf { it.isNotBlank() }
+        val parentSession = remember(parentSessionId, state.sessions) {
+            parentSessionId?.let { pid -> state.sessions.firstOrNull { it.id == pid } }
+        }
+
+        // Claude-style Top Bar with Menu (or Back when inside a subagent) on left, Title in center, Diff + New Chat on right
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -584,8 +590,19 @@ fun ChatScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            CircularChromeButton(onClick = onOpenDrawer) {
-                Icon(Icons.Rounded.Menu, contentDescription = "Sessions", tint = colors.onSurface, modifier = Modifier.size(21.dp))
+            if (parentSessionId != null) {
+                CircularChromeButton(onClick = { vm.returnToParentSession() }) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back to Main Chat",
+                        tint = colors.onSurface,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            } else {
+                CircularChromeButton(onClick = onOpenDrawer) {
+                    Icon(Icons.Rounded.Menu, contentDescription = "Sessions", tint = colors.onSurface, modifier = Modifier.size(21.dp))
+                }
             }
 
             Row(
@@ -637,6 +654,53 @@ fun ChatScreen(
                 .fillMaxWidth(),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
+                if (parentSessionId != null) {
+                    val parentTitle = parentSession?.title?.takeIf { it.isNotBlank() } ?: "Main Chat"
+                    Surface(
+                        color = colors.primaryContainer.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 2.dp)
+                            .border(1.dp, colors.primary.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { vm.returnToParentSession() },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = "Back to $parentTitle",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Surface(
+                                color = colors.primary.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text(
+                                    text = "Subagent",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.primary,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
