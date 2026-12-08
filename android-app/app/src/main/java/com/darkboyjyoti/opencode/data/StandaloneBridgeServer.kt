@@ -1,14 +1,41 @@
 package com.darkboyjyoti.opencode.data
 
+import android.annotation.SuppressLint
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.bluetooth.BluetoothAdapter
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.location.LocationManager
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.BatteryManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.StatFs
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.provider.AlarmClock
+import android.provider.ContactsContract
+import android.provider.Settings
+import android.speech.tts.TextToSpeech
+import android.telephony.SmsManager
 import android.webkit.MimeTypeMap
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
+import com.darkboyjyoti.opencode.R
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -17,16 +44,23 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.security.SecureRandom
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Loopback-only (127.0.0.1) HTTP bridge allowing Debian proot CLI tools (xdg-open, open-edit,
- * android-clip, OpenCode OAuth login) to interact natively with Android's browser, text editors,
- * FileProvider, and clipboard without calling /system/bin/am.
+ * Loopback-only (127.0.0.1) HTTP bridge allowing Debian proot CLI tools to interact natively
+ * with Android capabilities, strictly gated by [AiPermissionManager] (Deny / Ask / Allow Always).
  */
 class StandaloneBridgeServer(private val context: Context) {
+
+    companion object {
+        private val URI_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:.*")
+        private const val AI_NOTIF_CHANNEL_ID = "opencode_ai_bridge_alerts"
+        private val notifCounter = AtomicInteger(8000)
+    }
 
     val token: String = buildString {
         val rng = SecureRandom()
@@ -39,12 +73,15 @@ class StandaloneBridgeServer(private val context: Context) {
     @Volatile
     private var running = false
     private var acceptThread: Thread? = null
+    @Volatile
+    private var ttsEngine: TextToSpeech? = null
 
     val port: Int get() = serverSocket?.localPort ?: 0
     val baseUrl: String get() = "http://127.0.0.1:$port"
 
     fun start() {
         if (running) return
+        AiPermissionManager.init(context)
         val ss = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
         serverSocket = ss
         running = true
@@ -65,15 +102,16 @@ class StandaloneBridgeServer(private val context: Context) {
         runCatching { serverSocket?.close() }
         serverSocket = null
         acceptThread = null
+        runCatching { ttsEngine?.shutdown() }
+        ttsEngine = null
     }
 
     private fun handleClient(socket: Socket) {
         socket.use { s ->
             runCatching {
-                s.soTimeout = 5000
+                s.soTimeout = 70_000
                 val inp = BufferedInputStream(s.getInputStream())
                 val headerBytes = ByteArrayOutputStream()
-                var prev = 0
                 var match = 0
                 while (true) {
                     val b = inp.read()
@@ -87,7 +125,6 @@ class StandaloneBridgeServer(private val context: Context) {
                         match == 3 && b == '\n'.code -> 4
                         else -> 0
                     }
-                    prev = b
                     if (match == 4) break
                 }
                 val headerText = headerBytes.toString("UTF-8")
@@ -121,47 +158,84 @@ class StandaloneBridgeServer(private val context: Context) {
                     }
                     buf.copyOf(readTotal)
                 } else ByteArray(0)
+                val bodyText = String(bodyBytes, Charsets.UTF_8).trim()
 
                 val pathOnly = fullPath.substringBefore('?')
-                val queryMap = parseQuery(fullPath.substringAfter('?', ""))
+                val q = parseQuery(fullPath.substringAfter('?', ""))
 
                 when {
-                    pathOnly == "/open" -> {
-                        val target = queryMap["target"]?.takeIf { it.isNotBlank() }
-                            ?: String(bodyBytes, Charsets.UTF_8).trim()
-                        val mode = queryMap["mode"]?.lowercase() ?: "view"
-                        if (target.isBlank()) {
-                            writeResponse(s, 400, "Missing target")
-                        } else {
-                            val ok = openTarget(target, editMode = mode == "edit")
-                            writeResponse(s, if (ok) 200 else 500, if (ok) "OK" else "Failed to open target")
-                        }
-                    }
-                    pathOnly == "/clipboard" && method == "GET" -> {
-                        writeResponse(s, 200, readClipboard())
-                    }
-                    pathOnly == "/clipboard" && method == "POST" -> {
-                        writeClipboard(String(bodyBytes, Charsets.UTF_8))
-                        writeResponse(s, 200, "OK")
-                    }
+                    pathOnly == "/open" -> handleOpen(s, q, bodyText)
+                    pathOnly == "/apps" -> handleListApps(s)
+                    pathOnly == "/launch" -> handleLaunchApp(s, q, bodyText)
+                    pathOnly == "/clipboard" && method == "GET" -> handleClipboardRead(s)
+                    pathOnly == "/clipboard" && method == "POST" -> handleClipboardWrite(s, bodyText)
+                    pathOnly == "/notify" -> handleNotify(s, q, bodyText)
+                    pathOnly == "/toast" -> handleToast(s, q, bodyText)
+                    pathOnly == "/vibrate" -> handleVibrate(s, q)
+                    pathOnly == "/tts" -> handleTts(s, q, bodyText)
+                    pathOnly == "/torch" -> handleTorch(s, q)
+                    pathOnly == "/share" -> handleShare(s, q, bodyText)
+                    pathOnly == "/info" -> handleInfo(s)
+                    pathOnly == "/alarm" -> handleAlarm(s, q)
+                    pathOnly == "/timer" -> handleTimer(s, q)
+                    pathOnly == "/settings" -> handleOpenSettings(s, q)
+                    pathOnly == "/wifi" -> handleWifi(s, q)
+                    pathOnly == "/bluetooth" -> handleBluetooth(s, q)
+                    pathOnly == "/sys-settings" -> handleSysSettings(s, q)
+                    pathOnly == "/contacts" -> handleContacts(s, q)
+                    pathOnly == "/location" -> handleLocation(s)
+                    pathOnly == "/sms" && method == "GET" -> handleSmsRead(s, q)
+                    pathOnly == "/sms" && method == "POST" -> handleSmsSend(s, q, bodyText)
+                    pathOnly == "/call" -> handleCall(s, q, bodyText)
                     else -> writeResponse(s, 404, "Not Found")
                 }
             }
         }
     }
 
-    private fun openTarget(target: String, editMode: Boolean): Boolean {
-        val trimmed = target.trim()
-        val isUriScheme = trimmed.startsWith("http://", ignoreCase = true) ||
-            trimmed.startsWith("https://", ignoreCase = true) ||
-            trimmed.startsWith("mailto:", ignoreCase = true) ||
-            trimmed.startsWith("tel:", ignoreCase = true) ||
-            trimmed.startsWith("geo:", ignoreCase = true)
+    private fun checkGate(
+        s: Socket,
+        capability: AiCapability,
+        actionTitle: String,
+        targetDetail: String,
+        requireSystemPerm: Boolean = false,
+    ): Boolean {
+        val allowed = AiPermissionManager.requestAccess(context, capability, actionTitle, targetDetail)
+        if (!allowed) {
+            writeResponse(s, 403, "Permission denied by user for '${capability.title}'. Enable it in OpenCode Settings > AI Permissions.")
+            return false
+        }
+        if (requireSystemPerm && !AiPermissionManager.hasSystemPermission(context, capability)) {
+            writeResponse(s, 412, "Android OS permission for '${capability.title}' is not granted yet. Open OpenCode Settings > AI Permissions to grant it.")
+            return false
+        }
+        return true
+    }
 
+    private fun handleOpen(s: Socket, q: Map<String, String>, bodyText: String) {
+        val target = q["target"]?.takeIf { it.isNotBlank() } ?: bodyText
+        val mode = q["mode"]?.lowercase() ?: "view"
+        if (target.isBlank()) {
+            writeResponse(s, 400, "Missing target")
+            return
+        }
+        val trimmed = target.trim()
+        val isUri = URI_SCHEME_REGEX.matches(trimmed) && !trimmed.startsWith("file://", ignoreCase = true)
+        val cap = if (isUri) AiCapability.OPEN_URLS else AiCapability.OPEN_FILES
+        val actionTitle = if (isUri) "Open URL / Deep Link" else if (mode == "edit") "Edit File in Android App" else "Open File in Android App"
+        if (!checkGate(s, cap, actionTitle, trimmed)) return
+
+        val ok = openTarget(trimmed, isUri = isUri, editMode = mode == "edit")
+        writeResponse(s, if (ok) 200 else 500, if (ok) "OK" else "Failed to open target: $trimmed")
+    }
+
+    private fun openTarget(trimmed: String, isUri: Boolean, editMode: Boolean): Boolean {
         return runCatching {
-            val intent = if (isUriScheme) {
-                Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val intent = if (isUri) {
+                if (trimmed.startsWith("intent:", ignoreCase = true)) {
+                    Intent.parseUri(trimmed, Intent.URI_INTENT_SCHEME)
+                } else {
+                    Intent(Intent.ACTION_VIEW, Uri.parse(trimmed))
                 }
             } else {
                 val resolved = resolveDebianPathToAndroidFile(trimmed)
@@ -177,18 +251,519 @@ class StandaloneBridgeServer(private val context: Context) {
                 val action = if (editMode) Intent.ACTION_EDIT else Intent.ACTION_VIEW
                 Intent(action).apply {
                     setDataAndType(uri, mime)
-                    addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    )
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 }
             }
-            Handler(Looper.getMainLooper()).post {
-                runCatching { context.startActivity(intent) }
+            AiPermissionManager.startActivitySafely(context, intent)
+        }.getOrDefault(false)
+    }
+
+    private fun handleListApps(s: Socket) {
+        if (!checkGate(s, AiCapability.APP_LIST, "List Installed Apps", "Query launcher apps on this device")) return
+        val pm = context.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = pm.queryIntentActivities(mainIntent, PackageManager.MATCH_ALL)
+        val lines = resolved
+            .mapNotNull { info ->
+                val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                val label = info.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { pkg }
+                "$label\t$pkg"
+            }
+            .distinct()
+            .sortedBy { it.lowercase() }
+        writeResponse(s, 200, lines.joinToString("\n"))
+    }
+
+    private fun handleLaunchApp(s: Socket, q: Map<String, String>, bodyText: String) {
+        val query = (q["target"]?.takeIf { it.isNotBlank() } ?: bodyText).trim()
+        if (query.isBlank()) {
+            writeResponse(s, 400, "Missing app name or package")
+            return
+        }
+        if (!checkGate(s, AiCapability.LAUNCH_APPS, "Launch Android App", query)) return
+
+        val pm = context.packageManager
+        var launchIntent = pm.getLaunchIntentForPackage(query)
+        var resolvedPkg = query
+        if (launchIntent == null) {
+            val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val apps = pm.queryIntentActivities(mainIntent, PackageManager.MATCH_ALL)
+            val lower = query.lowercase()
+            val match = apps.firstOrNull { it.activityInfo.packageName.equals(query, ignoreCase = true) }
+                ?: apps.firstOrNull { it.loadLabel(pm).toString().equals(query, ignoreCase = true) }
+                ?: apps.firstOrNull { it.loadLabel(pm).toString().lowercase().contains(lower) }
+                ?: apps.firstOrNull { it.activityInfo.packageName.lowercase().contains(lower) }
+            if (match != null) {
+                resolvedPkg = match.activityInfo.packageName
+                launchIntent = pm.getLaunchIntentForPackage(resolvedPkg)
+            }
+        }
+        if (launchIntent == null) {
+            writeResponse(s, 404, "App not found: $query")
+            return
+        }
+        val ok = AiPermissionManager.startActivitySafely(context, launchIntent)
+        writeResponse(s, if (ok) 200 else 500, if (ok) "Launched $resolvedPkg" else "Failed to launch $resolvedPkg")
+    }
+
+    private fun handleClipboardRead(s: Socket) {
+        if (!checkGate(s, AiCapability.CLIPBOARD_READ, "Read Android Clipboard", "Read current clipboard text")) return
+        val result = AtomicReference("")
+        val latch = CountDownLatch(1)
+        Handler(Looper.getMainLooper()).post {
+            runCatching {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                result.set(cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty())
+            }
+            latch.countDown()
+        }
+        latch.await(2, TimeUnit.SECONDS)
+        writeResponse(s, 200, result.get())
+    }
+
+    private fun handleClipboardWrite(s: Socket, bodyText: String) {
+        val preview = bodyText.take(120) + if (bodyText.length > 120) "..." else ""
+        if (!checkGate(s, AiCapability.CLIPBOARD_WRITE, "Copy to Clipboard", preview.ifBlank { "(empty)" })) return
+        Handler(Looper.getMainLooper()).post {
+            runCatching {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("opencode", bodyText))
+            }
+        }
+        writeResponse(s, 200, "OK")
+    }
+
+    private fun handleNotify(s: Socket, q: Map<String, String>, bodyText: String) {
+        val title = q["title"]?.takeIf { it.isNotBlank() } ?: "OpenCode"
+        val message = q["body"]?.takeIf { it.isNotBlank() } ?: bodyText.ifBlank { "Task update" }
+        if (!checkGate(s, AiCapability.NOTIFICATIONS, "Send Notification", "$title: $message", requireSystemPerm = true)) return
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(AI_NOTIF_CHANNEL_ID, "AI Bridge Notifications", NotificationManager.IMPORTANCE_DEFAULT)
+            nm.createNotificationChannel(ch)
+        }
+        val notif = NotificationCompat.Builder(context, AI_NOTIF_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setAutoCancel(true)
+            .build()
+        nm.notify(notifCounter.incrementAndGet(), notif)
+        writeResponse(s, 200, "OK")
+    }
+
+    private fun handleToast(s: Socket, q: Map<String, String>, bodyText: String) {
+        val msg = (q["msg"]?.takeIf { it.isNotBlank() } ?: bodyText).trim()
+        if (msg.isBlank()) {
+            writeResponse(s, 400, "Missing toast message")
+            return
+        }
+        if (!checkGate(s, AiCapability.TOAST_VIBRATE, "Show Toast", msg)) return
+        Handler(Looper.getMainLooper()).post {
+            Toast.makeText(context.applicationContext, msg, Toast.LENGTH_SHORT).show()
+        }
+        writeResponse(s, 200, "OK")
+    }
+
+    private fun handleVibrate(s: Socket, q: Map<String, String>) {
+        val ms = q["ms"]?.toLongOrNull()?.coerceIn(20L, 2000L) ?: 200L
+        if (!checkGate(s, AiCapability.TOAST_VIBRATE, "Vibrate Device", "${ms}ms")) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                val v = context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.vibrate(ms)
+                }
+            }
+        }
+        writeResponse(s, 200, "OK")
+    }
+
+    private fun handleTts(s: Socket, q: Map<String, String>, bodyText: String) {
+        val text = (q["text"]?.takeIf { it.isNotBlank() } ?: bodyText).trim()
+        if (text.isBlank()) {
+            writeResponse(s, 400, "Missing text")
+            return
+        }
+        if (!checkGate(s, AiCapability.TTS, "Speak Text (TTS)", text.take(140))) return
+        Handler(Looper.getMainLooper()).post {
+            val existing = ttsEngine
+            if (existing != null) {
+                existing.speak(text, TextToSpeech.QUEUE_FLUSH, null, "opencode_tts")
+            } else {
+                var engine: TextToSpeech? = null
+                engine = TextToSpeech(context.applicationContext) { status ->
+                    if (status == TextToSpeech.SUCCESS) {
+                        engine?.language = Locale.getDefault()
+                        engine?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "opencode_tts")
+                    }
+                }
+                ttsEngine = engine
+            }
+        }
+        writeResponse(s, 200, "OK")
+    }
+
+    private fun handleTorch(s: Socket, q: Map<String, String>) {
+        val state = q["state"]?.lowercase() ?: "on"
+        val turnOn = state == "on" || state == "1" || state == "true"
+        if (!checkGate(s, AiCapability.TORCH, "Flashlight / Torch", if (turnOn) "Turn flashlight ON" else "Turn flashlight OFF")) return
+        val ok = runCatching {
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val camId = cm.cameraIdList.firstOrNull { id ->
+                val chars = cm.getCameraCharacteristics(id)
+                val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                val facingBack = chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+                hasFlash && facingBack
+            } ?: cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return@runCatching false
+            cm.setTorchMode(camId, turnOn)
+            true
+        }.getOrDefault(false)
+        writeResponse(s, if (ok) 200 else 500, if (ok) "Torch ${if (turnOn) "ON" else "OFF"}" else "Failed to toggle torch")
+    }
+
+    private fun handleShare(s: Socket, q: Map<String, String>, bodyText: String) {
+        val fileParam = q["file"]?.trim().orEmpty()
+        val textParam = (q["text"]?.takeIf { it.isNotBlank() } ?: bodyText).trim()
+        val detail = if (fileParam.isNotBlank()) "File: $fileParam" else textParam.take(140)
+        if (detail.isBlank()) {
+            writeResponse(s, 400, "Missing text or file")
+            return
+        }
+        if (!checkGate(s, AiCapability.SHARE_SHEET, "Share via Android", detail)) return
+        val ok = runCatching {
+            val sendIntent = if (fileParam.isNotBlank()) {
+                val f = resolveDebianPathToAndroidFile(fileParam)
+                if (!f.exists()) return@runCatching false
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
+                Intent(Intent.ACTION_SEND).apply {
+                    type = mime
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    if (textParam.isNotBlank()) putExtra(Intent.EXTRA_TEXT, textParam)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, textParam)
+                }
+            }
+            val chooser = Intent.createChooser(sendIntent, "Share via")
+            AiPermissionManager.startActivitySafely(context, chooser)
+        }.getOrDefault(false)
+        writeResponse(s, if (ok) 200 else 500, if (ok) "OK" else "Failed to open share sheet")
+    }
+
+    private fun handleInfo(s: Socket) {
+        if (!checkGate(s, AiCapability.DEVICE_INFO, "Read Device Status", "Battery, network, Android version, free storage")) return
+        val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.coerceAtLeast(1) ?: 100
+        val pct = if (level >= 0) (level * 100) / scale else -1
+        val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        val netType = when {
+            caps == null -> "offline"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+            else -> "other"
+        }
+
+        val stat = StatFs(context.filesDir.absolutePath)
+        val freeMb = (stat.availableBlocksLong * stat.blockSizeLong) / (1024L * 1024L)
+        val totalMb = (stat.blockCountLong * stat.blockSizeLong) / (1024L * 1024L)
+
+        val out = buildString {
+            appendLine("model=${Build.MANUFACTURER} ${Build.MODEL}")
+            appendLine("android=${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            appendLine("battery=${pct}% (charging=$charging)")
+            appendLine("network=$netType")
+            appendLine("storage_free_mb=$freeMb")
+            appendLine("storage_total_mb=$totalMb")
+            appendLine("sdcard_mounted=${AiPermissionManager.isSdcardEnabled(context)}")
+        }
+        writeResponse(s, 200, out)
+    }
+
+    private fun handleAlarm(s: Socket, q: Map<String, String>) {
+        val hour = q["hour"]?.toIntOrNull()?.coerceIn(0, 23)
+        val minute = q["minute"]?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+        val message = q["message"]?.takeIf { it.isNotBlank() } ?: "OpenCode Alarm"
+        if (hour == null) {
+            writeResponse(s, 400, "Missing hour (0-23)")
+            return
+        }
+        val detail = String.format(Locale.US, "%02d:%02d — %s", hour, minute, message)
+        if (!checkGate(s, AiCapability.ALARMS_TIMERS, "Set Alarm", detail)) return
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, hour)
+            putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            putExtra(AlarmClock.EXTRA_MESSAGE, message)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+        }
+        val ok = AiPermissionManager.startActivitySafely(context, intent)
+        writeResponse(s, if (ok) 200 else 500, if (ok) "Alarm set for $detail" else "Failed to set alarm")
+    }
+
+    private fun handleTimer(s: Socket, q: Map<String, String>) {
+        val seconds = q["seconds"]?.toIntOrNull()?.coerceIn(1, 86400)
+        val message = q["message"]?.takeIf { it.isNotBlank() } ?: "OpenCode Timer"
+        if (seconds == null) {
+            writeResponse(s, 400, "Missing seconds")
+            return
+        }
+        val detail = "${seconds}s — $message"
+        if (!checkGate(s, AiCapability.ALARMS_TIMERS, "Set Timer", detail)) return
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            putExtra(AlarmClock.EXTRA_MESSAGE, message)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+        }
+        val ok = AiPermissionManager.startActivitySafely(context, intent)
+        writeResponse(s, if (ok) 200 else 500, if (ok) "Timer set for $detail" else "Failed to set timer")
+    }
+
+    private fun handleOpenSettings(s: Socket, q: Map<String, String>) {
+        val page = q["page"]?.lowercase() ?: "main"
+        if (!checkGate(s, AiCapability.OPEN_SETTINGS, "Open Android Settings", "Page: $page")) return
+        val action = when (page) {
+            "wifi" -> Settings.ACTION_WIFI_SETTINGS
+            "bluetooth", "bt" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            "battery" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            "storage" -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
+            "apps" -> Settings.ACTION_APPLICATION_SETTINGS
+            "dev", "developer" -> Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
+            "sound" -> Settings.ACTION_SOUND_SETTINGS
+            "display" -> Settings.ACTION_DISPLAY_SETTINGS
+            "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            else -> Settings.ACTION_SETTINGS
+        }
+        val ok = AiPermissionManager.startActivitySafely(context, Intent(action))
+        writeResponse(s, if (ok) 200 else 500, if (ok) "Opened $page settings" else "Failed to open settings")
+    }
+
+    private fun handleWifi(s: Socket, q: Map<String, String>) {
+        val state = q["state"]?.lowercase() ?: "panel"
+        if (!checkGate(s, AiCapability.WIFI_BLUETOOTH, "Wi-Fi Control", "Action: $state")) return
+        val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            AiPermissionManager.startActivitySafely(context, Intent(Settings.Panel.ACTION_WIFI))
+        } else {
+            runCatching {
+                @Suppress("DEPRECATION")
+                val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                @Suppress("DEPRECATION")
+                wm.isWifiEnabled = (state != "off")
+                true
+            }.getOrDefault(false)
+        }
+        writeResponse(s, if (ok) 200 else 500, if (ok) "Opened Wi-Fi toggle panel" else "Failed to open Wi-Fi control")
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleBluetooth(s: Socket, q: Map<String, String>) {
+        val state = q["state"]?.lowercase() ?: "on"
+        val needBtPerm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && state == "on"
+        if (!checkGate(s, AiCapability.WIFI_BLUETOOTH, "Bluetooth Control", "Action: $state", requireSystemPerm = needBtPerm)) return
+        val intent = if (state == "on") {
+            Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
+        } else {
+            Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+        }
+        val ok = AiPermissionManager.startActivitySafely(context, intent)
+        writeResponse(s, if (ok) 200 else 500, if (ok) "Opened Bluetooth control ($state)" else "Failed to open Bluetooth control")
+    }
+
+    private fun handleSysSettings(s: Socket, q: Map<String, String>) {
+        val action = q["action"]?.lowercase().orEmpty()
+        val value = q["value"]?.trim().orEmpty()
+        if (action.isBlank()) {
+            writeResponse(s, 400, "Missing action (volume_media|volume_ring|volume_alarm|ringer|brightness|auto_brightness|timeout|auto_rotate)")
+            return
+        }
+        val needsWriteSettings = action in setOf("brightness", "auto_brightness", "timeout", "auto_rotate")
+        if (!checkGate(s, AiCapability.MODIFY_SYSTEM_SETTINGS, "Modify System Setting", "$action = $value", requireSystemPerm = needsWriteSettings)) return
+
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val msg = runCatching {
+            when (action) {
+                "volume_media", "volume_ring", "volume_alarm" -> {
+                    val stream = when (action) {
+                        "volume_ring" -> AudioManager.STREAM_RING
+                        "volume_alarm" -> AudioManager.STREAM_ALARM
+                        else -> AudioManager.STREAM_MUSIC
+                    }
+                    val pct = value.toIntOrNull()?.coerceIn(0, 100) ?: error("Invalid percent")
+                    val max = am.getStreamMaxVolume(stream)
+                    val target = (max * pct) / 100
+                    am.setStreamVolume(stream, target, AudioManager.FLAG_SHOW_UI)
+                    "$action set to $pct%"
+                }
+                "ringer" -> {
+                    val mode = when (value.lowercase()) {
+                        "silent" -> AudioManager.RINGER_MODE_SILENT
+                        "vibrate" -> AudioManager.RINGER_MODE_VIBRATE
+                        else -> AudioManager.RINGER_MODE_NORMAL
+                    }
+                    am.ringerMode = mode
+                    "Ringer mode set to $value"
+                }
+                "brightness" -> {
+                    val pct = value.toIntOrNull()?.coerceIn(1, 100) ?: error("Invalid brightness 1-100")
+                    val raw = (pct * 255) / 100
+                    Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                    Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, raw)
+                    "Brightness set to $pct%"
+                }
+                "auto_brightness" -> {
+                    val on = value.lowercase() in setOf("on", "1", "true")
+                    Settings.System.putInt(
+                        context.contentResolver,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE,
+                        if (on) Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC else Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                    )
+                    "Auto brightness ${if (on) "ON" else "OFF"}"
+                }
+                "timeout" -> {
+                    val sec = value.toIntOrNull()?.coerceIn(15, 1800) ?: error("Invalid timeout seconds")
+                    Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, sec * 1000)
+                    "Screen timeout set to ${sec}s"
+                }
+                "auto_rotate" -> {
+                    val on = value.lowercase() in setOf("on", "1", "true")
+                    Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (on) 1 else 0)
+                    "Auto-rotate ${if (on) "ON" else "OFF"}"
+                }
+                else -> error("Unknown action: $action")
+            }
+        }
+        if (msg.isSuccess) {
+            writeResponse(s, 200, msg.getOrThrow())
+        } else {
+            writeResponse(s, 400, msg.exceptionOrNull()?.message ?: "Failed")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleContacts(s: Socket, q: Map<String, String>) {
+        val query = q["q"]?.trim().orEmpty()
+        if (!checkGate(s, AiCapability.CONTACTS_READ, "Read Contacts", if (query.isBlank()) "List contacts (top 30)" else "Search: $query", requireSystemPerm = true)) return
+        val results = mutableListOf<String>()
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER,
+        )
+        val selection = if (query.isNotBlank()) {
+            "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ? OR ${ContactsContract.CommonDataKinds.Phone.NUMBER} LIKE ?"
+        } else null
+        val selectionArgs = if (query.isNotBlank()) arrayOf("%$query%", "%$query%") else null
+        context.contentResolver.query(
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            projection,
+            selection,
+            selectionArgs,
+            "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC",
+        )?.use { cursor ->
+            while (cursor.moveToNext() && results.size < 30) {
+                val name = cursor.getString(0).orEmpty().trim()
+                val num = cursor.getString(1).orEmpty().trim()
+                if (name.isNotBlank() || num.isNotBlank()) {
+                    results.add("$name\t$num")
+                }
+            }
+        }
+        writeResponse(s, 200, results.distinct().joinToString("\n"))
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleLocation(s: Socket) {
+        if (!checkGate(s, AiCapability.LOCATION, "Read GPS Location", "Get last known device coordinates", requireSystemPerm = true)) return
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+        val best = providers.mapNotNull { p -> runCatching { lm.getLastKnownLocation(p) }.getOrNull() }
+            .maxByOrNull { it.time }
+        if (best == null) {
+            writeResponse(s, 404, "No recent location fix available")
+        } else {
+            val out = "lat=${best.latitude}\nlon=${best.longitude}\naccuracy_m=${best.accuracy}\nprovider=${best.provider}\ntime_ms=${best.time}"
+            writeResponse(s, 200, out)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleSmsRead(s: Socket, q: Map<String, String>) {
+        val limit = q["limit"]?.toIntOrNull()?.coerceIn(1, 50) ?: 15
+        val filter = q["q"]?.trim().orEmpty()
+        val detail = if (filter.isBlank()) "Read last $limit inbox SMS messages" else "Search SMS ($limit): $filter"
+        if (!checkGate(s, AiCapability.SMS_READ, "Read SMS Inbox", detail, requireSystemPerm = true)) return
+        val lines = mutableListOf<String>()
+        val uri = Uri.parse("content://sms/inbox")
+        context.contentResolver.query(uri, arrayOf("address", "date", "body"), null, null, "date DESC")?.use { cursor ->
+            while (cursor.moveToNext() && lines.size < limit) {
+                val from = cursor.getString(0).orEmpty()
+                val dateMs = cursor.getLong(1)
+                val body = cursor.getString(2).orEmpty().replace("\n", " ")
+                if (filter.isBlank() || from.contains(filter, ignoreCase = true) || body.contains(filter, ignoreCase = true)) {
+                    lines.add("[$dateMs] $from: $body")
+                }
+            }
+        }
+        writeResponse(s, 200, lines.joinToString("\n"))
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleSmsSend(s: Socket, q: Map<String, String>, bodyText: String) {
+        val to = q["to"]?.trim().orEmpty()
+        val msg = (q["msg"]?.takeIf { it.isNotBlank() } ?: bodyText).trim()
+        if (to.isBlank() || msg.isBlank()) {
+            writeResponse(s, 400, "Missing 'to' number or message")
+            return
+        }
+        if (!checkGate(s, AiCapability.SMS_SEND, "Send SMS via SIM", "To: $to\nMessage: $msg", requireSystemPerm = true)) return
+        val ok = runCatching {
+            val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.getSystemService(SmsManager::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                SmsManager.getDefault()
+            }
+            val parts = smsManager.divideMessage(msg)
+            if (parts.size > 1) {
+                smsManager.sendMultipartTextMessage(to, null, parts, null, null)
+            } else {
+                smsManager.sendTextMessage(to, null, msg, null, null)
             }
             true
         }.getOrDefault(false)
+        writeResponse(s, if (ok) 200 else 500, if (ok) "SMS sent to $to" else "Failed to send SMS")
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleCall(s: Socket, q: Map<String, String>, bodyText: String) {
+        val number = (q["number"]?.takeIf { it.isNotBlank() } ?: bodyText).trim()
+        if (number.isBlank()) {
+            writeResponse(s, 400, "Missing phone number")
+            return
+        }
+        if (!checkGate(s, AiCapability.DIRECT_CALL, "Direct Phone Call", "Call: $number", requireSystemPerm = true)) return
+        val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:${Uri.encode(number)}"))
+        val ok = AiPermissionManager.startActivitySafely(context, intent)
+        writeResponse(s, if (ok) 200 else 500, if (ok) "Calling $number" else "Failed to place call")
     }
 
     private fun resolveDebianPathToAndroidFile(virtualPath: String): File {
@@ -213,36 +788,15 @@ class StandaloneBridgeServer(private val context: Context) {
         }
     }
 
-    private fun readClipboard(): String {
-        val result = AtomicReference("")
-        val latch = CountDownLatch(1)
-        Handler(Looper.getMainLooper()).post {
-            runCatching {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                result.set(cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty())
-            }
-            latch.countDown()
-        }
-        latch.await(2, TimeUnit.SECONDS)
-        return result.get()
-    }
-
-    private fun writeClipboard(text: String) {
-        Handler(Looper.getMainLooper()).post {
-            runCatching {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(ClipData.newPlainText("opencode", text))
-            }
-        }
-    }
-
     private fun parseQuery(query: String): Map<String, String> {
         if (query.isBlank()) return emptyMap()
         return query.split('&').mapNotNull { pair ->
             val idx = pair.indexOf('=')
             if (idx <= 0) null
-            else URLDecoder.decode(pair.substring(0, idx), "UTF-8") to
-                URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+            else runCatching {
+                URLDecoder.decode(pair.substring(0, idx), "UTF-8") to
+                    URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+            }.getOrNull()
         }.toMap()
     }
 
@@ -252,7 +806,9 @@ class StandaloneBridgeServer(private val context: Context) {
             200 -> "OK"
             400 -> "Bad Request"
             401 -> "Unauthorized"
+            403 -> "Forbidden"
             404 -> "Not Found"
+            412 -> "Precondition Failed"
             else -> "Internal Server Error"
         }
         val resp = "HTTP/1.1 $code $statusText\r\n" +

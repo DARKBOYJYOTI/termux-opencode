@@ -57,11 +57,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.darkboyjyoti.opencode.data.AiPermissionManager
 import com.darkboyjyoti.opencode.data.TermuxBridge
 import com.darkboyjyoti.opencode.ui.AppScreen
 import com.darkboyjyoti.opencode.ui.MainViewModel
 import com.darkboyjyoti.opencode.ui.components.LaunchSplashOverlay
 import com.darkboyjyoti.opencode.ui.screens.AgentPickerSheet
+import com.darkboyjyoti.opencode.ui.screens.BridgeApprovalModal
 import com.darkboyjyoti.opencode.ui.screens.ChatScreen
 import com.darkboyjyoti.opencode.ui.screens.ClaudeBottomNavBar
 import com.darkboyjyoti.opencode.ui.screens.ConnectScreen
@@ -82,9 +84,22 @@ import com.darkboyjyoti.opencode.ui.theme.resolveIsDarkTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        AiPermissionManager.setForegroundActivity(this)
+    }
+
+    override fun onPause() {
+        if (AiPermissionManager.getForegroundActivity() === this) {
+            AiPermissionManager.setForegroundActivity(null)
+        }
+        super.onPause()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        AiPermissionManager.init(applicationContext)
         enableEdgeToEdge()
 
         setContent {
@@ -363,6 +378,13 @@ class MainActivity : ComponentActivity() {
                 }
                 state.pendingPermissions.firstOrNull()?.let { pending ->
                     PermissionSheet(req = pending, vm = vm)
+                }
+                val pendingBridgeReq by AiPermissionManager.pendingRequest.collectAsStateWithLifecycle()
+                pendingBridgeReq?.let { req ->
+                    BridgeApprovalModal(
+                        req = req,
+                        onDecide = { decision -> AiPermissionManager.resolvePendingRequest(req.id, decision) },
+                    )
                 }
                 state.passwordPromptServer?.let { srv ->
                     var passInput by remember(srv.id) { mutableStateOf("") }

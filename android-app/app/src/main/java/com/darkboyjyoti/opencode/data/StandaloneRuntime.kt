@@ -166,13 +166,15 @@ class StandaloneRuntime(private val context: Context) {
             "-b", "/sys",
             "-b", "${tmpDir.absolutePath}:/dev/shm",
         )
-        val sdcard = File("/sdcard")
-        if (sdcard.exists()) {
-            args.addAll(listOf("-b", "/sdcard:/sdcard"))
-        }
-        val storage = File("/storage")
-        if (storage.exists()) {
-            args.addAll(listOf("-b", "/storage:/storage"))
+        if (AiPermissionManager.isSdcardEnabled(context)) {
+            val sdcard = File("/sdcard")
+            if (sdcard.exists()) {
+                args.addAll(listOf("-b", "/sdcard:/sdcard"))
+            }
+            val storage = File("/storage")
+            if (storage.exists()) {
+                args.addAll(listOf("-b", "/storage:/storage"))
+            }
         }
         args.addAll(
             listOf(
@@ -433,80 +435,297 @@ class StandaloneRuntime(private val context: Context) {
         ensureBridgeAndAgentsConfig()
     }
 
+    private val agentsFile: File
+        get() = File(File(homeDir, ".config/opencode"), "AGENTS.md")
+
     /**
-     * Installs lightweight Android Bridge CLI wrappers (/usr/local/bin/xdg-open, open-edit, android-clip)
-     * and writes default OpenCode global AGENTS.md instructions (if not already present) so the AI knows
-     * it is running inside Debian arm64 proot on Android.
+     * Installs lightweight Android Bridge CLI wrappers in /usr/local/bin/ and keeps
+     * the auto-managed environment + live permissions block in /root/.config/opencode/AGENTS.md
+     * synced without ever erasing the user's custom instructions.
      */
     fun ensureBridgeAndAgentsConfig() {
         val localBin = File(rootfsDir, "usr/local/bin")
         localBin.mkdirs()
 
-        val xdgOpen = File(localBin, "xdg-open")
-        xdgOpen.writeText(
-            """#!/bin/sh
-if [ -z "${'$'}1" ]; then
-  echo "Usage: xdg-open <url-or-file>" >&2
-  exit 1
-fi
-if [ -z "${'$'}OPENCODE_ANDROID_BRIDGE_URL" ]; then
+        fun writeBin(name: String, script: String) {
+            val f = File(localBin, name)
+            f.writeText(script)
+            runCatching { Os.chmod(f.absolutePath, 0b111_101_101) }
+        }
+
+        val guard = """if [ -z "${'$'}OPENCODE_ANDROID_BRIDGE_URL" ]; then
   echo "Android bridge not active." >&2
   exit 1
-fi
+fi"""
+        val curlBase = """curl -sS --max-time 65 -w "\n%{http_code}" -H "X-Bridge-Token: ${'$'}OPENCODE_ANDROID_BRIDGE_TOKEN""""
+        val curlHelper = """_bridge_req() {
+  RESP=${'$'}($curlBase "${'$'}@")
+  CODE=${'$'}(printf '%s' "${'$'}RESP" | tail -n 1)
+  BODY=${'$'}(printf '%s' "${'$'}RESP" | sed '${'$'}d')
+  if [ "${'$'}CODE" -ge 200 ] && [ "${'$'}CODE" -lt 300 ]; then
+    [ -n "${'$'}BODY" ] && printf '%s\n' "${'$'}BODY"
+    exit 0
+  else
+    [ -n "${'$'}BODY" ] && printf '%s\n' "${'$'}BODY" >&2 || echo "Bridge error HTTP ${'$'}CODE" >&2
+    exit 1
+  fi
+}"""
+
+        writeBin(
+            "xdg-open",
+            """#!/bin/sh
+[ -z "${'$'}1" ] && { echo "Usage: xdg-open <url-or-file>" >&2; exit 1; }
+$guard
+$curlHelper
 TARGET="${'$'}1"
 case "${'$'}TARGET" in
-  http://*|https://*|mailto:*|tel:*|geo:*) ;;
+  [a-zA-Z]*:*) ;;
   /*) ;;
   *) TARGET="${'$'}PWD/${'$'}TARGET" ;;
 esac
-exec curl -fsS -H "X-Bridge-Token: ${'$'}OPENCODE_ANDROID_BRIDGE_TOKEN" \
-  -X POST --data-raw "${'$'}TARGET" \
-  "${'$'}OPENCODE_ANDROID_BRIDGE_URL/open?mode=view" >/dev/null
+_bridge_req -X POST --data-raw "${'$'}TARGET" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/open?mode=view"
 """
         )
-        runCatching { Os.chmod(xdgOpen.absolutePath, 0b111_101_101) }
 
-        val openEdit = File(localBin, "open-edit")
-        openEdit.writeText(
+        writeBin(
+            "open-edit",
             """#!/bin/sh
-if [ -z "${'$'}1" ]; then
-  echo "Usage: open-edit <file>" >&2
-  exit 1
-fi
-if [ -z "${'$'}OPENCODE_ANDROID_BRIDGE_URL" ]; then
-  echo "Android bridge not active." >&2
-  exit 1
-fi
+[ -z "${'$'}1" ] && { echo "Usage: open-edit <file>" >&2; exit 1; }
+$guard
+$curlHelper
 TARGET="${'$'}1"
 case "${'$'}TARGET" in
   /*) ;;
   *) TARGET="${'$'}PWD/${'$'}TARGET" ;;
 esac
-exec curl -fsS -H "X-Bridge-Token: ${'$'}OPENCODE_ANDROID_BRIDGE_TOKEN" \
-  -X POST --data-raw "${'$'}TARGET" \
-  "${'$'}OPENCODE_ANDROID_BRIDGE_URL/open?mode=edit" >/dev/null
+_bridge_req -X POST --data-raw "${'$'}TARGET" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/open?mode=edit"
 """
         )
-        runCatching { Os.chmod(openEdit.absolutePath, 0b111_101_101) }
 
-        val androidClip = File(localBin, "android-clip")
-        androidClip.writeText(
+        writeBin(
+            "android-apps",
             """#!/bin/sh
-if [ -z "${'$'}OPENCODE_ANDROID_BRIDGE_URL" ]; then
-  echo "Android bridge not active." >&2
-  exit 1
-fi
+$guard
+$curlHelper
+_bridge_req "${'$'}OPENCODE_ANDROID_BRIDGE_URL/apps"
+"""
+        )
+
+        writeBin(
+            "android-launch",
+            """#!/bin/sh
+[ -z "${'$'}1" ] && { echo "Usage: android-launch <app-name-or-package>" >&2; exit 1; }
+$guard
+$curlHelper
+_bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/launch"
+"""
+        )
+
+        writeBin(
+            "android-clip",
+            """#!/bin/sh
+$guard
+$curlHelper
 if [ "${'$'}1" = "--set" ] || [ "${'$'}1" = "-i" ]; then
-  exec curl -fsS -H "X-Bridge-Token: ${'$'}OPENCODE_ANDROID_BRIDGE_TOKEN" \
-    -X POST --data-binary @- \
-    "${'$'}OPENCODE_ANDROID_BRIDGE_URL/clipboard" >/dev/null
+  shift
+  if [ "${'$'}#" -gt 0 ]; then
+    _bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/clipboard"
+  else
+    _bridge_req -X POST --data-binary @- "${'$'}OPENCODE_ANDROID_BRIDGE_URL/clipboard"
+  fi
 else
-  exec curl -fsS -H "X-Bridge-Token: ${'$'}OPENCODE_ANDROID_BRIDGE_TOKEN" \
-    "${'$'}OPENCODE_ANDROID_BRIDGE_URL/clipboard"
+  _bridge_req "${'$'}OPENCODE_ANDROID_BRIDGE_URL/clipboard"
 fi
 """
         )
-        runCatching { Os.chmod(androidClip.absolutePath, 0b111_101_101) }
+
+        writeBin(
+            "android-notify",
+            """#!/bin/sh
+TITLE="${'$'}{1:-OpenCode}"
+BODY="${'$'}{2:-Task update}"
+$guard
+$curlHelper
+_bridge_req -G --data-urlencode "title=${'$'}TITLE" --data-urlencode "body=${'$'}BODY" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/notify"
+"""
+        )
+
+        writeBin(
+            "android-toast",
+            """#!/bin/sh
+[ -z "${'$'}1" ] && { echo "Usage: android-toast <message>" >&2; exit 1; }
+$guard
+$curlHelper
+_bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/toast"
+"""
+        )
+
+        writeBin(
+            "android-vibrate",
+            """#!/bin/sh
+MS="${'$'}{1:-200}"
+$guard
+$curlHelper
+_bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/vibrate?ms=${'$'}MS"
+"""
+        )
+
+        writeBin(
+            "android-tts",
+            """#!/bin/sh
+[ -z "${'$'}1" ] && { echo "Usage: android-tts <text>" >&2; exit 1; }
+$guard
+$curlHelper
+_bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/tts"
+"""
+        )
+
+        writeBin(
+            "android-torch",
+            """#!/bin/sh
+STATE="${'$'}{1:-on}"
+$guard
+$curlHelper
+_bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/torch?state=${'$'}STATE"
+"""
+        )
+
+        writeBin(
+            "android-share",
+            """#!/bin/sh
+[ -z "${'$'}1" ] && { echo "Usage: android-share [--file <path>] <text>" >&2; exit 1; }
+$guard
+$curlHelper
+if [ "${'$'}1" = "--file" ] && [ -n "${'$'}2" ]; then
+  F="${'$'}2"
+  case "${'$'}F" in /*) ;; *) F="${'$'}PWD/${'$'}F" ;; esac
+  shift 2
+  _bridge_req -G --data-urlencode "file=${'$'}F" --data-urlencode "text=${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/share"
+else
+  _bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/share"
+fi
+"""
+        )
+
+        writeBin(
+            "android-info",
+            """#!/bin/sh
+$guard
+$curlHelper
+_bridge_req "${'$'}OPENCODE_ANDROID_BRIDGE_URL/info"
+"""
+        )
+
+        writeBin(
+            "android-alarm",
+            """#!/bin/sh
+[ -z "${'$'}1" ] && { echo "Usage: android-alarm <hour 0-23> [minute 0-59] [message]" >&2; exit 1; }
+H="${'$'}1"; M="${'$'}{2:-0}"; shift 2 2>/dev/null || true
+$guard
+$curlHelper
+_bridge_req -G --data-urlencode "hour=${'$'}H" --data-urlencode "minute=${'$'}M" --data-urlencode "message=${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/alarm"
+"""
+        )
+
+        writeBin(
+            "android-timer",
+            """#!/bin/sh
+[ -z "${'$'}1" ] && { echo "Usage: android-timer <seconds> [message]" >&2; exit 1; }
+SEC="${'$'}1"; shift 1
+$guard
+$curlHelper
+_bridge_req -G --data-urlencode "seconds=${'$'}SEC" --data-urlencode "message=${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/timer"
+"""
+        )
+
+        writeBin(
+            "android-settings",
+            """#!/bin/sh
+PAGE="${'$'}{1:-main}"
+$guard
+$curlHelper
+_bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/settings?page=${'$'}PAGE"
+"""
+        )
+
+        writeBin(
+            "android-wifi",
+            """#!/bin/sh
+STATE="${'$'}{1:-panel}"
+$guard
+$curlHelper
+_bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/wifi?state=${'$'}STATE"
+"""
+        )
+
+        writeBin(
+            "android-bluetooth",
+            """#!/bin/sh
+STATE="${'$'}{1:-on}"
+$guard
+$curlHelper
+_bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/bluetooth?state=${'$'}STATE"
+"""
+        )
+
+        writeBin(
+            "android-sys-settings",
+            """#!/bin/sh
+[ -z "${'$'}2" ] && { echo "Usage: android-sys-settings <volume_media|volume_ring|volume_alarm|ringer|brightness|auto_brightness|timeout|auto_rotate> <value>" >&2; exit 1; }
+$guard
+$curlHelper
+_bridge_req -G --data-urlencode "action=${'$'}1" --data-urlencode "value=${'$'}2" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/sys-settings"
+"""
+        )
+
+        writeBin(
+            "android-contacts",
+            """#!/bin/sh
+$guard
+$curlHelper
+_bridge_req -G --data-urlencode "q=${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/contacts"
+"""
+        )
+
+        writeBin(
+            "android-location",
+            """#!/bin/sh
+$guard
+$curlHelper
+_bridge_req "${'$'}OPENCODE_ANDROID_BRIDGE_URL/location"
+"""
+        )
+
+        writeBin(
+            "android-sms-read",
+            """#!/bin/sh
+LIMIT="${'$'}{1:-15}"; shift 1 2>/dev/null || true
+$guard
+$curlHelper
+_bridge_req -G --data-urlencode "limit=${'$'}LIMIT" --data-urlencode "q=${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/sms"
+"""
+        )
+
+        writeBin(
+            "android-sms-send",
+            """#!/bin/sh
+[ -z "${'$'}2" ] && { echo "Usage: android-sms-send <phone-number> <message>" >&2; exit 1; }
+TO="${'$'}1"; shift 1
+$guard
+$curlHelper
+_bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/sms?to=${'$'}TO"
+"""
+        )
+
+        writeBin(
+            "android-call",
+            """#!/bin/sh
+[ -z "${'$'}1" ] && { echo "Usage: android-call <phone-number>" >&2; exit 1; }
+$guard
+$curlHelper
+_bridge_req -X POST --data-raw "${'$'}1" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/call"
+"""
+        )
 
         listOf("open", "termux-open", "termux-open-url").forEach { alias ->
             val link = File(localBin, alias)
@@ -516,25 +735,78 @@ fi
             }
         }
 
-        // Write default global OpenCode AGENTS.md only if user hasn't created one yet
-        val agentsDir = File(homeDir, ".config/opencode")
-        agentsDir.mkdirs()
-        val agentsFile = File(agentsDir, "AGENTS.md")
-        if (!agentsFile.exists()) {
-            agentsFile.writeText(
-                """# Runtime Environment (OpenCode Android Standalone)
+        syncManagedAgentsSection()
+    }
 
-- **OS & Architecture**: Debian Linux (`aarch64` / `arm64`) running inside `proot` on an Android device (not bare-metal desktop Linux).
-- **Limitations**: No `systemd`/`systemctl`, no Docker daemon, no kernel modules, no X11/Wayland display server. Do not use `sudo` (you already run as `root` inside `proot`).
-- **Packages**: Use `apt-get install -y` for Debian `arm64` packages. Always install `arm64`/`aarch64` binaries (never `x86_64`/`amd64`).
-- **Android Storage**: The user's Android internal storage is mounted at `/sdcard` (also linked at `/root/storage/shared`, `/root/storage/downloads`, `/root/storage/documents`). Files inside `/root` are also accessible to other Android apps via the Android Files app (`OpenCode`).
-- **Android Bridge Commands**:
-  - `xdg-open <url-or-file>` (or `open`): Opens URLs (including OAuth login links) in the user's Android browser, or opens files in Android viewer apps.
-  - `open-edit <file>`: Opens a file in an Android text editor with read/write permission so edits save back directly.
-  - `android-clip` / `android-clip --set`: Reads or writes the Android clipboard.
-"""
-            )
+    fun getManagedAgentsBlock(): String {
+        AiPermissionManager.init(context)
+        val sdcardOn = AiPermissionManager.isSdcardEnabled(context)
+        val enabledLines = AiCapability.entries
+            .filter { !it.isToggleOnly }
+            .mapNotNull { cap ->
+                when (AiPermissionManager.getPolicy(context, cap)) {
+                    PermissionPolicy.ALLOW_ALWAYS -> "  - `${cap.cliHint}` — ${cap.title} (Allowed)"
+                    PermissionPolicy.ASK -> "  - `${cap.cliHint}` — ${cap.title} (Will prompt user for approval)"
+                    PermissionPolicy.DENY -> null
+                }
+            }
+        return buildString {
+            appendLine("<!-- OPENCODE-ANDROID-MANAGED-START -->")
+            appendLine("# Runtime Environment (OpenCode Android Standalone)")
+            appendLine()
+            appendLine("- **OS & Architecture**: Debian Linux (`aarch64` / `arm64`) running inside `proot` on an Android device (not bare-metal desktop Linux).")
+            appendLine("- **Limitations**: No `systemd`/`systemctl`, no Docker daemon, no kernel modules, no X11/Wayland display server. Do not use `sudo` (you already run as `root` inside `proot`).")
+            appendLine("- **Packages**: Use `apt-get install -y` for Debian `arm64` packages. Always install `arm64`/`aarch64` binaries (never `x86_64`/`amd64`).")
+            if (sdcardOn) {
+                appendLine("- **Android Storage**: Enabled — `/sdcard` is mounted (and `/root` is also visible in the Android Files app under `OpenCode`).")
+            } else {
+                appendLine("- **Android Storage**: Sandboxed — `/sdcard` is currently DISABLED in OpenCode Settings > AI Permissions. Work inside `/root` only.")
+            }
+            if (enabledLines.isNotEmpty()) {
+                appendLine("- **Android Bridge CLI Commands** (user-controlled permissions):")
+                enabledLines.forEach { appendLine(it) }
+            } else {
+                appendLine("- **Android Bridge CLI Commands**: All Android bridge permissions are currently denied in Settings > AI Permissions.")
+            }
+            append("<!-- OPENCODE-ANDROID-MANAGED-END -->")
         }
+    }
+
+    fun readUserCustomInstructions(): String {
+        val file = agentsFile
+        if (!file.exists()) return ""
+        val raw = runCatching { file.readText() }.getOrDefault("")
+        val startIdx = raw.indexOf("<!-- OPENCODE-ANDROID-MANAGED-START -->")
+        val endMarker = "<!-- OPENCODE-ANDROID-MANAGED-END -->"
+        val endIdx = raw.indexOf(endMarker)
+        if (startIdx >= 0 && endIdx > startIdx) {
+            val before = raw.substring(0, startIdx)
+            val after = raw.substring(endIdx + endMarker.length)
+            return (before + after).trim()
+        }
+        // Migrate legacy auto-generated AGENTS.md cleanly
+        if (raw.trimStart().startsWith("# Runtime Environment (OpenCode Android Standalone)")) {
+            return ""
+        }
+        return raw.trim()
+    }
+
+    fun writeUserCustomInstructions(customText: String) {
+        val file = agentsFile
+        file.parentFile?.mkdirs()
+        val managed = getManagedAgentsBlock()
+        val cleanCustom = customText.trim()
+        val combined = if (cleanCustom.isNotBlank()) {
+            "$cleanCustom\n\n$managed\n"
+        } else {
+            "$managed\n"
+        }
+        file.writeText(combined)
+    }
+
+    fun syncManagedAgentsSection() {
+        val custom = readUserCustomInstructions()
+        writeUserCustomInstructions(custom)
     }
 
     private fun extractTarXzStrippingRoot(tarXzFile: File, destRoot: File) {

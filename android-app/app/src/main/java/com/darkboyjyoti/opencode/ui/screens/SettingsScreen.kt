@@ -54,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,8 +103,11 @@ fun SettingsScreen(
     var addingServer by remember { mutableStateOf(false) }
     var showLocalEnvModal by remember { mutableStateOf(false) }
     var confirmRemoveEnv by remember { mutableStateOf(false) }
+    var showAiPermissions by remember { mutableStateOf(false) }
+    var showAiPromptEditor by remember { mutableStateOf(false) }
     var phantomInfo by remember { mutableStateOf(com.darkboyjyoti.opencode.data.PhantomProcessHelper.inspect(ctx)) }
     var showPhantomGuide by remember { mutableStateOf(false) }
+    val aiPolicies by com.darkboyjyoti.opencode.data.AiPermissionManager.policies.collectAsState()
     var selectedBundleIds by remember {
         mutableStateOf(
             com.darkboyjyoti.opencode.data.StandaloneRuntime.DEFAULT_PACKAGE_BUNDLES
@@ -501,6 +505,101 @@ fun SettingsScreen(
                                             .fillMaxWidth()
                                             .height(5.dp)
                                             .clip(RoundedCornerShape(6.dp)),
+                                    )
+                                }
+                            }
+                        }
+
+                        // ── AI Permissions & Global Instructions ──────────────
+                        SectionCard("AI Permissions & Instructions") {
+                            val activeCount = aiPolicies.values.count { it != com.darkboyjyoti.opencode.data.PermissionPolicy.DENY }
+                            val sdcardEnabled = aiPolicies[com.darkboyjyoti.opencode.data.AiCapability.STORAGE_SDCARD] ==
+                                com.darkboyjyoti.opencode.data.PermissionPolicy.ALLOW_ALWAYS
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.background)
+                                    .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
+                                    .clickable { showAiPermissions = true }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(if (sdcardEnabled) AmberWarn else EmeraldOk)
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "AI & Android Permissions",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        text = "$activeCount active • /sdcard ${if (sdcardEnabled) "Mounted" else "Sandboxed"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                Surface(
+                                    color = colors.primaryContainer,
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text(
+                                        text = "Manage",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.primary,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.background)
+                                    .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
+                                    .clickable { showAiPromptEditor = true }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "AI Instructions (AGENTS.md)",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        text = "Edit global custom prompt loaded in every chat session",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                Surface(
+                                    color = colors.secondaryContainer,
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text(
+                                        text = "Edit",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                                     )
                                 }
                             }
@@ -1410,6 +1509,21 @@ private fun ThemeModeSelector(
                 )
             }
         }
+    }
+    if (showAiPermissions) {
+        AiPermissionsModal(
+            onDismiss = { showAiPermissions = false },
+            onRestartEngine = { vm.startTermuxServer() },
+        )
+    }
+
+    if (showAiPromptEditor) {
+        AiPromptEditorModal(
+            onDismiss = { showAiPromptEditor = false },
+            onSaved = { msg ->
+                android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show()
+            },
+        )
     }
 }
 
