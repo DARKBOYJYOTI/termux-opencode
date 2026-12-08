@@ -605,6 +605,183 @@ fun SettingsScreen(
                             }
                         }
 
+                        // ── Voice Input (Groq Whisper + Smart Fallback) ───────
+                        SectionCard("Voice Input (Groq Whisper)") {
+                            LaunchedEffect(Unit) { com.darkboyjyoti.opencode.data.VoiceInputManager.init(ctx) }
+                            val savedKey by com.darkboyjyoti.opencode.data.VoiceInputManager.apiKey.collectAsState()
+                            val savedModel by com.darkboyjyoti.opencode.data.VoiceInputManager.model.collectAsState()
+                            val savedLang by com.darkboyjyoti.opencode.data.VoiceInputManager.language.collectAsState()
+                            val savedEndpoint by com.darkboyjyoti.opencode.data.VoiceInputManager.endpoint.collectAsState()
+
+                            var keyDraft by remember(savedKey) { mutableStateOf(savedKey) }
+                            var showKey by remember { mutableStateOf(false) }
+                            var showCustomEndpoint by remember { mutableStateOf(false) }
+                            var endpointDraft by remember(savedEndpoint) { mutableStateOf(savedEndpoint) }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = if (savedKey.isNotBlank()) "Groq Whisper active (auto-fallback to Android)" else "Using Android built-in voice",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (savedKey.isNotBlank()) EmeraldOk else colors.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Surface(
+                                    color = if (savedKey.isNotBlank()) EmeraldOk.copy(alpha = 0.16f) else colors.secondaryContainer,
+                                    shape = RoundedCornerShape(8.dp),
+                                ) {
+                                    Text(
+                                        text = if (savedKey.isNotBlank()) "Active" else "Fallback",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (savedKey.isNotBlank()) EmeraldOk else colors.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = keyDraft,
+                                    onValueChange = { keyDraft = it },
+                                    label = { Text("Groq API Key") },
+                                    placeholder = { Text("gsk_...") },
+                                    singleLine = true,
+                                    visualTransformation = if (showKey) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        TextButton(onClick = { showKey = !showKey }) {
+                                            Text(if (showKey) "Hide" else "Show", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(
+                                    onClick = {
+                                        com.darkboyjyoti.opencode.data.VoiceInputManager.setApiKey(ctx, keyDraft)
+                                        android.widget.Toast.makeText(
+                                            ctx,
+                                            if (keyDraft.isBlank()) "Cleared Groq API key" else "Saved Groq Whisper API key",
+                                            android.widget.Toast.LENGTH_SHORT,
+                                        ).show()
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                ) { Text("Save") }
+                            }
+
+                            Text(
+                                text = "Whisper Model (auto-switches on 429 rate limit)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf(
+                                    com.darkboyjyoti.opencode.data.VoiceInputManager.MODEL_TURBO to "v3-turbo (Fast)",
+                                    com.darkboyjyoti.opencode.data.VoiceInputManager.MODEL_LARGE to "large-v3 (Accurate)",
+                                ).forEach { (modelId, label) ->
+                                    val sel = savedModel == modelId
+                                    Surface(
+                                        color = if (sel) colors.primaryContainer else colors.background,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .border(1.dp, if (sel) colors.primary else colors.outline, RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { com.darkboyjyoti.opencode.data.VoiceInputManager.setModel(ctx, modelId) },
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (sel) colors.primary else colors.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text(
+                                text = "Language Hint",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf("" to "Auto", "bn" to "Bengali", "hi" to "Hindi", "en" to "English").forEach { (code, label) ->
+                                    val sel = savedLang == code
+                                    Surface(
+                                        color = if (sel) colors.primaryContainer else colors.background,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .border(1.dp, if (sel) colors.primary else colors.outline, RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { com.darkboyjyoti.opencode.data.VoiceInputManager.setLanguage(ctx, code) },
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 7.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (sel) colors.primary else colors.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            TextButton(
+                                onClick = { showCustomEndpoint = !showCustomEndpoint },
+                            ) {
+                                Text(
+                                    text = if (showCustomEndpoint) "Hide Custom Whisper Endpoint" else "Custom Whisper Endpoint URL",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                            if (showCustomEndpoint) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = endpointDraft,
+                                        onValueChange = { endpointDraft = it },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Button(
+                                        onClick = {
+                                            com.darkboyjyoti.opencode.data.VoiceInputManager.setEndpoint(ctx, endpointDraft)
+                                            android.widget.Toast.makeText(ctx, "Saved Whisper endpoint", android.widget.Toast.LENGTH_SHORT).show()
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) { Text("Set") }
+                                }
+                            }
+                        }
+
                         // ── System & Stability (Phantom Process Killer Check) ──
                         SectionCard("System & Stability") {
                             val ppkOk = phantomInfo.status != com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE
