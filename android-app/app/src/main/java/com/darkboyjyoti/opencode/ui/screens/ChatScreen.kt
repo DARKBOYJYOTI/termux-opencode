@@ -724,20 +724,26 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                            // Stable key bridge so replacing optimistic "local_..." user message with server "msg_..." NEVER blinks or loses scroll anchor!
-                            var localToServerUserId by remember(state.currentSession?.id) {
-                                mutableStateOf<Pair<String, String>?>(null)
+                            // Track anchored user turn by ordinal (0, 1, 2...) so Frame-0 replacement of "local_..." -> "msg_..."
+                            // NEVER changes LazyColumn item keys or drops the scroll anchor!
+                            val userOrdinals = remember(displayMessages) {
+                                val counts = mutableMapOf<String, Int>()
+                                displayMessages.map { m ->
+                                    val c = counts.getOrDefault(m.type, 0)
+                                    counts[m.type] = c + 1
+                                    "${m.type}_$c"
+                                }
                             }
                             val displayMessagesState = androidx.compose.runtime.rememberUpdatedState(displayMessages)
-                            // Detect newly sent user prompt synchronously (never suspends, so local_->msg_ swap NEVER cancels scroll!)
                             val latestUserIdx = remember(displayMessages) {
                                 displayMessages.indexOfLast { it.type == "user" }
                             }
                             val latestUserId = if (latestUserIdx >= 0) displayMessages[latestUserIdx].id else null
+                            var anchoredUserOrdinal by remember(state.currentSession?.id) { mutableIntStateOf(-1) }
                             LaunchedEffect(latestUserId, state.isLoadingMessages) {
                                 if (!state.isLoadingMessages && initialHistorySynced && latestUserId != null && latestUserId != lastKnownUserMsgId) {
                                     // If server just replaced our optimistic "local_..." user message with the real "msg_..." ID,
-                                    // seamlessly migrate the anchor & preserve the LazyColumn key (zero blink, zero jump to old message!)
+                                    // keep the exact same anchor ordinal without re-scrolling!
                                     val prevAnchored = anchoredUserMsgId
                                     if (
                                         prevAnchored != null &&
@@ -745,13 +751,13 @@ fun ChatScreen(
                                         !latestUserId.startsWith("local_") &&
                                         displayMessages.none { it.id == prevAnchored }
                                     ) {
-                                        localToServerUserId = prevAnchored to latestUserId
                                         anchoredUserMsgId = latestUserId
                                         lastKnownUserMsgId = latestUserId
                                         return@LaunchedEffect
                                     }
                                     lastKnownUserMsgId = latestUserId
                                     anchoredUserMsgId = latestUserId
+                                    anchoredUserOrdinal = displayMessages.count { it.type == "user" } - 1
                                     userPinnedToBottom = true
                                     pendingScrollToTopToken++
                                 }
@@ -763,7 +769,7 @@ fun ChatScreen(
                                 withTimeoutOrNull(380) {
                                     androidx.compose.runtime.snapshotFlow { !isKeyboardOpenState.value }.first { it }
                                 }
-                                // Wait for full post-keyboard viewportHeightPx + bottom_anchor spacer layout pass
+                                // Wait for full post-keyboard viewportHeightPx + bottom padding layout pass
                                 delay(60)
                                 val targetIdx = displayMessagesState.value.indexOfLast { it.type == "user" }
                                 if (targetIdx >= 0 && targetIdx < listState.layoutInfo.totalItemsCount) {
@@ -783,9 +789,9 @@ fun ChatScreen(
                                 }
                             }
 
-                            val anchoredUserIdx = remember(displayMessages, anchoredUserMsgId) {
-                                if (anchoredUserMsgId == null) -1
-                                else displayMessages.indexOfLast { it.id == anchoredUserMsgId }
+                            val anchoredUserIdx = remember(displayMessages, userOrdinals, anchoredUserOrdinal) {
+                                if (anchoredUserOrdinal < 0) -1
+                                else userOrdinals.indexOf("user_$anchoredUserOrdinal")
                             }
 
                             LazyColumn(
@@ -802,23 +808,15 @@ fun ChatScreen(
                                     .onSizeChanged { viewportHeightPx = it.height }
                                     .nestedScroll(nestedScrollConnection),
                             ) {
-                                fun keyAt(i: Int): String {
-                                    val msg = displayMessages[i]
-                                    val bridge = localToServerUserId
-                                    fun userKey(id: String) = if (bridge != null && id == bridge.second) bridge.first else id
-                                    val prev = displayMessages.getOrNull(i - 1)
-                                    return if (msg.type == "assistant" && prev?.type == "user") "turn_" + userKey(prev.id)
-                                    else userKey(msg.id)
-                                }
                                 items(
                                     count = displayMessages.size,
-                                    key = { keyAt(it) },
+                                    key = { userOrdinals[it] },
                                 ) { index ->
                                     val msg = displayMessages[index]
-                                    val isAnchoredUser = anchoredUserMsgId != null && msg.id == anchoredUserMsgId
+                                    val isAnchoredUser = anchoredUserIdx >= 0 && index == anchoredUserIdx
                                     val isAnchoredAssistant = anchoredUserIdx >= 0 &&
                                         msg.type == "assistant" &&
-                                        displayMessages.getOrNull(anchoredUserIdx + 1)?.id == msg.id
+                                        index == anchoredUserIdx + 1
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
