@@ -1327,6 +1327,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var pendingOpenSessionId: String? = null
 
+    fun returnToParentSession() {
+        val parentId = _state.value.currentSession?.parentID?.trim().orEmpty()
+        if (parentId.isBlank()) return
+        openSessionById(parentId)
+    }
+
     fun openSessionById(sessionId: String) {
         val clean = sessionId.trim()
         if (clean.isBlank()) return

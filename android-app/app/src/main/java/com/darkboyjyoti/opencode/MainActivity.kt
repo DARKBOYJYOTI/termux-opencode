@@ -179,6 +179,7 @@ class MainActivity : ComponentActivity() {
             BackHandler(enabled = true) {
                 when {
                     drawerState.isOpen -> scope.launch { drawerState.close() }
+                    state.screen == AppScreen.CHAT && !state.currentSession?.parentID.isNullOrBlank() -> vm.returnToParentSession()
                     state.screen == AppScreen.CHAT && state.openedChatFromAllSessions -> vm.returnToAllSessions()
                     state.screen != AppScreen.CHAT -> vm.navigate(AppScreen.CHAT)
                     else -> {
