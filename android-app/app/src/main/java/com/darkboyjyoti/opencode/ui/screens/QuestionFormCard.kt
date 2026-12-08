@@ -71,6 +71,7 @@ fun QuestionFormCard(
     form: PendingForm,
     onSubmit: (JsonObject) -> Unit,
     onCancel: () -> Unit,
+    onMinimize: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -196,12 +197,14 @@ fun QuestionFormCard(
             .border(1.dp, colors.primary.copy(alpha = 0.45f), RoundedCornerShape(22.dp)),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Header row (clickable to collapse/expand so user can read messages above)
+            // Header row (clickable to minimize modal so user can freely scroll/read chat behind it)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-                    .clickable { expanded = !expanded }
+                    .clickable {
+                        if (onMinimize != null) onMinimize() else expanded = !expanded
+                    }
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

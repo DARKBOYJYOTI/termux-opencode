@@ -115,12 +115,17 @@ fun SessionDrawerContent(
     }
 
     val pinnedIds = state.settings.pinnedSessionIds
-    val searchFiltered = remember(query, state.sessions) {
-        if (query.isBlank()) state.sessions
-        else state.sessions.filter { (it.title ?: it.id).contains(query, ignoreCase = true) }
+    // Only show top-level user chats in the sidebar; child subagent sessions (parentID != null)
+    // remain accessible nested inside their parent chat thread.
+    val topLevelSessions = remember(state.sessions) {
+        state.sessions.filter { it.parentID.isNullOrBlank() }
     }
-    val pinnedSessions = remember(state.sessions, pinnedIds) { state.sessions.filter { it.id in pinnedIds } }
-    val recentSessions = remember(state.sessions, pinnedIds) { state.sessions.filter { it.id !in pinnedIds } }
+    val searchFiltered = remember(query, topLevelSessions) {
+        if (query.isBlank()) topLevelSessions
+        else topLevelSessions.filter { (it.title ?: it.id).contains(query, ignoreCase = true) }
+    }
+    val pinnedSessions = remember(topLevelSessions, pinnedIds) { topLevelSessions.filter { it.id in pinnedIds } }
+    val recentSessions = remember(topLevelSessions, pinnedIds) { topLevelSessions.filter { it.id !in pinnedIds } }
 
     ModalDrawerSheet(
         drawerContainerColor = colors.surface,
