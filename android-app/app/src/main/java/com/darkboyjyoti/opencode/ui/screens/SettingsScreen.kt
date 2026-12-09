@@ -1366,6 +1366,7 @@ fun SettingsScreen(
                             ToggleRow("Background notifications", state.settings.notificationsEnabled) { vm.setNotificationsEnabled(it) }
                         }
                         SectionCard("Quick Access & Notifications") {
+                            val quickCtx = androidx.compose.ui.platform.LocalContext.current
                             Text(
                                 "Chat from your home screen or power button without opening the full app.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -1377,9 +1378,9 @@ fun SettingsScreen(
                             ) {
                                 FilledTonalButton(
                                     onClick = {
-                                        val awm = android.appwidget.AppWidgetManager.getInstance(context)
+                                        val awm = android.appwidget.AppWidgetManager.getInstance(quickCtx)
                                         val provider = android.content.ComponentName(
-                                            context,
+                                            quickCtx,
                                             com.darkboyjyoti.opencode.widget.OpenCodeWidgetProvider::class.java,
                                         )
                                         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
@@ -1397,7 +1398,7 @@ fun SettingsScreen(
                                 FilledTonalButton(
                                     onClick = {
                                         val launched = runCatching {
-                                            context.startActivity(
+                                            quickCtx.startActivity(
                                                 android.content.Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS)
                                                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
                                             )
@@ -1405,7 +1406,7 @@ fun SettingsScreen(
                                         }.getOrDefault(false)
                                         if (!launched) {
                                             runCatching {
-                                                context.startActivity(
+                                                quickCtx.startActivity(
                                                     android.content.Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
                                                         .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
                                                 )
@@ -1426,14 +1427,14 @@ fun SettingsScreen(
                                             val intent = android.content.Intent(
                                                 android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS,
                                             ).apply {
-                                                putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, quickCtx.packageName)
                                                 putExtra(
                                                     android.provider.Settings.EXTRA_CHANNEL_ID,
                                                     com.darkboyjyoti.opencode.data.StandaloneEngineService.ENGINE_CHANNEL_ID,
                                                 )
                                                 addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                                             }
-                                            context.startActivity(intent)
+                                            quickCtx.startActivity(intent)
                                         }.onFailure {
                                             vm.showToast("Open App Info → Notifications → OpenCode Local Server")
                                         }
