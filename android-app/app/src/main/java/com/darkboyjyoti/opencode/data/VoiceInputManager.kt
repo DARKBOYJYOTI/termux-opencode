@@ -78,6 +78,7 @@ object VoiceInputManager {
         "Enceladus" to "Breathy",
     )
 
+    const val MAX_RECORDING_SECONDS = 120
     private const val SAMPLE_RATE = 16000
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true }
@@ -129,6 +130,13 @@ object VoiceInputManager {
 
     private val _recordingSeconds = MutableStateFlow(0)
     val recordingSeconds: StateFlow<Int> = _recordingSeconds.asStateFlow()
+
+    private val _maxDurationReached = MutableStateFlow(false)
+    val maxDurationReached: StateFlow<Boolean> = _maxDurationReached.asStateFlow()
+
+    fun consumeMaxDurationReached() {
+        _maxDurationReached.value = false
+    }
 
     @Volatile
     private var initialized = false
@@ -432,6 +440,7 @@ object VoiceInputManager {
             currentFile = outFile
             recordStartMs = System.currentTimeMillis()
             recordingActive.set(true)
+            _maxDurationReached.value = false
             _recordingSeconds.value = 0
             _isRecording.value = true
 
@@ -462,8 +471,16 @@ object VoiceInputManager {
 
             timerJob = scope.launch {
                 while (isActive && _isRecording.value) {
-                    delay(400L)
-                    _recordingSeconds.value = ((System.currentTimeMillis() - recordStartMs) / 1000L).toInt()
+                    delay(250L)
+                    val elapsedSec = ((System.currentTimeMillis() - recordStartMs) / 1000L).toInt()
+                    if (elapsedSec >= MAX_RECORDING_SECONDS) {
+                        _recordingSeconds.value = MAX_RECORDING_SECONDS
+                        recordingActive.set(false)
+                        _maxDurationReached.value = true
+                        break
+                    } else {
+                        _recordingSeconds.value = elapsedSec
+                    }
                 }
             }
             true
@@ -486,6 +503,7 @@ object VoiceInputManager {
         currentFile = null
         _isRecording.value = false
         _recordingSeconds.value = 0
+        _maxDurationReached.value = false
     }
 
     /**

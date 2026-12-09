@@ -92,6 +92,12 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Popup
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Difference
@@ -396,10 +402,22 @@ fun ChatScreen(
     val groqRecording by com.darkboyjyoti.opencode.data.VoiceInputManager.isRecording.collectAsState()
     val groqTranscribing by com.darkboyjyoti.opencode.data.VoiceInputManager.isTranscribing.collectAsState()
     val groqRecSec by com.darkboyjyoti.opencode.data.VoiceInputManager.recordingSeconds.collectAsState()
+    val groqMaxReached by com.darkboyjyoti.opencode.data.VoiceInputManager.maxDurationReached.collectAsState()
     var micSlideDragPx by remember { mutableStateOf(0f) }
+    var micSlideDragYPx by remember { mutableStateOf(0f) }
+    var voiceRecordingLocked by remember { mutableStateOf(false) }
+    val micHaptic = LocalHapticFeedback.current
     var transcribeJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var lastAutoSpokenAssistantId by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
     var voiceHistorySeeded by remember(state.currentSession?.id) { mutableStateOf(false) }
+
+    LaunchedEffect(groqRecording) {
+        if (!groqRecording) {
+            voiceRecordingLocked = false
+            micSlideDragPx = 0f
+            micSlideDragYPx = 0f
+        }
+    }
 
     // Always disable auto-voice when starting a new/blank chat (user explicitly enables it per chat)
     LaunchedEffect(state.isBlankChat) {
@@ -474,6 +492,17 @@ fun ChatScreen(
                 is com.darkboyjyoti.opencode.data.VoiceInputManager.TranscribeResult.Cancelled -> Unit
             }
             transcribeJob = null
+        }
+    }
+
+    LaunchedEffect(groqMaxReached) {
+        if (groqMaxReached) {
+            com.darkboyjyoti.opencode.data.VoiceInputManager.consumeMaxDurationReached()
+            voiceRecordingLocked = false
+            micSlideDragPx = 0f
+            micSlideDragYPx = 0f
+            vm.showToast("2:00 limit reached — transcribing…")
+            finishGroqRecording(true)
         }
     }
 
@@ -1469,47 +1498,117 @@ fun ChatScreen(
                                 )
                                 val mins = groqRecSec / 60
                                 val secs = groqRecSec % 60
-                                val nearCancel = micSlideDragPx < -120f
-                                Text(
-                                    text = String.format("%d:%02d", mins, secs),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFamily = MonoFontFamily,
-                                    color = CoralError,
-                                )
-                                Text(
-                                    text = if (nearCancel) "Release to cancel" else "‹ Slide left to cancel",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (nearCancel) CoralError else colors.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .graphicsLayer {
-                                            translationX = (micSlideDragPx * 0.35f).coerceIn(-60f, 0f)
-                                        },
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.surfaceVariant)
-                                        .clickable {
-                                            micSlideDragPx = 0f
-                                            com.darkboyjyoti.opencode.data.VoiceInputManager.cancelRecording()
-                                        },
-                                    contentAlignment = Alignment.Center,
+                                val maxMins = com.darkboyjyoti.opencode.data.VoiceInputManager.MAX_RECORDING_SECONDS / 60
+                                val maxSecs = com.darkboyjyoti.opencode.data.VoiceInputManager.MAX_RECORDING_SECONDS % 60
+                                val nearLimit = groqRecSec >= (com.darkboyjyoti.opencode.data.VoiceInputManager.MAX_RECORDING_SECONDS - 15)
+                                val nearCancel = !voiceRecordingLocked && micSlideDragPx < -120f
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
-                                    Icon(Icons.Rounded.Close, "Cancel recording", tint = CoralError, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = String.format("%d:%02d", mins, secs),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = MonoFontFamily,
+                                        color = CoralError,
+                                    )
+                                    Text(
+                                        text = String.format("/ %d:%02d", maxMins, maxSecs),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = MonoFontFamily,
+                                        color = if (nearLimit) CoralError else colors.onSurfaceVariant.copy(alpha = 0.72f),
+                                    )
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .background(EmeraldOk)
-                                        .clickable { finishGroqRecording(false) },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Icons.Rounded.Check, "Done recording", tint = Color.White, modifier = Modifier.size(16.dp))
+                                if (voiceRecordingLocked) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Lock,
+                                            contentDescription = "Recording locked",
+                                            tint = colors.primary,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = "Locked",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.primary,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(CoralError.copy(alpha = 0.14f))
+                                            .clickable {
+                                                voiceRecordingLocked = false
+                                                micSlideDragPx = 0f
+                                                micSlideDragYPx = 0f
+                                                com.darkboyjyoti.opencode.data.VoiceInputManager.cancelRecording()
+                                                vm.showToast("Recording cancelled")
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Rounded.Close, "Cancel recording", tint = CoralError, modifier = Modifier.size(16.dp))
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(EmeraldOk)
+                                            .clickable {
+                                                voiceRecordingLocked = false
+                                                micSlideDragPx = 0f
+                                                micSlideDragYPx = 0f
+                                                finishGroqRecording(true)
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Rounded.Check, "Send recording", tint = Color.White, modifier = Modifier.size(16.dp))
+                                    }
+                                } else {
+                                    // Clipped container prevents slide-left translation from ever overlapping the timer!
+                                    val slideProgress = ((-micSlideDragPx) / 260f).coerceIn(0f, 1f)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clipToBounds(),
+                                        contentAlignment = Alignment.CenterEnd,
+                                    ) {
+                                        Text(
+                                            text = if (nearCancel) "Release to cancel" else "‹ Slide left to cancel",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            color = if (nearCancel) CoralError else colors.onSurfaceVariant,
+                                            modifier = Modifier.graphicsLayer {
+                                                translationX = (micSlideDragPx * 0.28f).coerceIn(-44f, 0f)
+                                                alpha = (1f - slideProgress * 0.35f).coerceIn(0.65f, 1f)
+                                            },
+                                        )
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Lock,
+                                            contentDescription = "Slide up to lock",
+                                            tint = if (micSlideDragYPx < -60f) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.7f),
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                        Text(
+                                            text = "↑",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (micSlideDragYPx < -60f) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.7f),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1924,121 +2023,184 @@ fun ChatScreen(
                                 Spacer(Modifier.weight(1f))
                             }
 
-                            // WhatsApp-style Voice Input button: Hold to record, slide left to cancel (0 bytes sent!)
+                            // WhatsApp-style Voice Input button: Hold to record, slide left to cancel, slide up to lock (max 2:00)
                             val activeMic = isVoiceListening || groqRecording
                             val curVoiceListening by androidx.compose.runtime.rememberUpdatedState(isVoiceListening)
                             val curGroqRecording by androidx.compose.runtime.rememberUpdatedState(groqRecording)
                             val curGroqTranscribing by androidx.compose.runtime.rememberUpdatedState(groqTranscribing)
+                            val curVoiceLocked by androidx.compose.runtime.rememberUpdatedState(voiceRecordingLocked)
                             val curFinishRecording by androidx.compose.runtime.rememberUpdatedState(finishGroqRecording)
                             val curStartVoiceCapture by androidx.compose.runtime.rememberUpdatedState(startVoiceCapture)
-                            Surface(
-                                color = if (activeMic) CoralError else colors.secondaryContainer,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .pointerInput(Unit) {
-                                        val cancelThresholdPx = 110.dp.toPx()
-                                        awaitEachGesture {
-                                            val down = awaitFirstDown(requireUnconsumed = false)
-                                            if (curGroqTranscribing) return@awaitEachGesture
-                                            if (curVoiceListening) {
-                                                do {
-                                                    val ev = awaitPointerEvent()
-                                                } while (ev.changes.any { it.pressed })
-                                                voiceController.stop()
-                                                return@awaitEachGesture
-                                            }
-                                            if (curGroqRecording) {
-                                                do {
-                                                    val ev = awaitPointerEvent()
-                                                } while (ev.changes.any { it.pressed })
-                                                micSlideDragPx = 0f
-                                                curFinishRecording(false)
-                                                return@awaitEachGesture
-                                            }
-                                            val hasAudio = ContextCompat.checkSelfPermission(
-                                                context,
-                                                Manifest.permission.RECORD_AUDIO,
-                                            ) == PackageManager.PERMISSION_GRANTED
-                                            if (!hasAudio) {
-                                                do {
-                                                    val ev = awaitPointerEvent()
-                                                } while (ev.changes.any { it.pressed })
-                                                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                                return@awaitEachGesture
-                                            }
-                                            if (!com.darkboyjyoti.opencode.data.VoiceInputManager.canUseHoldToRecordNow(context)) {
-                                                do {
-                                                    val ev = awaitPointerEvent()
-                                                } while (ev.changes.any { it.pressed })
-                                                curStartVoiceCapture()
-                                                return@awaitEachGesture
-                                            }
-
-                                            // Start local WAV capture immediately (0 network calls while holding)
-                                            val started = com.darkboyjyoti.opencode.data.VoiceInputManager.startRecording(context)
-                                            if (!started) {
-                                                do {
-                                                    val ev = awaitPointerEvent()
-                                                } while (ev.changes.any { it.pressed })
-                                                curStartVoiceCapture()
-                                                return@awaitEachGesture
-                                            }
-
-                                            val pressMs = System.currentTimeMillis()
-                                            val startX = down.position.x
-                                            down.consume()
-                                            var cancelledBySlide = false
-                                            micSlideDragPx = 0f
-
-                                            while (true) {
-                                                val event = awaitPointerEvent()
-                                                val change = event.changes.firstOrNull { it.id == down.id }
-                                                    ?: event.changes.firstOrNull()
-                                                if (change == null || !change.pressed) {
-                                                    change?.consume()
-                                                    break
-                                                }
-                                                change.consume()
-                                                val dx = change.position.x - startX
-                                                micSlideDragPx = dx.coerceAtMost(0f)
-                                                if (dx < -cancelThresholdPx) {
-                                                    cancelledBySlide = true
-                                                    com.darkboyjyoti.opencode.data.VoiceInputManager.cancelRecording()
-                                                    micSlideDragPx = 0f
-                                                    vm.showToast("Recording cancelled")
-                                                    break
-                                                }
-                                            }
-
-                                            micSlideDragPx = 0f
-                                            if (!cancelledBySlide) {
-                                                val heldMs = System.currentTimeMillis() - pressMs
-                                                if (heldMs < 350L) {
-                                                    com.darkboyjyoti.opencode.data.VoiceInputManager.cancelRecording()
-                                                    vm.showToast("Hold mic to record, slide left to cancel")
-                                                } else {
-                                                    curFinishRecording(true)
-                                                }
+                            Box(contentAlignment = Alignment.Center) {
+                                if (groqRecording && !voiceRecordingLocked) {
+                                    val nearLock = micSlideDragYPx < -90f
+                                    val liftPx = (micSlideDragYPx * 0.35f).coerceIn(-36f, 0f).toInt()
+                                    Popup(
+                                        alignment = Alignment.TopCenter,
+                                        offset = IntOffset(0, -148 + liftPx),
+                                    ) {
+                                        Surface(
+                                            color = if (nearLock) colors.primary else colors.surfaceContainerHigh,
+                                            shape = RoundedCornerShape(20.dp),
+                                            shadowElevation = 6.dp,
+                                            modifier = Modifier.border(
+                                                1.dp,
+                                                if (nearLock) colors.primary else colors.outline.copy(alpha = 0.25f),
+                                                RoundedCornerShape(20.dp),
+                                            ),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Lock,
+                                                    contentDescription = "Slide up to lock",
+                                                    tint = if (nearLock) colors.onPrimary else colors.onSurface,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Text(
+                                                    text = if (nearLock) "Lock" else "↑",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (nearLock) colors.onPrimary else colors.onSurfaceVariant,
+                                                )
                                             }
                                         }
-                                    },
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    if (groqTranscribing) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 1.8.dp,
-                                            color = colors.primary,
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = if (activeMic) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                                            contentDescription = if (activeMic) "Stop voice input" else "Hold or tap to speak",
-                                            tint = if (activeMic) Color.White else colors.onSurface,
-                                            modifier = Modifier.size(19.dp),
-                                        )
+                                    }
+                                }
+                                Surface(
+                                    color = if (activeMic) CoralError else colors.secondaryContainer,
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .pointerInput(Unit) {
+                                            val cancelThresholdPx = 110.dp.toPx()
+                                            val lockThresholdPx = 65.dp.toPx()
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                if (curGroqTranscribing) return@awaitEachGesture
+                                                if (curVoiceListening) {
+                                                    do {
+                                                        val ev = awaitPointerEvent()
+                                                    } while (ev.changes.any { it.pressed })
+                                                    voiceController.stop()
+                                                    return@awaitEachGesture
+                                                }
+                                                if (curGroqRecording) {
+                                                    do {
+                                                        val ev = awaitPointerEvent()
+                                                    } while (ev.changes.any { it.pressed })
+                                                    voiceRecordingLocked = false
+                                                    micSlideDragPx = 0f
+                                                    micSlideDragYPx = 0f
+                                                    curFinishRecording(true)
+                                                    return@awaitEachGesture
+                                                }
+                                                val hasAudio = ContextCompat.checkSelfPermission(
+                                                    context,
+                                                    Manifest.permission.RECORD_AUDIO,
+                                                ) == PackageManager.PERMISSION_GRANTED
+                                                if (!hasAudio) {
+                                                    do {
+                                                        val ev = awaitPointerEvent()
+                                                    } while (ev.changes.any { it.pressed })
+                                                    audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                    return@awaitEachGesture
+                                                }
+                                                if (!com.darkboyjyoti.opencode.data.VoiceInputManager.canUseHoldToRecordNow(context)) {
+                                                    do {
+                                                        val ev = awaitPointerEvent()
+                                                    } while (ev.changes.any { it.pressed })
+                                                    curStartVoiceCapture()
+                                                    return@awaitEachGesture
+                                                }
+
+                                                val started = com.darkboyjyoti.opencode.data.VoiceInputManager.startRecording(context)
+                                                if (!started) {
+                                                    do {
+                                                        val ev = awaitPointerEvent()
+                                                    } while (ev.changes.any { it.pressed })
+                                                    curStartVoiceCapture()
+                                                    return@awaitEachGesture
+                                                }
+
+                                                val pressMs = System.currentTimeMillis()
+                                                val startX = down.position.x
+                                                val startY = down.position.y
+                                                down.consume()
+                                                var cancelledBySlide = false
+                                                var lockedBySlide = false
+                                                micSlideDragPx = 0f
+                                                micSlideDragYPx = 0f
+
+                                                while (true) {
+                                                    if (!com.darkboyjyoti.opencode.data.VoiceInputManager.isRecording.value ||
+                                                        com.darkboyjyoti.opencode.data.VoiceInputManager.maxDurationReached.value
+                                                    ) {
+                                                        lockedBySlide = true
+                                                        break
+                                                    }
+                                                    val event = awaitPointerEvent()
+                                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                                        ?: event.changes.firstOrNull()
+                                                    if (change == null || !change.pressed) {
+                                                        change?.consume()
+                                                        break
+                                                    }
+                                                    change.consume()
+                                                    val dx = change.position.x - startX
+                                                    val dy = change.position.y - startY
+                                                    micSlideDragPx = dx.coerceAtMost(0f)
+                                                    micSlideDragYPx = dy.coerceAtMost(0f)
+                                                    if (dx < -cancelThresholdPx) {
+                                                        cancelledBySlide = true
+                                                        com.darkboyjyoti.opencode.data.VoiceInputManager.cancelRecording()
+                                                        micSlideDragPx = 0f
+                                                        micSlideDragYPx = 0f
+                                                        vm.showToast("Recording cancelled")
+                                                        break
+                                                    } else if (dy < -lockThresholdPx && dx > -cancelThresholdPx * 0.5f) {
+                                                        lockedBySlide = true
+                                                        voiceRecordingLocked = true
+                                                        micSlideDragPx = 0f
+                                                        micSlideDragYPx = 0f
+                                                        micHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        break
+                                                    }
+                                                }
+
+                                                micSlideDragPx = 0f
+                                                micSlideDragYPx = 0f
+                                                if (!cancelledBySlide && !lockedBySlide && !curVoiceLocked) {
+                                                    val heldMs = System.currentTimeMillis() - pressMs
+                                                    if (heldMs < 350L) {
+                                                        com.darkboyjyoti.opencode.data.VoiceInputManager.cancelRecording()
+                                                        vm.showToast("Hold mic to record, slide up to lock, left to cancel")
+                                                    } else {
+                                                        curFinishRecording(true)
+                                                    }
+                                                }
+                                            }
+                                        },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (groqTranscribing) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 1.8.dp,
+                                                color = colors.primary,
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = if (activeMic) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                                                contentDescription = if (activeMic) "Stop voice input" else "Hold or tap to speak",
+                                                tint = if (activeMic) Color.White else colors.onSurface,
+                                                modifier = Modifier.size(19.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
