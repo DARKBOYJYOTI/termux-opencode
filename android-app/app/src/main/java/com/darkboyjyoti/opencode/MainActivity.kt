@@ -104,6 +104,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: MainViewModel = viewModel()
             val state by vm.state.collectAsStateWithLifecycle()
+            val isVoiceRecording by com.darkboyjyoti.opencode.data.VoiceInputManager.isRecording.collectAsStateWithLifecycle()
+            val isVoiceTranscribing by com.darkboyjyoti.opencode.data.VoiceInputManager.isTranscribing.collectAsStateWithLifecycle()
             val notifSessionId by pendingNotificationSessionId.collectAsStateWithLifecycle()
             LaunchedEffect(notifSessionId) {
                 val sid = notifSessionId
@@ -167,8 +169,13 @@ class MainActivity : ComponentActivity() {
             DisposableEffect(lifecycleOwner) {
                 val obs = LifecycleEventObserver { _, event ->
                     when (event) {
-                        Lifecycle.Event.ON_RESUME -> vm.setForeground(true)
+                        Lifecycle.Event.ON_RESUME -> {
+                            vm.setForeground(true)
+                            com.darkboyjyoti.opencode.data.VoiceInputManager.onAppResumed()
+                            com.darkboyjyoti.opencode.data.EdgeTtsManager.onAppResumed()
+                        }
                         Lifecycle.Event.ON_PAUSE -> vm.setForeground(false)
+                        Lifecycle.Event.ON_STOP -> com.darkboyjyoti.opencode.data.VoiceInputManager.onAppBackgrounded()
                         else -> Unit
                     }
                 }
@@ -234,7 +241,7 @@ class MainActivity : ComponentActivity() {
                 Box(modifier = Modifier.fillMaxSize()) {
                     ModalNavigationDrawer(
                         drawerState = drawerState,
-                        gesturesEnabled = (state.screen == AppScreen.CHAT) || drawerState.isOpen,
+                        gesturesEnabled = (state.screen == AppScreen.CHAT && !isVoiceRecording && !isVoiceTranscribing) || drawerState.isOpen,
                         drawerContent = {
                             if (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open) {
                                 SessionDrawerContent(
