@@ -2377,6 +2377,7 @@ fun ChatScreen(
     if (showFileDialog) {
         var pathInput by remember { mutableStateOf("") }
         AlertDialog(
+            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp)),
             onDismissRequest = { showFileDialog = false },
             containerColor = colors.surfaceVariant,
             title = { Text("Attach File Path") },
@@ -3320,6 +3321,7 @@ private fun MessageItem(
 
             if (showSelectTextDialog) {
                 AlertDialog(
+                    modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp)),
                     onDismissRequest = { showSelectTextDialog = false },
                     containerColor = colors.surfaceVariant,
                     shape = RoundedCornerShape(22.dp),
@@ -3791,6 +3793,7 @@ private fun TurnInfoDialog(
     val pctInt = (pctFloat * 100f).toInt()
 
     AlertDialog(
+        modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp)),
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceVariant,
         shape = RoundedCornerShape(22.dp),

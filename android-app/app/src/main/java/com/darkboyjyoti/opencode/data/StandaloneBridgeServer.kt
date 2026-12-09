@@ -202,6 +202,11 @@ class StandaloneBridgeServer(private val context: Context) {
                     pathOnly == "/memory/save" -> handleMemorySave(s, q, bodyText)
                     pathOnly == "/memory/search" -> handleMemorySearch(s, q)
                     pathOnly == "/memory/delete" -> handleMemoryDelete(s, q)
+                    pathOnly == "/cron/list" -> handleCronList(s)
+                    pathOnly == "/cron/add" -> handleCronAdd(s, q, bodyText)
+                    pathOnly == "/cron/delete" -> handleCronDelete(s, q)
+                    pathOnly == "/heartbeat/view" -> handleHeartbeatView(s)
+                    pathOnly == "/heartbeat/save" -> handleHeartbeatSave(s, bodyText)
                     else -> writeResponse(s, 404, "Not Found")
                 }
             }
@@ -1164,6 +1169,89 @@ class StandaloneBridgeServer(private val context: Context) {
         }
         val result = MemoryManager.delete(context, target, fromAi = true)
         writeResponse(s, 200, result)
+    }
+
+    private fun handleCronList(s: Socket) {
+        writeResponse(s, 200, SchedulerManager.formatListForCli(context))
+    }
+
+    private fun handleCronAdd(s: Socket, q: Map<String, String>, bodyText: String) {
+        val kind = q["kind"].orEmpty().lowercase()
+        val valStr = q["val"].orEmpty().trim()
+        val mode = q["mode"]?.lowercase()?.takeIf { it == "agent" } ?: "reminder"
+        val prompt = bodyText.ifBlank { q["text"].orEmpty() }.trim()
+        if (prompt.isBlank()) {
+            writeResponse(s, 400, "Missing reminder/prompt message")
+            return
+        }
+        val task = when (kind) {
+            "in" -> {
+                val mins = valStr.toIntOrNull()
+                if (mins == null || mins < 1) {
+                    writeResponse(s, 400, "Invalid minutes: $valStr")
+                    return
+                }
+                SchedulerManager.addOneOffInMinutes(context, mins, prompt, mode = mode)
+            }
+            "interval" -> {
+                val mins = valStr.toIntOrNull()
+                if (mins == null || mins < 1) {
+                    writeResponse(s, 400, "Invalid interval minutes: $valStr")
+                    return
+                }
+                SchedulerManager.addInterval(context, mins, prompt, mode = mode)
+            }
+            "at", "daily" -> {
+                val parsed = DeviceTimeHelper.parseHumanTime(valStr)
+                if (parsed == null) {
+                    writeResponse(s, 400, "Invalid time '$valStr'. Use e.g. 01:00PM, 09:00AM, or 13:00")
+                    return
+                }
+                SchedulerManager.addAtLocalTime(
+                    context = context,
+                    hour24 = parsed.first,
+                    minute = parsed.second,
+                    prompt = prompt,
+                    daily = kind == "daily",
+                    mode = mode,
+                )
+            }
+            else -> {
+                writeResponse(s, 400, "Unknown schedule kind: $kind")
+                return
+            }
+        }
+        val nextLocal = DeviceTimeHelper.formatDateTime(context, task.nextRunAtMs)
+        val zone = DeviceTimeHelper.shortZoneName()
+        writeResponse(s, 200, "OK: Scheduled [${task.id}] (${task.kind}/${task.mode}) for $nextLocal $zone")
+    }
+
+    private fun handleCronDelete(s: Socket, q: Map<String, String>) {
+        val id = q["id"].orEmpty().trim()
+        if (id.isBlank()) {
+            writeResponse(s, 400, "Missing task id")
+            return
+        }
+        val deleted = SchedulerManager.deleteTask(context, id)
+        writeResponse(s, if (deleted) 200 else 404, if (deleted) "OK: Deleted task $id" else "Task $id not found")
+    }
+
+    private fun handleHeartbeatView(s: Socket) {
+        SchedulerManager.init(context)
+        val hb = SchedulerManager.heartbeat.value
+        val summary = buildString {
+            appendLine("Heartbeat: ${if (hb.enabled) "ON (every ${hb.intervalMinutes}m)" else "OFF"}")
+            if (hb.lastStatus.isNotBlank()) appendLine("Last: ${hb.lastStatus}")
+            appendLine("=== HEARTBEAT.md ===")
+            append(hb.checklist.ifBlank { "(empty)" })
+        }
+        writeResponse(s, 200, summary)
+    }
+
+    private fun handleHeartbeatSave(s: Socket, bodyText: String) {
+        val content = bodyText.trim()
+        SchedulerManager.updateHeartbeat(context, checklist = content)
+        writeResponse(s, 200, "OK: Saved HEARTBEAT.md (${content.length} chars)")
     }
 
     private fun parseQuery(query: String): Map<String, String> {

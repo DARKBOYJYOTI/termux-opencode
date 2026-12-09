@@ -81,6 +81,7 @@ fun OnboardingWizardModal(
 
         SetupStep.CHOOSE_MODE -> {
             AlertDialog(
+                modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp)),
                 onDismissRequest = { /* Choose a mode to continue */ },
                 containerColor = colors.surfaceVariant,
                 title = { Text("Setup OpenCode") },
@@ -157,6 +158,7 @@ fun OnboardingWizardModal(
             var pass by remember { mutableStateOf("") }
 
             AlertDialog(
+                modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp)),
                 onDismissRequest = { vm.setSetupStep(SetupStep.CHOOSE_MODE) },
                 containerColor = colors.surfaceVariant,
                 icon = { Icon(Icons.Rounded.Cloud, null, tint = MaterialTheme.colorScheme.primary) },
@@ -480,6 +482,7 @@ fun OnboardingWizardModal(
         SetupStep.TERMUX_PASSWORD -> {
             var pass by remember { mutableStateOf("") }
             AlertDialog(
+                modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp)),
                 onDismissRequest = { vm.setSetupStep(SetupStep.CHOOSE_MODE) },
                 shape = RoundedCornerShape(22.dp),
                 containerColor = colors.surface,

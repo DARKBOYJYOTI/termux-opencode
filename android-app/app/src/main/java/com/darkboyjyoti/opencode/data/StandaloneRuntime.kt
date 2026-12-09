@@ -188,6 +188,7 @@ class StandaloneRuntime(private val context: Context) {
                 "LC_ALL=C.UTF-8",
                 "TMPDIR=/tmp",
                 "SHELL=/bin/bash",
+                "TZ=${DeviceTimeHelper.prootTzValue(rootfsDir)}",
                 "DEBIAN_FRONTEND=noninteractive",
             )
         )
@@ -894,6 +895,90 @@ esac
 """
         )
 
+        writeBin(
+            "opencode-cron",
+            """#!/bin/sh
+CMD="${'$'}1"
+[ -z "${'$'}CMD" ] && {
+  echo "Usage: opencode-cron <list|in|at|daily|agent-daily|every|delete> ..." >&2
+  echo "  opencode-cron in <minutes> <message>" >&2
+  echo "  opencode-cron at <01:00PM|13:00> <message>" >&2
+  echo "  opencode-cron daily <09:00AM|09:00> <message>" >&2
+  echo "  opencode-cron agent-daily <09:00AM|09:00> <prompt>" >&2
+  echo "  opencode-cron every <minutes> <message>" >&2
+  echo "  opencode-cron delete <id>" >&2
+  exit 1
+}
+shift 1
+$guard
+$curlHelper
+case "${'$'}CMD" in
+  list)
+    _bridge_req "${'$'}OPENCODE_ANDROID_BRIDGE_URL/cron/list"
+    ;;
+  in)
+    MINS="${'$'}1"; shift 1
+    [ -z "${'$'}MINS" ] || [ -z "${'$'}*" ] && { echo "Usage: opencode-cron in <minutes> <message>" >&2; exit 1; }
+    _bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/cron/add?kind=in&val=${'$'}MINS&mode=reminder"
+    ;;
+  at)
+    TM="${'$'}1"; shift 1
+    [ -z "${'$'}TM" ] || [ -z "${'$'}*" ] && { echo "Usage: opencode-cron at <time> <message>" >&2; exit 1; }
+    _bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/cron/add?kind=at&val=${'$'}TM&mode=reminder"
+    ;;
+  daily)
+    TM="${'$'}1"; shift 1
+    [ -z "${'$'}TM" ] || [ -z "${'$'}*" ] && { echo "Usage: opencode-cron daily <time> <message>" >&2; exit 1; }
+    _bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/cron/add?kind=daily&val=${'$'}TM&mode=reminder"
+    ;;
+  agent-daily)
+    TM="${'$'}1"; shift 1
+    [ -z "${'$'}TM" ] || [ -z "${'$'}*" ] && { echo "Usage: opencode-cron agent-daily <time> <prompt>" >&2; exit 1; }
+    _bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/cron/add?kind=daily&val=${'$'}TM&mode=agent"
+    ;;
+  every)
+    MINS="${'$'}1"; shift 1
+    [ -z "${'$'}MINS" ] || [ -z "${'$'}*" ] && { echo "Usage: opencode-cron every <minutes> <message>" >&2; exit 1; }
+    _bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/cron/add?kind=interval&val=${'$'}MINS&mode=reminder"
+    ;;
+  delete|rm)
+    [ -z "${'$'}1" ] && { echo "Usage: opencode-cron delete <id>" >&2; exit 1; }
+    _bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/cron/delete?id=${'$'}1"
+    ;;
+  *)
+    echo "Unknown subcommand: ${'$'}CMD" >&2
+    exit 1
+    ;;
+esac
+"""
+        )
+
+        writeBin(
+            "opencode-heartbeat",
+            """#!/bin/sh
+CMD="${'$'}1"
+shift 1 2>/dev/null || true
+$guard
+$curlHelper
+case "${'$'}CMD" in
+  view|"")
+    _bridge_req "${'$'}OPENCODE_ANDROID_BRIDGE_URL/heartbeat/view"
+    ;;
+  save)
+    if [ -n "${'$'}*" ]; then
+      _bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/heartbeat/save"
+    else
+      _bridge_req -X POST --data-binary @- "${'$'}OPENCODE_ANDROID_BRIDGE_URL/heartbeat/save"
+    fi
+    ;;
+  *)
+    echo "Usage: opencode-heartbeat <view|save> [checklist]" >&2
+    exit 1
+    ;;
+esac
+"""
+        )
+
         listOf("open", "termux-open", "termux-open-url").forEach { alias ->
             val link = File(localBin, alias)
             runCatching {
@@ -945,6 +1030,7 @@ esac
                 appendLine("  - **Screen Control / UI Automation**: Store temporary `uiautomator dump` XML files in `/data/local/tmp/ui.xml` (not `/sdcard/`).")
             }
             appendLine("- **Persistent Memory (`opencode-memory`)**: Use `opencode-memory view [user|memory|topic:<name>]`, `opencode-memory search <query>`, `opencode-memory append <user|memory|topic:<name>> <fact>`, or `opencode-memory save <target> <text>` ONLY for durable user preferences, recurring project facts, or when the user asks you to remember something. Keep `user` (<=800 chars) and `memory` (<=1200 chars) ultra-concise; store deep notes in `topic:<name>`. Never store passwords/secrets.")
+            appendLine("- **Scheduled Tasks & Heartbeat (`opencode-cron`, `opencode-heartbeat`)**: For ANY reminder, timer, or scheduled task (e.g. 'remind me in 1 minute', 'at 01:00 PM', 'daily 09:00 AM'), ALWAYS use `opencode-cron` (`in <min> <msg>`, `at <time> <msg>`, `daily <time> <msg>`, `agent-daily <time> <prompt>`, `list`, `delete <id>`) — NEVER use `sleep` hacks. Always report times in the user's local timezone and 12-hr/24-hr clock format from `<device_clock>`.")
             append("<!-- OPENCODE-ANDROID-MANAGED-END -->")
         }
     }

@@ -66,6 +66,7 @@ class StandaloneEngineService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverProcess: Process? = null
     private var readerJob: Job? = null
+    private var schedulerJob: Job? = null
     private var bridgeServer: StandaloneBridgeServer? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -104,6 +105,20 @@ class StandaloneEngineService : Service() {
             _lastLog.value = "Standalone environment is not installed yet."
             _isRunning.value = false
             return
+        }
+
+        schedulerJob = scope.launch {
+            SchedulerManager.init(applicationContext)
+            val localApi = OpenCodeApi().apply {
+                baseUrl = "http://127.0.0.1:$port"
+                this.password = password
+            }
+            while (true) {
+                runCatching {
+                    SchedulerManager.tick(applicationContext, if (_isRunning.value) localApi else null)
+                }
+                kotlinx.coroutines.delay(15_000L)
+            }
         }
 
         readerJob = scope.launch {
@@ -164,6 +179,8 @@ class StandaloneEngineService : Service() {
     }
 
     private fun stopEngine() {
+        schedulerJob?.cancel()
+        schedulerJob = null
         readerJob?.cancel()
         readerJob = null
         runCatching { bridgeServer?.stop() }

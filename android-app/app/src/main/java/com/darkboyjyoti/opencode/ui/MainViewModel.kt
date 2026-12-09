@@ -383,11 +383,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             launch {
                 com.darkboyjyoti.opencode.data.MemoryManager.init(getApplication())
+                com.darkboyjyoti.opencode.data.SchedulerManager.init(getApplication())
                 _state.map { st ->
                     st.currentSession?.let { s -> s.parentID?.takeIf { it.isNotBlank() } ?: s.id }
                 }.distinctUntilChanged().collect { rootSid ->
                     com.darkboyjyoti.opencode.data.AiPermissionManager.setActiveSessionId(rootSid)
                     com.darkboyjyoti.opencode.data.MemoryManager.setActiveSessionId(rootSid)
+                }
+            }
+            launch {
+                while (true) {
+                    runCatching {
+                        val activeApi = if (_state.value.connection == ConnectionState.CONNECTED) api else null
+                        com.darkboyjyoti.opencode.data.SchedulerManager.tick(getApplication(), activeApi)
+                    }
+                    delay(15_000L)
                 }
             }
             launch {

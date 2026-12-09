@@ -653,6 +653,7 @@ fun AiPermissionsModal(
 
     if (confirmResetDefaults) {
         AlertDialog(
+            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp)),
             onDismissRequest = { confirmResetDefaults = false },
             containerColor = colors.surfaceVariant,
             title = { Text("Reset AI Permissions?") },
