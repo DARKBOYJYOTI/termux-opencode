@@ -1365,68 +1365,8 @@ fun SettingsScreen(
                             ToggleRow("Haptic feedback", state.settings.hapticFeedback) { vm.setHapticFeedback(it) }
                             ToggleRow("Background notifications", state.settings.notificationsEnabled) { vm.setNotificationsEnabled(it) }
                         }
-                        SectionCard("Quick Access & Notifications") {
-                            val quickCtx = androidx.compose.ui.platform.LocalContext.current
-                            Text(
-                                "Chat from your home screen or power button without opening the full app.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                FilledTonalButton(
-                                    onClick = {
-                                        val awm = android.appwidget.AppWidgetManager.getInstance(quickCtx)
-                                        val provider = android.content.ComponentName(
-                                            quickCtx,
-                                            com.darkboyjyoti.opencode.widget.OpenCodeWidgetProvider::class.java,
-                                        )
-                                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
-                                            awm.isRequestPinAppWidgetSupported
-                                        ) {
-                                            val requested = runCatching {
-                                                awm.requestPinAppWidget(provider, null, null)
-                                            }.getOrDefault(false)
-                                            if (!requested) {
-                                                vm.showToast("Long-press Home Screen → Widgets → OpenCode Quick Chat")
-                                            } else {
-                                                vm.showToast("If no popup appears on MIUI/HyperOS, add via Home Screen → Widgets → OpenCode Quick Chat")
-                                            }
-                                        } else {
-                                            vm.showToast("Long-press Home Screen → Widgets → OpenCode Quick Chat")
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text("Add Widget", maxLines = 1)
-                                }
-                                FilledTonalButton(
-                                    onClick = {
-                                        val launched = runCatching {
-                                            quickCtx.startActivity(
-                                                android.content.Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS)
-                                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                                            )
-                                            true
-                                        }.getOrDefault(false)
-                                        if (!launched) {
-                                            runCatching {
-                                                quickCtx.startActivity(
-                                                    android.content.Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
-                                                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                                                )
-                                            }.onFailure {
-                                                vm.showToast("Open Settings → Default apps → Digital assistant app")
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text("Set Assistant", maxLines = 1)
-                                }
-                            }
+                        SectionCard("Engine Notification") {
+                            val notifCtx = androidx.compose.ui.platform.LocalContext.current
                             OutlinedButton(
                                 onClick = {
                                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
@@ -1434,14 +1374,14 @@ fun SettingsScreen(
                                             val intent = android.content.Intent(
                                                 android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS,
                                             ).apply {
-                                                putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, quickCtx.packageName)
+                                                putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, notifCtx.packageName)
                                                 putExtra(
                                                     android.provider.Settings.EXTRA_CHANNEL_ID,
                                                     com.darkboyjyoti.opencode.data.StandaloneEngineService.ENGINE_CHANNEL_ID,
                                                 )
                                                 addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                                             }
-                                            quickCtx.startActivity(intent)
+                                            notifCtx.startActivity(intent)
                                         }.onFailure {
                                             vm.showToast("Open App Info → Notifications → OpenCode Local Server")
                                         }
