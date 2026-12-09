@@ -32,7 +32,8 @@ class StandaloneEngineService : Service() {
         const val EXTRA_PORT = "port"
         const val EXTRA_PASSWORD = "password"
 
-        private const val CHANNEL_ID = "opencode_standalone_engine"
+        const val ENGINE_CHANNEL_ID = "opencode_standalone_engine_v2"
+        private const val LEGACY_CHANNEL_ID = "opencode_standalone_engine"
         private const val NOTIF_ID = 4096
 
         private val _isRunning = MutableStateFlow(false)
@@ -213,12 +214,16 @@ class StandaloneEngineService : Service() {
     private fun buildNotification(port: Int): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
+            runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
             val ch = NotificationChannel(
-                CHANNEL_ID,
+                ENGINE_CHANNEL_ID,
                 "OpenCode Local Server",
-                NotificationManager.IMPORTANCE_LOW,
+                NotificationManager.IMPORTANCE_MIN,
             ).apply {
-                description = "Keeps the built-in OpenCode server running in the background"
+                description = "Keeps the built-in OpenCode server alive in the background (safe to mute/hide)"
+                setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
             }
             nm.createNotificationChannel(ch)
         }
@@ -236,11 +241,14 @@ class StandaloneEngineService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, ENGINE_CHANNEL_ID)
             .setContentTitle("OpenCode Local Engine")
             .setContentText("Running on 127.0.0.1:$port")
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setOngoing(true)
+            .setSmallIcon(com.darkboyjyoti.opencode.R.drawable.ic_stat_opencode)
+            .setOngoing(false)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .setContentIntent(openIntent)
             .addAction(0, "Stop", stopIntent)
             .build()

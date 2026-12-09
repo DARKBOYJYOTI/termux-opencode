@@ -58,7 +58,8 @@ class StandaloneBridgeServer(private val context: Context) {
 
     companion object {
         private val URI_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:.*")
-        private const val AI_NOTIF_CHANNEL_ID = "opencode_ai_bridge_alerts"
+        private const val AI_NOTIF_CHANNEL_ID = "opencode_ai_bridge_alerts_v2"
+        private const val LEGACY_AI_NOTIF_CHANNEL_ID = "opencode_ai_bridge_alerts"
         private val notifCounter = AtomicInteger(8000)
     }
 
@@ -348,18 +349,54 @@ class StandaloneBridgeServer(private val context: Context) {
         if (!checkGate(s, AiCapability.NOTIFICATIONS, "Send Notification", "$title: $message", requireSystemPerm = true)) return
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val soundUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(AI_NOTIF_CHANNEL_ID, "AI Bridge Notifications", NotificationManager.IMPORTANCE_DEFAULT)
+            runCatching { nm.deleteNotificationChannel(LEGACY_AI_NOTIF_CHANNEL_ID) }
+            val ch = NotificationChannel(
+                AI_NOTIF_CHANNEL_ID,
+                "AI Bridge Notifications",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "Heads-up notifications sent by OpenCode AI"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 180, 90, 180)
+                setSound(
+                    soundUri,
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            }
             nm.createNotificationChannel(ch)
         }
+        val tapIntent = Intent(context, com.darkboyjyoti.opencode.MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val notifId = notifCounter.incrementAndGet()
+        val pi = android.app.PendingIntent.getActivity(
+            context,
+            notifId,
+            tapIntent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
         val notif = NotificationCompat.Builder(context, AI_NOTIF_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_opencode)
+            .setColor(0xFFD97757.toInt())
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setSound(soundUri)
+            .setVibrate(longArrayOf(0, 180, 90, 180))
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(pi)
             .setAutoCancel(true)
             .build()
-        nm.notify(notifCounter.incrementAndGet(), notif)
+        nm.notify(notifId, notif)
         writeResponse(s, 200, "OK")
     }
 
