@@ -82,6 +82,18 @@
             android:name=".assist.OpenCodeAssistSessionService"
             android:exported="false"
             android:permission="android.permission.BIND_VOICE_INTERACTION" />
+
+        <service
+            android:name=".assist.OpenCodeRecognitionService"
+            android:exported="true"
+            android:label="OpenCode Voice">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.speech"
+                android:resource="@xml/recognition_service" />
+        </service>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

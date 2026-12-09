@@ -99,6 +99,8 @@ object EdgeTtsManager {
     @Volatile
     private var activeJob: Job? = null
     @Volatile
+    private var activeCall: okhttp3.Call? = null
+    @Volatile
     private var mediaPlayer: MediaPlayer? = null
     @Volatile
     private var androidTts: TextToSpeech? = null
@@ -175,6 +177,8 @@ object EdgeTtsManager {
     fun stop() {
         activeJob?.cancel()
         activeJob = null
+        runCatching { activeCall?.cancel() }
+        activeCall = null
         runCatching {
             mediaPlayer?.let { mp ->
                 if (mp.isPlaying) mp.stop()
@@ -185,6 +189,15 @@ object EdgeTtsManager {
         runCatching { androidTts?.stop() }
         _isLoading.value = false
         _speakingId.value = null
+    }
+
+    /**
+     * Speaks a message without toggling off if it is already being spoken (safe for Auto-Voice).
+     */
+    fun speakMessageIfNotSpeaking(context: Context, messageId: String, rawMarkdown: String) {
+        init(context)
+        if (_speakingId.value == messageId) return
+        toggleSpeakMessage(context, messageId, rawMarkdown)
     }
 
     /**
@@ -428,12 +441,19 @@ object EdgeTtsManager {
     }
 
     private fun executeWithSocketRetry(req: Request): Response? {
+        val firstCall = http.newCall(req)
+        activeCall = firstCall
         return try {
-            http.newCall(req).execute()
+            firstCall.execute()
         } catch (_: java.io.IOException) {
+            if (firstCall.isCanceled()) return null
             // Transport error (e.g. stale socket after app minimize) — evict pool and retry once
             runCatching { http.connectionPool.evictAll() }
-            runCatching { http.newCall(req).execute() }.getOrNull()
+            val retryCall = http.newCall(req)
+            activeCall = retryCall
+            runCatching { retryCall.execute() }.getOrNull()
+        } finally {
+            if (activeCall === firstCall) activeCall = null
         }
     }
 

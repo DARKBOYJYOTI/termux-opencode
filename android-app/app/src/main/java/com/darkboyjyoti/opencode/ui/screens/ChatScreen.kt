@@ -426,8 +426,9 @@ fun ChatScreen(
         }
     }
 
-    // Auto-Voice Reply: speaks new completed AI replies ONLY when user enabled Header Auto-Voice (never auto-speaks old history!)
-    LaunchedEffect(state.currentSession?.id, state.isLoadingMessages, state.messages) {
+    // Auto-Voice Reply: speaks new completed AI replies ONLY when user enabled Header Auto-Voice
+    // AND the entire agentic/multi-agent turn is finished (idle), never mid-tool-loop!
+    LaunchedEffect(state.currentSession?.id, state.isLoadingMessages, state.isCurrentSessionBusy, state.messages) {
         if (state.isLoadingMessages) return@LaunchedEffect
         val latestAssistant = state.messages.lastOrNull { it.type == "assistant" }
         if (!voiceHistorySeeded) {
@@ -435,13 +436,16 @@ fun ChatScreen(
             lastAutoSpokenAssistantId = latestAssistant?.id
             return@LaunchedEffect
         }
+        if (state.isCurrentSessionBusy) return@LaunchedEffect
         if (latestAssistant != null && !latestAssistant.isStreaming && latestAssistant.id != lastAutoSpokenAssistantId) {
             val replyText = latestAssistant.parts.filterIsInstance<ChatPart.Text>()
                 .joinToString("\n\n") { it.text }.trim()
             if (replyText.isNotBlank()) {
+                // Brief debounce so back-to-back agentic tool steps don't fire premature Gemini TTS requests
+                kotlinx.coroutines.delay(600L)
                 lastAutoSpokenAssistantId = latestAssistant.id
                 if (autoSpeakEnabled) {
-                    com.darkboyjyoti.opencode.data.EdgeTtsManager.toggleSpeakMessage(
+                    com.darkboyjyoti.opencode.data.EdgeTtsManager.speakMessageIfNotSpeaking(
                         context,
                         latestAssistant.id,
                         replyText,
