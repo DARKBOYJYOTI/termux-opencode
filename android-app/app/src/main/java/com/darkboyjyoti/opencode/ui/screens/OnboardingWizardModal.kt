@@ -73,6 +73,7 @@ fun OnboardingWizardModal(
 
         SetupStep.CHOOSE_MODE -> {
             AlertDialog(
+                modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp)),
                 onDismissRequest = { /* Choose a mode to continue */ },
                 containerColor = colors.surfaceVariant,
                 title = { Text("Setup OpenCode") },
@@ -149,6 +150,7 @@ fun OnboardingWizardModal(
             var pass by remember { mutableStateOf("") }
 
             AlertDialog(
+                modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp)),
                 onDismissRequest = { vm.setSetupStep(SetupStep.CHOOSE_MODE) },
                 containerColor = colors.surfaceVariant,
                 icon = { Icon(Icons.Rounded.Cloud, null, tint = MaterialTheme.colorScheme.primary) },
@@ -203,6 +205,7 @@ fun OnboardingWizardModal(
 
         SetupStep.TERMUX_PERMISSION -> {
             AlertDialog(
+                modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp)),
                 onDismissRequest = { vm.setSetupStep(SetupStep.CHOOSE_MODE) },
                 containerColor = colors.surfaceVariant,
                 icon = { Icon(Icons.Rounded.Security, null, tint = MaterialTheme.colorScheme.primary) },
@@ -248,6 +251,7 @@ fun OnboardingWizardModal(
 
         SetupStep.TERMUX_CHECKING -> {
             AlertDialog(
+                modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp)),
                 onDismissRequest = {},
                 containerColor = colors.surfaceVariant,
                 title = { Text("Checking Termux") },
@@ -271,6 +275,7 @@ fun OnboardingWizardModal(
 
         SetupStep.TERMUX_EXTERNAL_APPS -> {
             AlertDialog(
+                modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp)),
                 onDismissRequest = { vm.setSetupStep(SetupStep.CHOOSE_MODE) },
                 containerColor = colors.surfaceVariant,
                 icon = { Icon(Icons.Rounded.Terminal, null, tint = AmberWarn) },
@@ -312,6 +317,7 @@ fun OnboardingWizardModal(
 
         SetupStep.TERMUX_INSTALL -> {
             AlertDialog(
+                modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp)),
                 onDismissRequest = { vm.setSetupStep(SetupStep.CHOOSE_MODE) },
                 containerColor = colors.surfaceVariant,
                 icon = { Icon(Icons.Rounded.Download, null, tint = MaterialTheme.colorScheme.primary) },
@@ -357,6 +363,7 @@ fun OnboardingWizardModal(
         SetupStep.TERMUX_PASSWORD -> {
             var pass by remember { mutableStateOf("") }
             AlertDialog(
+                modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp)),
                 onDismissRequest = { vm.setSetupStep(SetupStep.CHOOSE_MODE) },
                 containerColor = colors.surfaceVariant,
                 icon = { Icon(Icons.Rounded.Key, null, tint = MaterialTheme.colorScheme.primary) },

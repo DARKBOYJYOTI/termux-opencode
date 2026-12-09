@@ -367,6 +367,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             launch {
                 com.darkboyjyoti.opencode.data.MemoryManager.init(getApplication())
+                com.darkboyjyoti.opencode.data.SchedulerManager.init(getApplication())
                 var lastRootSid: String? = null
                 _state.collect { st ->
                     val rootSid = st.currentSession?.let { s -> s.parentID?.takeIf { it.isNotBlank() } ?: s.id }
@@ -374,6 +375,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         lastRootSid = rootSid
                         com.darkboyjyoti.opencode.data.MemoryManager.setActiveSessionId(rootSid)
                     }
+                }
+            }
+            launch {
+                while (true) {
+                    runCatching {
+                        val activeApi = if (_state.value.connection == ConnectionState.CONNECTED) api else null
+                        com.darkboyjyoti.opencode.data.SchedulerManager.tick(getApplication(), activeApi)
+                    }
+                    delay(15_000L)
                 }
             }
 

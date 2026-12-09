@@ -392,6 +392,7 @@ fun SessionsScreen(
     renameTarget?.let { target ->
         var newTitle by remember(target.id) { mutableStateOf(target.title.orEmpty()) }
         AlertDialog(
+            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp)),
             onDismissRequest = { renameTarget = null },
             containerColor = colors.surfaceVariant,
             title = { Text("Rename Chat") },

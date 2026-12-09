@@ -48,8 +48,8 @@ object MemoryManager {
     private const val KEY_INJECTED_SESSIONS = "injected_session_ids"
     private const val MAX_TRACKED_SESSIONS = 200
 
-    private val MEMORY_BLOCK_REGEX = Regex(
-        pattern = """^\s*<user_memory>.*?</user_memory>\s*""",
+    private val INTERNAL_PREFIX_REGEX = Regex(
+        pattern = """^(?:\s*(?:<device_clock>.*?</device_clock>|<user_memory>.*?</user_memory>)\s*)+""",
         options = setOf(RegexOption.DOT_MATCHES_ALL),
     )
 
@@ -193,15 +193,17 @@ object MemoryManager {
     fun buildTurnOneInjection(context: Context, sessionId: String): String? {
         init(context)
         synchronized(lock) {
-            if (!isEnabledForSession(sessionId)) return null
             if (sessionId in injectedSessionIds) return null
+            val clockBlock = DeviceTimeHelper.buildTurnOneClockTag(context)
+            if (!isEnabledForSession(sessionId)) return clockBlock
 
             val userTxt = _userProfile.value.trim()
             val memTxt = _agentMemory.value.trim()
             val topicNames = _topics.value.map { it.name }
-            if (userTxt.isEmpty() && memTxt.isEmpty() && topicNames.isEmpty()) return null
+            if (userTxt.isEmpty() && memTxt.isEmpty() && topicNames.isEmpty()) return clockBlock
 
             return buildString {
+                append(clockBlock)
                 appendLine("<user_memory>")
                 if (userTxt.isNotEmpty()) {
                     appendLine("# User Profile")
@@ -245,8 +247,8 @@ object MemoryManager {
     }
 
     fun stripMemoryBlock(text: String): String {
-        if (!text.contains("<user_memory>")) return text
-        return MEMORY_BLOCK_REGEX.replaceFirst(text, "")
+        if (!text.contains("<user_memory>") && !text.contains("<device_clock>")) return text
+        return INTERNAL_PREFIX_REGEX.replaceFirst(text, "")
     }
 
     fun normalizeTarget(raw: String): String {

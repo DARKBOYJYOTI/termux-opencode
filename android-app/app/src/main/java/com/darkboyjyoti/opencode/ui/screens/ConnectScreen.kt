@@ -224,6 +224,7 @@ fun ConnectScreen(
     // Method Chooser Modal (when provider supports both OAuth & API Key, etc.)
     methodPickerIntegration?.let { integ ->
         AlertDialog(
+            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp)),
             onDismissRequest = { methodPickerIntegration = null },
             containerColor = colors.surfaceVariant,
             title = { Text("Connect ${integ.name}") },
@@ -281,6 +282,7 @@ fun ConnectScreen(
         var keyText by remember(integ.id) { mutableStateOf("") }
         var revealKey by remember { mutableStateOf(false) }
         AlertDialog(
+            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp)),
             onDismissRequest = { apiKeyTarget = null },
             containerColor = colors.surfaceVariant,
             icon = { Icon(Icons.Rounded.VpnKey, null, tint = colors.primary) },
@@ -430,6 +432,7 @@ private fun OAuthModalDialog(
     }
 
     AlertDialog(
+        modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp)),
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceVariant,
         title = { Text("Sign in · ${attempt.integrationName}") },

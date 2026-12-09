@@ -137,6 +137,7 @@ fun SettingsScreen(
         com.darkboyjyoti.opencode.data.VoiceInputManager.init(ctx)
         com.darkboyjyoti.opencode.data.EdgeTtsManager.init(ctx)
         com.darkboyjyoti.opencode.data.MemoryManager.init(ctx)
+        com.darkboyjyoti.opencode.data.SchedulerManager.init(ctx)
         vm.probeAllServers()
     }
 
@@ -149,6 +150,8 @@ fun SettingsScreen(
     val memAgentNotes by com.darkboyjyoti.opencode.data.MemoryManager.agentMemory.collectAsState()
     val memTopics by com.darkboyjyoti.opencode.data.MemoryManager.topics.collectAsState()
     val memPendingWrites by com.darkboyjyoti.opencode.data.MemoryManager.pendingWrites.collectAsState()
+    val scheduledTasks by com.darkboyjyoti.opencode.data.SchedulerManager.tasks.collectAsState()
+    val heartbeatConfig by com.darkboyjyoti.opencode.data.SchedulerManager.heartbeat.collectAsState()
 
     var editingCoreTarget by remember { mutableStateOf<String?>(null) }
     var editingCoreDraft by remember { mutableStateOf("") }
@@ -156,6 +159,15 @@ fun SettingsScreen(
     var editingTopicNameDraft by remember { mutableStateOf("") }
     var editingTopicContentDraft by remember { mutableStateOf("") }
     var deletingTopicName by remember { mutableStateOf<String?>(null) }
+    var showAddTaskDialog by remember { mutableStateOf(false) }
+    var editingTaskId by remember { mutableStateOf<String?>(null) }
+    var taskNameDraft by remember { mutableStateOf("") }
+    var taskKindDraft by remember { mutableStateOf("daily") }
+    var taskModeDraft by remember { mutableStateOf("reminder") }
+    var taskTimeOrMinsDraft by remember { mutableStateOf("") }
+    var taskPromptDraft by remember { mutableStateOf("") }
+    var showHeartbeatEditor by remember { mutableStateOf(false) }
+    var heartbeatChecklistDraft by remember { mutableStateOf("") }
 
     val density = LocalDensity.current
     val sharedAxisOffsetPx = remember(density) { with(density) { 30.dp.roundToPx() } }
@@ -903,25 +915,218 @@ fun SettingsScreen(
                             }
                         }
 
-                        SectionCard("Heartbeat & Scheduled Tasks") {
-                            Text(
-                                "Zero-token script watchdogs, [SILENT] heartbeats, and recurring scheduled tasks will be managed right here (Skills are in the bottom Skills tab).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                            )
+                        SectionCard("Scheduled Tasks (${scheduledTasks.size})") {
+                            val tzLabel = remember {
+                                val fmt = if (com.darkboyjyoti.opencode.data.DeviceTimeHelper.is24Hour(ctx)) "24-hour" else "12-hour"
+                                "${com.darkboyjyoti.opencode.data.DeviceTimeHelper.ianaZoneId()} (${com.darkboyjyoti.opencode.data.DeviceTimeHelper.utcOffsetLabel()}) · $fmt"
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Timezone: $tzLabel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.primary,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "Reminders use 0 AI tokens; Agent tasks run prompts automatically.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                FilledTonalButton(
+                                    onClick = {
+                                        editingTaskId = null
+                                        taskNameDraft = ""
+                                        taskKindDraft = "daily"
+                                        taskModeDraft = "reminder"
+                                        taskTimeOrMinsDraft = com.darkboyjyoti.opencode.data.DeviceTimeHelper.formatTime(ctx, 9, 0)
+                                        taskPromptDraft = ""
+                                        showAddTaskDialog = true
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Add")
+                                }
+                            }
+                            if (scheduledTasks.isEmpty()) {
+                                Text(
+                                    "No scheduled tasks yet. Tap Add to create one.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            } else {
+                                scheduledTasks.forEach { task ->
+                                    Surface(
+                                        color = colors.background,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = task.name,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = colors.onSurface,
+                                                    )
+                                                    val nextText = if (task.enabled && task.nextRunAtMs > 0L) {
+                                                        "Next: ${com.darkboyjyoti.opencode.data.DeviceTimeHelper.formatDateTime(ctx, task.nextRunAtMs)}"
+                                                    } else "Paused / completed"
+                                                    Text(
+                                                        text = "${task.kind.uppercase()} · ${if (task.mode == "agent") "AI Agent" else "Reminder (0 tokens)"} · $nextText",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = colors.onSurfaceVariant,
+                                                    )
+                                                }
+                                                Switch(
+                                                    checked = task.enabled,
+                                                    onCheckedChange = { com.darkboyjyoti.opencode.data.SchedulerManager.toggleTask(ctx, task.id, it) },
+                                                    colors = claudeSwitchColors(),
+                                                )
+                                            }
+                                            Text(
+                                                text = task.prompt,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.onSurface,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End,
+                                            ) {
+                                                IconButton(onClick = {
+                                                    editingTaskId = task.id
+                                                    taskNameDraft = task.name
+                                                    taskKindDraft = task.kind
+                                                    taskModeDraft = task.mode
+                                                    taskTimeOrMinsDraft = when (task.kind) {
+                                                        "interval" -> task.intervalMinutes.toString()
+                                                        else -> com.darkboyjyoti.opencode.data.DeviceTimeHelper.formatTime(ctx, task.hourOfDay, task.minute)
+                                                    }
+                                                    taskPromptDraft = task.prompt
+                                                    showAddTaskDialog = true
+                                                }) {
+                                                    Icon(Icons.Rounded.Edit, contentDescription = "Edit task", tint = colors.primary, modifier = Modifier.size(18.dp))
+                                                }
+                                                IconButton(onClick = {
+                                                    com.darkboyjyoti.opencode.data.SchedulerManager.deleteTask(ctx, task.id)
+                                                    vm.showToast("Deleted '${task.name}'")
+                                                }) {
+                                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete task", tint = CoralError, modifier = Modifier.size(18.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SectionCard("Heartbeat (Periodic Check-In)") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        "Enable Heartbeat",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        "Periodically checks HEARTBEAT.md. Replies [SILENT] when nothing needs attention.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Switch(
+                                    checked = heartbeatConfig.enabled,
+                                    onCheckedChange = { com.darkboyjyoti.opencode.data.SchedulerManager.updateHeartbeat(ctx, enabled = it) },
+                                    colors = claudeSwitchColors(),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                listOf(15, 30, 60, 120).forEach { mins ->
+                                    val selected = heartbeatConfig.intervalMinutes == mins
+                                    Surface(
+                                        color = if (selected) colors.primaryContainer else colors.background,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, if (selected) colors.primary else colors.outline),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                com.darkboyjyoti.opencode.data.SchedulerManager.updateHeartbeat(ctx, intervalMinutes = mins)
+                                            },
+                                    ) {
+                                        Text(
+                                            text = if (mins >= 60) "${mins / 60}h" else "${mins}m",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
                             Surface(
                                 color = colors.background,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, colors.outline.copy(alpha = 0.6f), RoundedCornerShape(12.dp)),
+                                    .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
                             ) {
-                                Text(
-                                    "Coming in Phase 3: Add, edit, pause & run scheduled jobs and HEARTBEAT.md checks directly from this page.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.onSurfaceVariant,
+                                Row(
                                     modifier = Modifier.padding(12.dp),
-                                )
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text("HEARTBEAT.md", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
+                                        Text(
+                                            text = heartbeatConfig.checklist.ifBlank { "Empty — tap Edit to add periodic checks." },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (heartbeatConfig.lastStatus.isNotBlank()) {
+                                            Text(
+                                                text = "Last: ${heartbeatConfig.lastStatus}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.primary,
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = {
+                                        heartbeatChecklistDraft = heartbeatConfig.checklist
+                                        showHeartbeatEditor = true
+                                    }) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = "Edit HEARTBEAT.md", tint = colors.primary, modifier = Modifier.size(19.dp))
+                                    }
+                                }
                             }
                         }
                         } // end MEMORY
@@ -1665,6 +1870,7 @@ fun SettingsScreen(
 
     deletingServer?.let { srv ->
         AlertDialog(
+            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp)),
             onDismissRequest = { deletingServer = null },
             shape = RoundedCornerShape(22.dp),
             containerColor = colors.surface,
@@ -1705,6 +1911,7 @@ fun SettingsScreen(
         }
         val title = if (isUser) "Edit USER.md" else "Edit MEMORY.md"
         AlertDialog(
+            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp)),
             onDismissRequest = { editingCoreTarget = null },
             shape = RoundedCornerShape(22.dp),
             containerColor = colors.surface,
@@ -1752,6 +1959,7 @@ fun SettingsScreen(
     editingTopicOriginalName?.let { origName ->
         val isNew = origName.isEmpty()
         AlertDialog(
+            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp)),
             onDismissRequest = { editingTopicOriginalName = null },
             shape = RoundedCornerShape(22.dp),
             containerColor = colors.surface,
@@ -1813,6 +2021,7 @@ fun SettingsScreen(
 
     deletingTopicName?.let { topicToDelete ->
         AlertDialog(
+            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp)),
             onDismissRequest = { deletingTopicName = null },
             shape = RoundedCornerShape(22.dp),
             containerColor = colors.surface,
@@ -1835,8 +2044,179 @@ fun SettingsScreen(
         )
     }
 
+    if (showAddTaskDialog) {
+        val is24h = com.darkboyjyoti.opencode.data.DeviceTimeHelper.is24Hour(ctx)
+        val timePlaceholder = if (is24h) "e.g. 09:00 or 13:00" else "e.g. 09:00 AM or 01:00 PM"
+        AlertDialog(
+            onDismissRequest = { showAddTaskDialog = false },
+            modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(22.dp)),
+            shape = RoundedCornerShape(22.dp),
+            containerColor = colors.surface,
+            title = {
+                Text(
+                    if (editingTaskId == null) "Add Scheduled Task" else "Edit Scheduled Task",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = taskNameDraft,
+                        onValueChange = { taskNameDraft = it.take(48) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Task name (optional)") },
+                        placeholder = { Text("e.g. Morning Brief") },
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("daily" to "Daily", "once" to "Once", "interval" to "Every N min").forEach { (k, lbl) ->
+                            val sel = taskKindDraft == k
+                            Surface(
+                                color = if (sel) colors.primaryContainer else colors.background,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, if (sel) colors.primary else colors.outline),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        taskKindDraft = k
+                                        if (k == "interval" && taskTimeOrMinsDraft.contains(":")) {
+                                            taskTimeOrMinsDraft = "30"
+                                        } else if (k != "interval" && !taskTimeOrMinsDraft.contains(":")) {
+                                            taskTimeOrMinsDraft = com.darkboyjyoti.opencode.data.DeviceTimeHelper.formatTime(ctx, 9, 0)
+                                        }
+                                    },
+                            ) {
+                                Text(
+                                    lbl,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (sel) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("reminder" to "Reminder (0 tokens)", "agent" to "AI Agent Prompt").forEach { (m, lbl) ->
+                            val sel = taskModeDraft == m
+                            Surface(
+                                color = if (sel) colors.primaryContainer else colors.background,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, if (sel) colors.primary else colors.outline),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { taskModeDraft = m },
+                            ) {
+                                Text(
+                                    lbl,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (sel) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = taskTimeOrMinsDraft,
+                        onValueChange = { taskTimeOrMinsDraft = it.take(16) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text(if (taskKindDraft == "interval") "Interval (minutes)" else "Local time") },
+                        placeholder = { Text(if (taskKindDraft == "interval") "e.g. 30" else timePlaceholder) },
+                    )
+                    OutlinedTextField(
+                        value = taskPromptDraft,
+                        onValueChange = { taskPromptDraft = it.take(500) },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 3,
+                        maxLines = 6,
+                        label = { Text(if (taskModeDraft == "agent") "AI Prompt" else "Reminder message") },
+                        placeholder = { Text(if (taskModeDraft == "agent") "Check server status and notify if errors..." else "e.g. Time to drink water!") },
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = taskPromptDraft.isNotBlank() && taskTimeOrMinsDraft.isNotBlank(),
+                    onClick = {
+                        val existingId = editingTaskId
+                        if (existingId != null) {
+                            com.darkboyjyoti.opencode.data.SchedulerManager.deleteTask(ctx, existingId)
+                        }
+                        when (taskKindDraft) {
+                            "interval" -> {
+                                val mins = taskTimeOrMinsDraft.trim().toIntOrNull()
+                                if (mins == null || mins < 1) {
+                                    vm.showToast("Enter valid minutes (e.g. 15)")
+                                    return@Button
+                                }
+                                com.darkboyjyoti.opencode.data.SchedulerManager.addInterval(
+                                    ctx, mins, taskPromptDraft, name = taskNameDraft.ifBlank { null }, mode = taskModeDraft
+                                )
+                            }
+                            else -> {
+                                val parsed = com.darkboyjyoti.opencode.data.DeviceTimeHelper.parseHumanTime(taskTimeOrMinsDraft)
+                                if (parsed == null) {
+                                    vm.showToast("Invalid time. Use $timePlaceholder")
+                                    return@Button
+                                }
+                                com.darkboyjyoti.opencode.data.SchedulerManager.addAtLocalTime(
+                                    ctx, parsed.first, parsed.second, taskPromptDraft,
+                                    daily = taskKindDraft == "daily",
+                                    name = taskNameDraft.ifBlank { null },
+                                    mode = taskModeDraft,
+                                )
+                            }
+                        }
+                        vm.showToast("Scheduled task saved")
+                        showAddTaskDialog = false
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddTaskDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showHeartbeatEditor) {
+        AlertDialog(
+            onDismissRequest = { showHeartbeatEditor = false },
+            modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(22.dp)),
+            shape = RoundedCornerShape(22.dp),
+            containerColor = colors.surface,
+            title = { Text("Edit HEARTBEAT.md", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
+            text = {
+                OutlinedTextField(
+                    value = heartbeatChecklistDraft,
+                    onValueChange = { heartbeatChecklistDraft = it.take(2000) },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 5,
+                    maxLines = 10,
+                    placeholder = { Text("- Check if any background job failed\n- Check pending urgent notifications") },
+                    supportingText = { Text("${heartbeatChecklistDraft.length} / 2000 chars") },
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        com.darkboyjyoti.opencode.data.SchedulerManager.updateHeartbeat(ctx, checklist = heartbeatChecklistDraft)
+                        vm.showToast("Saved HEARTBEAT.md")
+                        showHeartbeatEditor = false
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHeartbeatEditor = false }) { Text("Cancel") }
+            },
+        )
+    }
+
     if (showPhantomGuide) {
         AlertDialog(
+            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp)),
             onDismissRequest = { showPhantomGuide = false },
             shape = RoundedCornerShape(22.dp),
             containerColor = colors.surface,
