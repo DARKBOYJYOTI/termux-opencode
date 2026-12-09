@@ -13,6 +13,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -176,13 +177,18 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.darkboyjyoti.opencode.data.ChatMessage
 import com.darkboyjyoti.opencode.data.ChatPart
+import com.darkboyjyoti.opencode.data.HeroGreeting
+import com.darkboyjyoti.opencode.data.HeroGreetingManager
 import com.darkboyjyoti.opencode.data.PromptAttachment
 import com.darkboyjyoti.opencode.data.TermuxBridge
 import com.darkboyjyoti.opencode.ui.AppScreen
@@ -576,6 +582,26 @@ fun ChatScreen(
     var bottomDockHeightPx by remember { mutableIntStateOf(0) }
     val bottomDockHeightDp = with(density) { bottomDockHeightPx.toDp() }
 
+    var heroRefreshNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(state.settings.onlineHeroQuotes) {
+        if (state.settings.onlineHeroQuotes) {
+            HeroGreetingManager.refreshOnlineQuotesIfNeeded(context)
+        }
+    }
+    val heroGreeting = remember(
+        state.currentSession?.id,
+        state.isBlankChat,
+        state.settings.displayName,
+        state.settings.onlineHeroQuotes,
+        heroRefreshNonce,
+    ) {
+        HeroGreetingManager.pickGreeting(
+            context = context,
+            settingsDisplayName = state.settings.displayName,
+            onlineQuotesEnabled = state.settings.onlineHeroQuotes,
+        )
+    }
+
     // Synchronous minimum height below the anchored user prompt so LazyColumn never has a
     // 1-frame onSizeChanged lag or clamps upward into previous messages when a reply finishes/collapses.
     val minAnchoredReplyHeightDp = remember(
@@ -890,8 +916,11 @@ fun ChatScreen(
                     when {
                         state.setupStep != SetupStep.NONE -> {
                             EmptyChatHero(
+                                greeting = heroGreeting,
                                 serverVersion = state.serverInfo?.version.orEmpty(),
-                                onOpenConnect = { vm.navigate(AppScreen.CONNECT) },
+                                bottomClearanceDp = bottomDockHeightDp,
+                                isKeyboardOpen = isKeyboardOpen,
+                                onRefreshGreeting = { heroRefreshNonce++ },
                             )
                         }
                         state.connection != ConnectionState.CONNECTED -> {
@@ -914,8 +943,11 @@ fun ChatScreen(
                         }
                         state.messages.isEmpty() && !hasLiveItem -> {
                             EmptyChatHero(
+                                greeting = heroGreeting,
                                 serverVersion = state.serverInfo?.version.orEmpty(),
-                                onOpenConnect = { vm.navigate(AppScreen.CONNECT) },
+                                bottomClearanceDp = bottomDockHeightDp,
+                                isKeyboardOpen = isKeyboardOpen,
+                                onRefreshGreeting = { heroRefreshNonce++ },
                             )
                         }
                         else -> {
@@ -4138,27 +4170,93 @@ private fun ToolCallCard(tool: ChatPart.ToolCall) {
 
 @Composable
 private fun EmptyChatHero(
+    greeting: HeroGreeting,
     serverVersion: String,
-    onOpenConnect: () -> Unit,
+    bottomClearanceDp: Dp,
+    isKeyboardOpen: Boolean,
+    onRefreshGreeting: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val animatedBottomPadding by animateDpAsState(
+        targetValue = bottomClearanceDp + if (isKeyboardOpen) 8.dp else 16.dp,
+        animationSpec = tween(durationMillis = 200),
+        label = "heroBottomClearance",
+    )
+    val iconSize by animateDpAsState(
+        targetValue = if (isKeyboardOpen) 30.dp else 44.dp,
+        animationSpec = tween(durationMillis = 200),
+        label = "heroIconSize",
+    )
+    val titleGap by animateDpAsState(
+        targetValue = if (isKeyboardOpen) 8.dp else 14.dp,
+        animationSpec = tween(durationMillis = 200),
+        label = "heroTitleGap",
+    )
+    val headlineStyle = when {
+        greeting.isQuote || greeting.headline.length > 44 ->
+            if (isKeyboardOpen) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge
+        isKeyboardOpen -> MaterialTheme.typography.titleLarge
+        else -> MaterialTheme.typography.headlineMedium
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(28.dp),
+            .padding(
+                start = 28.dp,
+                end = 28.dp,
+                top = 12.dp,
+                bottom = animatedBottomPadding,
+            ),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(Icons.Rounded.AutoAwesome, null, tint = colors.primary, modifier = Modifier.size(44.dp))
-        Spacer(Modifier.height(14.dp))
-        Text("What shall we build?", style = MaterialTheme.typography.headlineMedium, color = colors.onSurface)
-        if (serverVersion.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "OpenCode v$serverVersion",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
+        Column(
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onRefreshGreeting,
+                )
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                Icons.Rounded.AutoAwesome,
+                contentDescription = "New greeting",
+                tint = colors.primary,
+                modifier = Modifier.size(iconSize),
             )
+            Spacer(Modifier.height(titleGap))
+            Text(
+                text = if (greeting.isQuote) "“${greeting.headline}”" else greeting.headline,
+                style = headlineStyle,
+                color = colors.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = if (isKeyboardOpen) 2 else 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val attribution = greeting.attribution
+            if (!attribution.isNullOrBlank()) {
+                Spacer(Modifier.height(if (isKeyboardOpen) 4.dp else 6.dp))
+                Text(
+                    text = "— $attribution",
+                    style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
+                    color = colors.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (serverVersion.isNotBlank()) {
+                Spacer(Modifier.height(if (isKeyboardOpen) 4.dp else 8.dp))
+                Text(
+                    text = "OpenCode v$serverVersion",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant.copy(alpha = 0.78f),
+                )
+            }
         }
     }
 }
