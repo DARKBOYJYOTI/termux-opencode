@@ -397,12 +397,18 @@ fun ChatScreen(
     val groqTranscribing by com.darkboyjyoti.opencode.data.VoiceInputManager.isTranscribing.collectAsState()
     val groqRecSec by com.darkboyjyoti.opencode.data.VoiceInputManager.recordingSeconds.collectAsState()
     var micSlideDragPx by remember { mutableStateOf(0f) }
-    var voiceInitiatedTurn by remember(state.currentSession?.id) { mutableStateOf(false) }
+    var transcribeJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var lastAutoSpokenAssistantId by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
     var voiceHistorySeeded by remember(state.currentSession?.id) { mutableStateOf(false) }
 
-    // Smart Auto-Voice Reply: speaks new completed AI replies when Header Auto-Voice is ON
-    // OR when the user spoke their prompt via voice input (never auto-speaks old history!).
+    // Always disable auto-voice when starting a new/blank chat (user explicitly enables it per chat)
+    LaunchedEffect(state.isBlankChat) {
+        if (state.isBlankChat) {
+            com.darkboyjyoti.opencode.data.EdgeTtsManager.resetAutoSpeakForNewChat()
+        }
+    }
+
+    // Auto-Voice Reply: speaks new completed AI replies ONLY when user enabled Header Auto-Voice (never auto-speaks old history!)
     LaunchedEffect(state.currentSession?.id, state.isLoadingMessages, state.messages) {
         if (state.isLoadingMessages) return@LaunchedEffect
         val latestAssistant = state.messages.lastOrNull { it.type == "assistant" }
@@ -416,8 +422,7 @@ fun ChatScreen(
                 .joinToString("\n\n") { it.text }.trim()
             if (replyText.isNotBlank()) {
                 lastAutoSpokenAssistantId = latestAssistant.id
-                if (autoSpeakEnabled || voiceInitiatedTurn) {
-                    voiceInitiatedTurn = false
+                if (autoSpeakEnabled) {
                     com.darkboyjyoti.opencode.data.EdgeTtsManager.toggleSpeakMessage(
                         context,
                         latestAssistant.id,
@@ -432,7 +437,6 @@ fun ChatScreen(
         val currentText = textFieldState.text.toString()
         voiceBaseText = currentText
         lastVoiceInjectedText = currentText
-        voiceInitiatedTurn = true
         if (voiceController.isAvailable()) {
             voiceController.start()
         } else {
@@ -442,12 +446,12 @@ fun ChatScreen(
     }
 
     val finishGroqRecording: (Boolean) -> Unit = { autoSend ->
-        scope.launch {
+        transcribeJob?.cancel()
+        transcribeJob = scope.launch {
             when (val res = com.darkboyjyoti.opencode.data.VoiceInputManager.stopAndTranscribe(context)) {
                 is com.darkboyjyoti.opencode.data.VoiceInputManager.TranscribeResult.Success -> {
                     val spoken = res.text.trim()
                     if (spoken.isNotBlank()) {
-                        voiceInitiatedTurn = true
                         val existing = textFieldState.text.toString().trim()
                         val merged = if (existing.isBlank()) spoken else "$existing $spoken"
                         if (autoSend && state.connection == ConnectionState.CONNECTED) {
@@ -467,7 +471,9 @@ fun ChatScreen(
                 is com.darkboyjyoti.opencode.data.VoiceInputManager.TranscribeResult.Error -> {
                     vm.showToast(res.message)
                 }
+                is com.darkboyjyoti.opencode.data.VoiceInputManager.TranscribeResult.Cancelled -> Unit
             }
+            transcribeJob = null
         }
     }
 
@@ -787,7 +793,12 @@ fun ChatScreen(
                 }
                 val canNew = !state.isBlankChat
                 CircularChromeButton(
-                    onClick = { if (canNew) vm.startFreshBlankChat() },
+                    onClick = {
+                        if (canNew) {
+                            com.darkboyjyoti.opencode.data.EdgeTtsManager.resetAutoSpeakForNewChat()
+                            vm.startFreshBlankChat()
+                        }
+                    },
                     enabled = canNew,
                 ) {
                     Icon(
@@ -1414,11 +1425,41 @@ fun ChatScreen(
                                     color = colors.primary,
                                 )
                                 Text(
-                                    text = "Transcribing with Groq Whisper...",
+                                    text = "Transcribing with Gemini...",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.onSurface,
                                     modifier = Modifier.weight(1f),
                                 )
+                                Surface(
+                                    color = CoralError.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            transcribeJob?.cancel()
+                                            transcribeJob = null
+                                            com.darkboyjyoti.opencode.data.VoiceInputManager.cancelTranscription()
+                                        },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "Cancel transcription",
+                                            tint = CoralError,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = "Cancel",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = CoralError,
+                                        )
+                                    }
+                                }
                             } else {
                                 Box(
                                     modifier = Modifier

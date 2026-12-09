@@ -120,12 +120,13 @@ fun SettingsScreen(
 
     LaunchedEffect(Unit) {
         com.darkboyjyoti.opencode.data.VoiceInputManager.init(ctx)
+        com.darkboyjyoti.opencode.data.EdgeTtsManager.init(ctx)
         vm.probeAllServers()
     }
 
     val hubVoiceProvider by com.darkboyjyoti.opencode.data.VoiceInputManager.provider.collectAsState()
     val hubGeminiModel by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModel.collectAsState()
-    val hubGroqModel by com.darkboyjyoti.opencode.data.VoiceInputManager.model.collectAsState()
+    val hubTtsEngine by com.darkboyjyoti.opencode.data.EdgeTtsManager.engine.collectAsState()
 
     val sortedServers = remember(state.settings.servers) {
         state.settings.servers.sortedByDescending { it.isPinned }
@@ -464,12 +465,21 @@ fun SettingsScreen(
                                 .border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                val voiceSub = when (hubVoiceProvider) {
-                                    com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_GEMINI ->
-                                        "Gemini" + if (hubGeminiModel.isNotBlank()) " · $hubGeminiModel" else " · Auto-fetch"
-                                    com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_GROQ ->
-                                        "Groq" + if (hubGroqModel.isNotBlank()) " · $hubGroqModel" else " · Auto-fetch"
-                                    else -> "Android Built-in Voice"
+                                val voiceSub = buildString {
+                                    if (hubVoiceProvider == com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_GEMINI) {
+                                        append("Gemini STT")
+                                        if (hubGeminiModel.isNotBlank()) append(" · $hubGeminiModel")
+                                    } else {
+                                        append("Android STT")
+                                    }
+                                    append(" · ")
+                                    append(
+                                        when (hubTtsEngine) {
+                                            com.darkboyjyoti.opencode.data.EdgeTtsManager.ENGINE_GEMINI -> "Gemini TTS"
+                                            com.darkboyjyoti.opencode.data.EdgeTtsManager.ENGINE_ANDROID -> "Android TTS"
+                                            else -> "Edge TTS"
+                                        }
+                                    )
                                 }
                                 SettingsHubRow(
                                     title = "Voice & Speech",
@@ -504,20 +514,17 @@ fun SettingsScreen(
                         }
                         } // end activeSubPage == null
 
-                        // ── Voice Input (Gemini Audio + Groq Whisper + Smart Fallback) ──
+                        // ── Voice & Speech (Gemini STT + Gemini/Edge TTS) ──
                         if (activeSubPage == SettingsSubPage.VOICE) {
-                        SectionCard("Voice Input (Gemini & Groq)") {
+                        SectionCard("Gemini Voice Input (STT)") {
                             LaunchedEffect(Unit) {
                                 com.darkboyjyoti.opencode.data.VoiceInputManager.init(ctx)
+                                com.darkboyjyoti.opencode.data.EdgeTtsManager.init(ctx)
                                 if (com.darkboyjyoti.opencode.data.VoiceInputManager.geminiApiKey.value.isNotBlank() &&
-                                    com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModels.value.isEmpty()
+                                    (com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModels.value.isEmpty() ||
+                                        com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsModels.value.isEmpty())
                                 ) {
                                     com.darkboyjyoti.opencode.data.VoiceInputManager.fetchGeminiModels(ctx)
-                                }
-                                if (com.darkboyjyoti.opencode.data.VoiceInputManager.apiKey.value.isNotBlank() &&
-                                    com.darkboyjyoti.opencode.data.VoiceInputManager.groqModels.value.isEmpty()
-                                ) {
-                                    com.darkboyjyoti.opencode.data.VoiceInputManager.fetchGroqModels(ctx)
                                 }
                             }
                             val activeProvider by com.darkboyjyoti.opencode.data.VoiceInputManager.provider.collectAsState()
@@ -526,28 +533,13 @@ fun SettingsScreen(
                             val geminiModels by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModels.collectAsState()
                             val fetchingGemini by com.darkboyjyoti.opencode.data.VoiceInputManager.isFetchingGeminiModels.collectAsState()
                             val geminiErr by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiFetchError.collectAsState()
-
-                            val savedKey by com.darkboyjyoti.opencode.data.VoiceInputManager.apiKey.collectAsState()
-                            val savedModel by com.darkboyjyoti.opencode.data.VoiceInputManager.model.collectAsState()
-                            val groqModels by com.darkboyjyoti.opencode.data.VoiceInputManager.groqModels.collectAsState()
-                            val fetchingGroq by com.darkboyjyoti.opencode.data.VoiceInputManager.isFetchingGroqModels.collectAsState()
-                            val groqErr by com.darkboyjyoti.opencode.data.VoiceInputManager.groqFetchError.collectAsState()
-
                             val savedLang by com.darkboyjyoti.opencode.data.VoiceInputManager.language.collectAsState()
-                            val savedEndpoint by com.darkboyjyoti.opencode.data.VoiceInputManager.endpoint.collectAsState()
 
                             var geminiKeyDraft by remember(savedGeminiKey) { mutableStateOf(savedGeminiKey) }
                             var showGeminiKey by remember { mutableStateOf(false) }
                             var geminiMenuOpen by remember { mutableStateOf(false) }
 
-                            var keyDraft by remember(savedKey) { mutableStateOf(savedKey) }
-                            var showKey by remember { mutableStateOf(false) }
-                            var groqMenuOpen by remember { mutableStateOf(false) }
-
-                            var showCustomEndpoint by remember { mutableStateOf(false) }
-                            var endpointDraft by remember(savedEndpoint) { mutableStateOf(savedEndpoint) }
-
-                            val hasAnyKey = savedGeminiKey.isNotBlank() || savedKey.isNotBlank()
+                            val hasKey = savedGeminiKey.isNotBlank()
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -555,31 +547,28 @@ fun SettingsScreen(
                             ) {
                                 Text(
                                     text = when {
-                                        activeProvider == com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_ANDROID -> "Using Android built-in voice"
-                                        activeProvider == com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_GEMINI && savedGeminiKey.isNotBlank() ->
-                                            "Gemini Audio active (auto-fallback Groq → Android)"
-                                        activeProvider == com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_GROQ && savedKey.isNotBlank() ->
-                                            "Groq Whisper active (auto-fallback Gemini → Android)"
-                                        hasAnyKey -> "Smart cloud fallback active (→ Android)"
-                                        else -> "Add Gemini or Groq key (fallback: Android voice)"
+                                        activeProvider == com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_ANDROID ->
+                                            "Using Android built-in voice"
+                                        hasKey -> "Gemini Audio active (auto-fallback Android)"
+                                        else -> "Add Gemini key (fallback: Android voice)"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (hasAnyKey && activeProvider != com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_ANDROID) EmeraldOk else colors.onSurfaceVariant,
+                                    color = if (hasKey && activeProvider != com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_ANDROID) EmeraldOk else colors.onSurfaceVariant,
                                     modifier = Modifier.weight(1f),
                                 )
                                 Surface(
-                                    color = if (hasAnyKey && activeProvider != com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_ANDROID) EmeraldOk.copy(alpha = 0.16f) else colors.secondaryContainer,
+                                    color = if (hasKey && activeProvider != com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_ANDROID) EmeraldOk.copy(alpha = 0.16f) else colors.secondaryContainer,
                                     shape = RoundedCornerShape(8.dp),
                                 ) {
                                     Text(
                                         text = when {
                                             activeProvider == com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_ANDROID -> "Android"
-                                            hasAnyKey -> "Smart"
+                                            hasKey -> "Gemini"
                                             else -> "Fallback"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (hasAnyKey && activeProvider != com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_ANDROID) EmeraldOk else colors.onSurfaceVariant,
+                                        color = if (hasKey && activeProvider != com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_ANDROID) EmeraldOk else colors.onSurfaceVariant,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                     )
                                 }
@@ -592,11 +581,10 @@ fun SettingsScreen(
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 listOf(
                                     com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_GEMINI to "Gemini",
-                                    com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_GROQ to "Groq",
                                     com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_ANDROID to "Android",
                                 ).forEach { (provId, label) ->
                                     val sel = activeProvider == provId
@@ -626,9 +614,8 @@ fun SettingsScreen(
 
                             HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
 
-                            // ── Gemini API Key & Auto-Fetched Model Dropdown ──
                             Text(
-                                text = "Gemini Audio (Google AI Studio — Best for Bengali/Banglish)",
+                                text = "Gemini API Key (Google AI Studio — Used for STT & TTS)",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.onSurface,
@@ -690,7 +677,7 @@ fun SettingsScreen(
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = "Gemini Model",
+                                                    text = "Gemini STT Model",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = colors.onSurfaceVariant,
                                                 )
@@ -716,7 +703,7 @@ fun SettingsScreen(
                                             } else {
                                                 Icon(
                                                     imageVector = if (geminiMenuOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                                    contentDescription = "Select Gemini model",
+                                                    contentDescription = "Select Gemini STT model",
                                                     tint = colors.onSurfaceVariant,
                                                 )
                                             }
@@ -772,152 +759,6 @@ fun SettingsScreen(
 
                             HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
 
-                            // ── Groq API Key & Auto-Fetched Model Dropdown ────
-                            Text(
-                                text = "Groq Whisper (Fast STT + 429 Auto-Fallback)",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurface,
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                OutlinedTextField(
-                                    value = keyDraft,
-                                    onValueChange = { keyDraft = it },
-                                    label = { Text("Groq API Key") },
-                                    placeholder = { Text("gsk_...") },
-                                    singleLine = true,
-                                    visualTransformation = if (showKey) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                                    trailingIcon = {
-                                        TextButton(onClick = { showKey = !showKey }) {
-                                            Text(if (showKey) "Hide" else "Show", style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Button(
-                                    onClick = {
-                                        com.darkboyjyoti.opencode.data.VoiceInputManager.setApiKey(ctx, keyDraft)
-                                        android.widget.Toast.makeText(
-                                            ctx,
-                                            if (keyDraft.isBlank()) "Cleared Groq API key" else "Saved Groq key & fetching models…",
-                                            android.widget.Toast.LENGTH_SHORT,
-                                        ).show()
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                ) { Text("Save") }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Box(modifier = Modifier.weight(1f)) {
-                                    Surface(
-                                        color = colors.background,
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable { groqMenuOpen = true },
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "Groq Model",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = colors.onSurfaceVariant,
-                                                )
-                                                Text(
-                                                    text = when {
-                                                        fetchingGroq -> "Fetching live models…"
-                                                        savedModel.isNotBlank() -> savedModel
-                                                        savedKey.isBlank() -> "Add Groq key to fetch models"
-                                                        else -> "Tap refresh to fetch live models"
-                                                    },
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    fontFamily = if (savedModel.isNotBlank()) MonoFontFamily else MaterialTheme.typography.bodySmall.fontFamily,
-                                                    color = if (savedModel.isNotBlank()) colors.onSurface else colors.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                )
-                                            }
-                                            if (fetchingGroq) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(16.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = colors.primary,
-                                                )
-                                            } else {
-                                                Icon(
-                                                    imageVector = if (groqMenuOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                                    contentDescription = "Select Groq model",
-                                                    tint = colors.onSurfaceVariant,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    DropdownMenu(
-                                        expanded = groqMenuOpen,
-                                        onDismissRequest = { groqMenuOpen = false },
-                                    ) {
-                                        groqModels.forEach { m ->
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        text = m,
-                                                        fontFamily = MonoFontFamily,
-                                                        fontWeight = if (m == savedModel) FontWeight.SemiBold else FontWeight.Normal,
-                                                        color = if (m == savedModel) colors.primary else colors.onSurface,
-                                                    )
-                                                },
-                                                onClick = {
-                                                    com.darkboyjyoti.opencode.data.VoiceInputManager.setModel(ctx, m)
-                                                    groqMenuOpen = false
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        val k = keyDraft.trim().ifBlank { savedKey }
-                                        if (k.isNotBlank() && k != savedKey) {
-                                            com.darkboyjyoti.opencode.data.VoiceInputManager.setApiKey(ctx, k)
-                                        } else {
-                                            com.darkboyjyoti.opencode.data.VoiceInputManager.fetchGroqModels(ctx, k)
-                                        }
-                                    },
-                                    enabled = !fetchingGroq,
-                                ) {
-                                    if (fetchingGroq) {
-                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                    } else {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = "Fetch Groq models")
-                                    }
-                                }
-                            }
-                            if (!groqErr.isNullOrBlank()) {
-                                Text(
-                                    text = groqErr ?: "",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = CoralError,
-                                )
-                            }
-
-                            HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
-
                             Text(
                                 text = "Language Hint",
                                 style = MaterialTheme.typography.labelSmall,
@@ -952,36 +793,282 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                        }
 
-                            TextButton(
-                                onClick = { showCustomEndpoint = !showCustomEndpoint },
+                        // ── Voice Output (TTS: Gemini 3.8 TTS + Edge Neural + Android) ──
+                        SectionCard("Voice Output (TTS)") {
+                            val ttsEngine by com.darkboyjyoti.opencode.data.EdgeTtsManager.engine.collectAsState()
+                            val edgeVoice by com.darkboyjyoti.opencode.data.EdgeTtsManager.preferredVoice.collectAsState()
+                            val savedGeminiKey by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiApiKey.collectAsState()
+                            val savedTtsModel by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsModel.collectAsState()
+                            val geminiTtsModels by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsModels.collectAsState()
+                            val savedTtsVoice by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsVoice.collectAsState()
+                            val fetchingGemini by com.darkboyjyoti.opencode.data.VoiceInputManager.isFetchingGeminiModels.collectAsState()
+
+                            var ttsModelMenuOpen by remember { mutableStateOf(false) }
+                            var ttsVoiceMenuOpen by remember { mutableStateOf(false) }
+
+                            Text(
+                                text = when (ttsEngine) {
+                                    com.darkboyjyoti.opencode.data.EdgeTtsManager.ENGINE_GEMINI ->
+                                        if (savedGeminiKey.isNotBlank()) "Gemini TTS active (auto-fallback Edge → Android)"
+                                        else "Add Gemini API key above to use Gemini TTS"
+                                    com.darkboyjyoti.opencode.data.EdgeTtsManager.ENGINE_ANDROID ->
+                                        "Using Android built-in offline TTS"
+                                    else -> "Edge Neural TTS active (free & unlimited, 21 emotions)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (ttsEngine != com.darkboyjyoti.opencode.data.EdgeTtsManager.ENGINE_ANDROID) EmeraldOk else colors.onSurfaceVariant,
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(
-                                    text = if (showCustomEndpoint) "Hide Custom Whisper Endpoint" else "Custom Whisper Endpoint URL",
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
+                                listOf(
+                                    com.darkboyjyoti.opencode.data.EdgeTtsManager.ENGINE_GEMINI to "Gemini TTS",
+                                    com.darkboyjyoti.opencode.data.EdgeTtsManager.ENGINE_EDGE to "Edge TTS",
+                                    com.darkboyjyoti.opencode.data.EdgeTtsManager.ENGINE_ANDROID to "Android",
+                                ).forEach { (engId, label) ->
+                                    val sel = ttsEngine == engId
+                                    Surface(
+                                        color = if (sel) colors.primaryContainer else colors.background,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .border(1.dp, if (sel) colors.primary else colors.outline, RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { com.darkboyjyoti.opencode.data.EdgeTtsManager.setEngine(ctx, engId) },
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (sel) colors.primary else colors.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            if (showCustomEndpoint) {
+
+                            if (ttsEngine == com.darkboyjyoti.opencode.data.EdgeTtsManager.ENGINE_GEMINI) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    OutlinedTextField(
-                                        value = endpointDraft,
-                                        onValueChange = { endpointDraft = it },
-                                        singleLine = true,
-                                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        Surface(
+                                            color = colors.background,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { ttsModelMenuOpen = true },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Gemini TTS Model",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = colors.onSurfaceVariant,
+                                                    )
+                                                    Text(
+                                                        text = when {
+                                                            fetchingGemini -> "Fetching live TTS models…"
+                                                            savedTtsModel.isNotBlank() -> savedTtsModel
+                                                            savedGeminiKey.isBlank() -> "Add Gemini key above to fetch"
+                                                            else -> "Tap refresh to fetch TTS models"
+                                                        },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontFamily = if (savedTtsModel.isNotBlank()) MonoFontFamily else MaterialTheme.typography.bodySmall.fontFamily,
+                                                        color = if (savedTtsModel.isNotBlank()) colors.onSurface else colors.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                                if (fetchingGemini) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(16.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = colors.primary,
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = if (ttsModelMenuOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                                        contentDescription = "Select Gemini TTS model",
+                                                        tint = colors.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        DropdownMenu(
+                                            expanded = ttsModelMenuOpen,
+                                            onDismissRequest = { ttsModelMenuOpen = false },
+                                        ) {
+                                            geminiTtsModels.forEach { m ->
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = m,
+                                                            fontFamily = MonoFontFamily,
+                                                            fontWeight = if (m == savedTtsModel) FontWeight.SemiBold else FontWeight.Normal,
+                                                            color = if (m == savedTtsModel) colors.primary else colors.onSurface,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        com.darkboyjyoti.opencode.data.VoiceInputManager.setGeminiTtsModel(ctx, m)
+                                                        ttsModelMenuOpen = false
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { com.darkboyjyoti.opencode.data.VoiceInputManager.fetchGeminiModels(ctx) },
+                                        enabled = !fetchingGemini,
+                                    ) {
+                                        if (fetchingGemini) {
+                                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        } else {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = "Fetch Gemini TTS models")
+                                        }
+                                    }
+                                }
+
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    Surface(
+                                        color = colors.background,
                                         shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Button(
-                                        onClick = {
-                                            com.darkboyjyoti.opencode.data.VoiceInputManager.setEndpoint(ctx, endpointDraft)
-                                            android.widget.Toast.makeText(ctx, "Saved Whisper endpoint", android.widget.Toast.LENGTH_SHORT).show()
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                    ) { Text("Set") }
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { ttsVoiceMenuOpen = true },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Gemini Voice",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.onSurfaceVariant,
+                                                )
+                                                val vDesc = com.darkboyjyoti.opencode.data.VoiceInputManager.PREBUILT_GEMINI_VOICES
+                                                    .firstOrNull { it.first == savedTtsVoice }?.second
+                                                Text(
+                                                    text = if (vDesc != null) "$savedTtsVoice · $vDesc" else savedTtsVoice,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.onSurface,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = if (ttsVoiceMenuOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                                contentDescription = "Select Gemini voice",
+                                                tint = colors.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = ttsVoiceMenuOpen,
+                                        onDismissRequest = { ttsVoiceMenuOpen = false },
+                                    ) {
+                                        com.darkboyjyoti.opencode.data.VoiceInputManager.PREBUILT_GEMINI_VOICES.forEach { (vName, vTone) ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = "$vName · $vTone",
+                                                        fontWeight = if (vName == savedTtsVoice) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (vName == savedTtsVoice) colors.primary else colors.onSurface,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    com.darkboyjyoti.opencode.data.VoiceInputManager.setGeminiTtsVoice(ctx, vName)
+                                                    ttsVoiceMenuOpen = false
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (ttsEngine == com.darkboyjyoti.opencode.data.EdgeTtsManager.ENGINE_EDGE) {
+                                Text(
+                                    text = "Edge Voice Preset",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    com.darkboyjyoti.opencode.data.EdgeTtsManager.QUICK_VOICE_PRESETS.take(3).forEach { preset ->
+                                        val sel = edgeVoice == preset.id
+                                        Surface(
+                                            color = if (sel) colors.primaryContainer else colors.background,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .border(1.dp, if (sel) colors.primary else colors.outline, RoundedCornerShape(10.dp))
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { com.darkboyjyoti.opencode.data.EdgeTtsManager.setPreferredVoice(ctx, preset.id) },
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(vertical = 7.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = preset.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (sel) colors.primary else colors.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    com.darkboyjyoti.opencode.data.EdgeTtsManager.QUICK_VOICE_PRESETS.drop(3).forEach { preset ->
+                                        val sel = edgeVoice == preset.id
+                                        Surface(
+                                            color = if (sel) colors.primaryContainer else colors.background,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .border(1.dp, if (sel) colors.primary else colors.outline, RoundedCornerShape(10.dp))
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { com.darkboyjyoti.opencode.data.EdgeTtsManager.setPreferredVoice(ctx, preset.id) },
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(vertical = 7.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = preset.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (sel) colors.primary else colors.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

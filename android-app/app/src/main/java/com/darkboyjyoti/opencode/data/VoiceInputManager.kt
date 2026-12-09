@@ -20,18 +20,16 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.FileOutputStream
@@ -40,36 +38,45 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Multi-Provider Voice Input (Speech-to-Text) manager with Smart Fallback:
+ * Gemini-only Voice Input (Speech-to-Text) + Gemini TTS Model/Voice manager:
  * 1) Gemini Audio API (Google AI Studio — best for mixed Bengali/Banglish/Hindi/English/code)
- * 2) Groq Whisper API (fast Whisper models with automatic alternate model retry on HTTP 429)
- * 3) Android Built-in Google SpeechRecognizer (free, no key, offline-capable fallback)
+ * 2) Android Built-in Google SpeechRecognizer (free, no key, offline-capable fallback)
  *
- * Records clean 16kHz mono 16-bit PCM WAV locally while holding the mic button so
- * cancelling (slide left) sends 0 bytes over the network, and a single WAV recording
- * seamlessly falls back between Gemini <-> Groq without re-recording.
+ * Also auto-fetches live Gemini STT models, Gemini TTS models, and Gemini Voices from
+ * Google's v1beta API using the same Gemini API key, with cancellable in-flight STT calls.
  */
 object VoiceInputManager {
 
     private const val PREFS_NAME = "opencode_voice_input"
     private const val KEY_PROVIDER = "stt_provider"
-    private const val KEY_API_KEY = "groq_api_key"
-    private const val KEY_MODEL = "groq_whisper_model"
-    private const val KEY_GROQ_MODELS_CACHE = "groq_models_cache"
     private const val KEY_GEMINI_API_KEY = "gemini_api_key"
     private const val KEY_GEMINI_MODEL = "gemini_audio_model"
     private const val KEY_GEMINI_MODELS_CACHE = "gemini_models_cache"
+    private const val KEY_GEMINI_TTS_MODEL = "gemini_tts_model"
+    private const val KEY_GEMINI_TTS_MODELS_CACHE = "gemini_tts_models_cache"
+    private const val KEY_GEMINI_TTS_VOICE = "gemini_tts_voice"
     private const val KEY_LANG = "groq_whisper_lang"
-    private const val KEY_ENDPOINT = "groq_whisper_endpoint"
 
     const val PROVIDER_GEMINI = "gemini"
-    const val PROVIDER_GROQ = "groq"
     const val PROVIDER_ANDROID = "android"
 
-    const val MODEL_TURBO = "whisper-large-v3-turbo"
-    const val MODEL_LARGE = "whisper-large-v3"
-    const val FALLBACK_GEMINI_MODEL = "gemini-3.8-flash"
-    const val DEFAULT_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
+    // Live Dec 2026 fallbacks (used only if user transcribes/speaks before fetching models)
+    const val FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
+    const val FALLBACK_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
+    const val DEFAULT_GEMINI_TTS_VOICE = "Sulafat"
+
+    val PREBUILT_GEMINI_VOICES = listOf(
+        "Sulafat" to "Warm",
+        "Kore" to "Firm",
+        "Aoede" to "Breezy",
+        "Zephyr" to "Bright",
+        "Puck" to "Upbeat",
+        "Achird" to "Friendly",
+        "Leda" to "Youthful",
+        "Fenrir" to "Excitable",
+        "Charon" to "Informative",
+        "Enceladus" to "Breathy",
+    )
 
     private const val SAMPLE_RATE = 16000
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -80,27 +87,11 @@ object VoiceInputManager {
         .writeTimeout(45, TimeUnit.SECONDS)
         .build()
 
-    // Active provider
+    // Active STT provider (Gemini or Android)
     private val _provider = MutableStateFlow(PROVIDER_GEMINI)
     val provider: StateFlow<String> = _provider.asStateFlow()
 
-    // Groq state (models fetched live from API — no stale hardcoded dropdown list)
-    private val _apiKey = MutableStateFlow("")
-    val apiKey: StateFlow<String> = _apiKey.asStateFlow()
-
-    private val _model = MutableStateFlow("")
-    val model: StateFlow<String> = _model.asStateFlow()
-
-    private val _groqModels = MutableStateFlow<List<String>>(emptyList())
-    val groqModels: StateFlow<List<String>> = _groqModels.asStateFlow()
-
-    private val _isFetchingGroqModels = MutableStateFlow(false)
-    val isFetchingGroqModels: StateFlow<Boolean> = _isFetchingGroqModels.asStateFlow()
-
-    private val _groqFetchError = MutableStateFlow<String?>(null)
-    val groqFetchError: StateFlow<String?> = _groqFetchError.asStateFlow()
-
-    // Gemini state (models fetched live from API — no stale hardcoded dropdown list)
+    // Gemini API key & live-fetched STT + TTS models
     private val _geminiApiKey = MutableStateFlow("")
     val geminiApiKey: StateFlow<String> = _geminiApiKey.asStateFlow()
 
@@ -110,20 +101,26 @@ object VoiceInputManager {
     private val _geminiModels = MutableStateFlow<List<String>>(emptyList())
     val geminiModels: StateFlow<List<String>> = _geminiModels.asStateFlow()
 
+    private val _geminiTtsModel = MutableStateFlow("")
+    val geminiTtsModel: StateFlow<String> = _geminiTtsModel.asStateFlow()
+
+    private val _geminiTtsModels = MutableStateFlow<List<String>>(emptyList())
+    val geminiTtsModels: StateFlow<List<String>> = _geminiTtsModels.asStateFlow()
+
+    private val _geminiTtsVoice = MutableStateFlow(DEFAULT_GEMINI_TTS_VOICE)
+    val geminiTtsVoice: StateFlow<String> = _geminiTtsVoice.asStateFlow()
+
     private val _isFetchingGeminiModels = MutableStateFlow(false)
     val isFetchingGeminiModels: StateFlow<Boolean> = _isFetchingGeminiModels.asStateFlow()
 
     private val _geminiFetchError = MutableStateFlow<String?>(null)
     val geminiFetchError: StateFlow<String?> = _geminiFetchError.asStateFlow()
 
-    // Shared STT settings
+    // Shared STT language hint
     private val _language = MutableStateFlow("")
     val language: StateFlow<String> = _language.asStateFlow()
 
-    private val _endpoint = MutableStateFlow(DEFAULT_ENDPOINT)
-    val endpoint: StateFlow<String> = _endpoint.asStateFlow()
-
-    // Live recording state
+    // Live recording & transcription state
     private val _isRecording = MutableStateFlow(false)
     val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
 
@@ -136,6 +133,9 @@ object VoiceInputManager {
     @Volatile
     private var initialized = false
     private val recordingActive = AtomicBoolean(false)
+    private val transcribeCancelled = AtomicBoolean(false)
+    @Volatile
+    private var activeTranscribeCall: Call? = null
     @Volatile
     private var audioRecord: AudioRecord? = null
     @Volatile
@@ -151,6 +151,7 @@ object VoiceInputManager {
         data class Success(val text: String, val usedModel: String) : TranscribeResult()
         data class FallbackToAndroid(val reason: String) : TranscribeResult()
         data class Error(val message: String) : TranscribeResult()
+        data object Cancelled : TranscribeResult()
     }
 
     fun init(context: Context) {
@@ -158,67 +159,31 @@ object VoiceInputManager {
         synchronized(this) {
             if (initialized) return
             val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            _apiKey.value = p.getString(KEY_API_KEY, "").orEmpty()
-            _model.value = p.getString(KEY_MODEL, "").orEmpty()
             _geminiApiKey.value = p.getString(KEY_GEMINI_API_KEY, "").orEmpty()
             _geminiModel.value = p.getString(KEY_GEMINI_MODEL, "").orEmpty()
+            _geminiTtsModel.value = p.getString(KEY_GEMINI_TTS_MODEL, "").orEmpty()
+            _geminiTtsVoice.value = p.getString(KEY_GEMINI_TTS_VOICE, DEFAULT_GEMINI_TTS_VOICE)
+                ?.ifBlank { DEFAULT_GEMINI_TTS_VOICE } ?: DEFAULT_GEMINI_TTS_VOICE
             _language.value = p.getString(KEY_LANG, "").orEmpty()
-            _endpoint.value = p.getString(KEY_ENDPOINT, DEFAULT_ENDPOINT)?.ifBlank { DEFAULT_ENDPOINT } ?: DEFAULT_ENDPOINT
 
-            val cachedGroq = p.getString(KEY_GROQ_MODELS_CACHE, "").orEmpty()
+            _geminiModels.value = p.getString(KEY_GEMINI_MODELS_CACHE, "").orEmpty()
                 .split('\n').map { it.trim() }.filter { it.isNotBlank() }
-            _groqModels.value = cachedGroq
 
-            val cachedGemini = p.getString(KEY_GEMINI_MODELS_CACHE, "").orEmpty()
+            _geminiTtsModels.value = p.getString(KEY_GEMINI_TTS_MODELS_CACHE, "").orEmpty()
                 .split('\n').map { it.trim() }.filter { it.isNotBlank() }
-            _geminiModels.value = cachedGemini
 
-            val defaultProv = when {
-                _geminiApiKey.value.isNotBlank() -> PROVIDER_GEMINI
-                _apiKey.value.isNotBlank() -> PROVIDER_GROQ
-                else -> PROVIDER_GEMINI
-            }
-            _provider.value = p.getString(KEY_PROVIDER, defaultProv) ?: defaultProv
+            val storedProv = p.getString(KEY_PROVIDER, PROVIDER_GEMINI) ?: PROVIDER_GEMINI
+            _provider.value = if (storedProv == PROVIDER_ANDROID) PROVIDER_ANDROID else PROVIDER_GEMINI
             initialized = true
         }
     }
 
     fun setProvider(context: Context, provider: String) {
         init(context)
-        val clean = when (provider) {
-            PROVIDER_GROQ -> PROVIDER_GROQ
-            PROVIDER_ANDROID -> PROVIDER_ANDROID
-            else -> PROVIDER_GEMINI
-        }
+        val clean = if (provider == PROVIDER_ANDROID) PROVIDER_ANDROID else PROVIDER_GEMINI
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_PROVIDER, clean).apply()
         _provider.value = clean
-    }
-
-    fun setApiKey(context: Context, key: String) {
-        init(context)
-        val clean = key.trim()
-        val ed = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putString(KEY_API_KEY, clean)
-        if (clean.isBlank()) {
-            ed.remove(KEY_GROQ_MODELS_CACHE).remove(KEY_MODEL)
-            _groqModels.value = emptyList()
-            _model.value = ""
-            _groqFetchError.value = null
-        }
-        ed.apply()
-        _apiKey.value = clean
-        if (clean.isNotBlank()) {
-            fetchGroqModels(context, clean)
-        }
-    }
-
-    fun setModel(context: Context, model: String) {
-        init(context)
-        val clean = model.trim()
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_MODEL, clean).apply()
-        _model.value = clean
     }
 
     fun setGeminiApiKey(context: Context, key: String) {
@@ -227,9 +192,14 @@ object VoiceInputManager {
         val ed = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putString(KEY_GEMINI_API_KEY, clean)
         if (clean.isBlank()) {
-            ed.remove(KEY_GEMINI_MODELS_CACHE).remove(KEY_GEMINI_MODEL)
+            ed.remove(KEY_GEMINI_MODELS_CACHE)
+                .remove(KEY_GEMINI_MODEL)
+                .remove(KEY_GEMINI_TTS_MODELS_CACHE)
+                .remove(KEY_GEMINI_TTS_MODEL)
             _geminiModels.value = emptyList()
             _geminiModel.value = ""
+            _geminiTtsModels.value = emptyList()
+            _geminiTtsModel.value = ""
             _geminiFetchError.value = null
         }
         ed.apply()
@@ -247,6 +217,22 @@ object VoiceInputManager {
         _geminiModel.value = clean
     }
 
+    fun setGeminiTtsModel(context: Context, model: String) {
+        init(context)
+        val clean = model.trim()
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_GEMINI_TTS_MODEL, clean).apply()
+        _geminiTtsModel.value = clean
+    }
+
+    fun setGeminiTtsVoice(context: Context, voice: String) {
+        init(context)
+        val clean = voice.trim().ifBlank { DEFAULT_GEMINI_TTS_VOICE }
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_GEMINI_TTS_VOICE, clean).apply()
+        _geminiTtsVoice.value = clean
+    }
+
     fun setLanguage(context: Context, lang: String) {
         init(context)
         val clean = lang.trim().lowercase()
@@ -255,39 +241,31 @@ object VoiceInputManager {
         _language.value = clean
     }
 
-    fun setEndpoint(context: Context, url: String) {
-        init(context)
-        val clean = url.trim().ifBlank { DEFAULT_ENDPOINT }
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_ENDPOINT, clean).apply()
-        _endpoint.value = clean
-    }
-
     fun isOnline(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
         val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
-    fun hasAnyCloudKey(context: Context): Boolean {
+    fun hasGeminiKey(context: Context): Boolean {
         init(context)
-        return _geminiApiKey.value.isNotBlank() || _apiKey.value.isNotBlank()
+        return _geminiApiKey.value.isNotBlank()
     }
 
     /**
      * Returns true when WhatsApp-style hold-to-record WAV capture should be used
-     * (i.e. not explicitly set to Android-only, online, and at least one API key is configured).
+     * (Gemini selected, online, and Gemini API key configured).
      */
     fun canUseHoldToRecordNow(context: Context): Boolean {
         init(context)
         if (_provider.value == PROVIDER_ANDROID) return false
-        return isOnline(context) && hasAnyCloudKey(context)
+        return isOnline(context) && _geminiApiKey.value.isNotBlank()
     }
 
     // Backwards-compatible alias
     fun canUseGroqNow(context: Context): Boolean = canUseHoldToRecordNow(context)
 
-    // ── Online Model Auto-Fetch (Gemini & Groq) ──────────────────────────────
+    // ── Online Model Auto-Fetch (Gemini STT + Gemini TTS) ────────────────────
 
     fun fetchGeminiModels(context: Context, keyOverride: String? = null) {
         init(context)
@@ -301,7 +279,7 @@ object VoiceInputManager {
             _isFetchingGeminiModels.value = true
             _geminiFetchError.value = null
             try {
-                val url = "https://generativelanguage.googleapis.com/v1beta/models?key=$key&pageSize=100"
+                val url = "https://generativelanguage.googleapis.com/v1beta/models?key=$key&pageSize=200"
                 val req = Request.Builder().url(url).get().build()
                 http.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
@@ -311,103 +289,81 @@ object VoiceInputManager {
                     }
                     val root = json.parseToJsonElement(body).jsonObject
                     val arr = root["models"]?.jsonArray.orEmpty()
-                    val fetched = arr.mapNotNull { el ->
+
+                    val sttList = mutableListOf<String>()
+                    val ttsList = mutableListOf<String>()
+
+                    for (el in arr) {
                         val obj = el.jsonObject
                         val rawName = obj["name"]?.jsonPrimitive?.content.orEmpty()
+                        val id = rawName.removePrefix("models/").trim()
+                        val lower = id.lowercase()
+                        if (!lower.contains("gemini")) continue
+
+                        if (lower.contains("tts")) {
+                            ttsList.add(id)
+                            continue
+                        }
+
                         val methods = obj["supportedGenerationMethods"]?.jsonArray
                             ?.mapNotNull { it.jsonPrimitive.content }
                             .orEmpty()
-                        if (!methods.contains("generateContent")) return@mapNotNull null
-                        val id = rawName.removePrefix("models/")
-                        val lower = id.lowercase()
-                        if (!lower.contains("gemini")) return@mapNotNull null
+                        if (!methods.contains("generateContent")) continue
                         if (lower.contains("embedding") || lower.contains("aqa") || lower.contains("imagen") ||
-                            lower.contains("veo") || lower.contains("robotics") || lower.contains("tts")
-                        ) return@mapNotNull null
-                        id
-                    }.distinct().sortedWith(
-                        compareByDescending<String> { it.contains("transcribe", ignoreCase = true) }
+                            lower.contains("veo") || lower.contains("robotics") || lower.contains("image") ||
+                            lower.contains("nano-banana") || lower.contains("live")
+                        ) continue
+                        sttList.add(id)
+                    }
+
+                    // Sort STT models: gemini-3.5-flash-lite first (high free-tier quota & reliable inlineData WAV)
+                    val sortedStt = sttList.distinct().sortedWith(
+                        compareByDescending<String> { it.equals("gemini-3.5-flash-lite", ignoreCase = true) }
+                            .thenByDescending { it.contains("flash-lite", ignoreCase = true) }
+                            .thenByDescending { it.equals("gemini-3.8-flash", ignoreCase = true) }
                             .thenByDescending { it.contains("flash", ignoreCase = true) }
-                            .thenByDescending { it.contains("4-") || it.contains("3.8") || it.contains("3.5") || it.contains("3.") }
+                            .thenByDescending { it.contains("transcribe", ignoreCase = true) }
+                            .thenByDescending { it.contains("4-") || it.contains("3.8") || it.contains("3.6") || it.contains("3.5") || it.contains("3.") }
                             .thenBy { it }
                     )
-                    if (fetched.isNotEmpty()) {
-                        _geminiModels.value = fetched
-                        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                            .edit().putString(KEY_GEMINI_MODELS_CACHE, fetched.joinToString("\n")).apply()
-                        if (_geminiModel.value !in fetched) {
-                            setGeminiModel(appCtx, fetched.first())
+
+                    // Sort TTS models: gemini-3.8-flash-lite-tts first, then gemini-3.8-flash-tts
+                    val sortedTts = ttsList.distinct().sortedWith(
+                        compareByDescending<String> { it.equals("gemini-3.8-flash-lite-tts", ignoreCase = true) }
+                            .thenByDescending { it.equals("gemini-3.8-flash-tts", ignoreCase = true) }
+                            .thenByDescending { it.contains("3.8", ignoreCase = true) }
+                            .thenByDescending { it.contains("3.1", ignoreCase = true) }
+                            .thenByDescending { it.contains("flash", ignoreCase = true) }
+                            .thenBy { it }
+                    )
+
+                    val ed = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                    if (sortedStt.isNotEmpty()) {
+                        _geminiModels.value = sortedStt
+                        ed.putString(KEY_GEMINI_MODELS_CACHE, sortedStt.joinToString("\n"))
+                        if (_geminiModel.value !in sortedStt) {
+                            _geminiModel.value = sortedStt.first()
+                            ed.putString(KEY_GEMINI_MODEL, sortedStt.first())
                         }
-                    } else {
-                        _geminiFetchError.value = "No generateContent Gemini models found"
+                    }
+                    if (sortedTts.isNotEmpty()) {
+                        _geminiTtsModels.value = sortedTts
+                        ed.putString(KEY_GEMINI_TTS_MODELS_CACHE, sortedTts.joinToString("\n"))
+                        if (_geminiTtsModel.value !in sortedTts) {
+                            _geminiTtsModel.value = sortedTts.first()
+                            ed.putString(KEY_GEMINI_TTS_MODEL, sortedTts.first())
+                        }
+                    }
+                    ed.apply()
+
+                    if (sortedStt.isEmpty() && sortedTts.isEmpty()) {
+                        _geminiFetchError.value = "No Gemini audio models found"
                     }
                 }
             } catch (e: Throwable) {
                 _geminiFetchError.value = e.message?.take(60) ?: "Network error"
             } finally {
                 _isFetchingGeminiModels.value = false
-            }
-        }
-    }
-
-    fun fetchGroqModels(context: Context, keyOverride: String? = null) {
-        init(context)
-        val key = (keyOverride ?: _apiKey.value).trim()
-        if (key.isBlank()) {
-            _groqFetchError.value = "Enter Groq API key first"
-            return
-        }
-        val appCtx = context.applicationContext
-        scope.launch {
-            _isFetchingGroqModels.value = true
-            _groqFetchError.value = null
-            try {
-                val base = _endpoint.value.trim().ifBlank { DEFAULT_ENDPOINT }
-                val modelsUrl = if (base.contains("/audio/transcriptions")) {
-                    base.substringBefore("/audio/transcriptions") + "/models"
-                } else {
-                    "https://api.groq.com/openai/v1/models"
-                }
-                val req = Request.Builder()
-                    .url(modelsUrl)
-                    .header("Authorization", "Bearer $key")
-                    .get()
-                    .build()
-                http.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) {
-                        _groqFetchError.value = "HTTP ${resp.code} fetching Groq models"
-                        return@use
-                    }
-                    val root = json.parseToJsonElement(body).jsonObject
-                    val arr = root["data"]?.jsonArray.orEmpty()
-                    val allIds = arr.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.content?.trim() }
-                        .filter { it.isNotBlank() }
-                        .distinct()
-                    val audioIds = allIds.filter {
-                        val l = it.lowercase()
-                        l.contains("whisper") || l.contains("stt") || l.contains("audio") || l.contains("transcrib")
-                    }.sortedWith(
-                        compareByDescending<String> { it == MODEL_TURBO }
-                            .thenByDescending { it == MODEL_LARGE }
-                            .thenBy { it }
-                    )
-                    val finalModels = audioIds.ifEmpty { allIds.sorted() }
-                    if (finalModels.isNotEmpty()) {
-                        _groqModels.value = finalModels
-                        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                            .edit().putString(KEY_GROQ_MODELS_CACHE, finalModels.joinToString("\n")).apply()
-                        if (_model.value !in finalModels) {
-                            setModel(appCtx, finalModels.first())
-                        }
-                    } else {
-                        _groqFetchError.value = "No Groq models returned"
-                    }
-                }
-            } catch (e: Throwable) {
-                _groqFetchError.value = e.message?.take(60) ?: "Network error"
-            } finally {
-                _isFetchingGroqModels.value = false
             }
         }
     }
@@ -497,6 +453,17 @@ object VoiceInputManager {
         _recordingSeconds.value = 0
     }
 
+    /**
+     * Immediately aborts any in-flight Gemini transcription HTTP call or active recording.
+     */
+    fun cancelTranscription() {
+        transcribeCancelled.set(true)
+        runCatching { activeTranscribeCall?.cancel() }
+        activeTranscribeCall = null
+        _isTranscribing.value = false
+        cancelRecording()
+    }
+
     suspend fun stopAndTranscribe(context: Context): TranscribeResult {
         init(context)
         recordingActive.set(false)
@@ -527,60 +494,31 @@ object VoiceInputManager {
         }
 
         val gemKey = _geminiApiKey.value.trim()
-        val grqKey = _apiKey.value.trim()
-        if (gemKey.isBlank() && grqKey.isBlank()) {
+        if (gemKey.isBlank()) {
             runCatching { audioFile.delete() }
-            return TranscribeResult.FallbackToAndroid("No Gemini or Groq API key set")
+            return TranscribeResult.FallbackToAndroid("No Gemini API key set")
         }
 
+        transcribeCancelled.set(false)
         _isTranscribing.value = true
         return try {
             withContext(Dispatchers.IO) {
                 val lang = _language.value
-                val order = if (_provider.value == PROVIDER_GROQ) {
-                    listOf(PROVIDER_GROQ, PROVIDER_GEMINI)
-                } else {
-                    listOf(PROVIDER_GEMINI, PROVIDER_GROQ)
+                val gemModel = _geminiModel.value.ifBlank {
+                    _geminiModels.value.firstOrNull() ?: FALLBACK_GEMINI_MODEL
                 }
-
-                var lastErr = "Voice API unavailable"
-                for (prov in order) {
-                    when (prov) {
-                        PROVIDER_GEMINI -> {
-                            if (gemKey.isBlank()) continue
-                            val gemModel = _geminiModel.value.ifBlank {
-                                _geminiModels.value.firstOrNull() ?: FALLBACK_GEMINI_MODEL
-                            }
-                            val r = transcribeWithGemini(gemKey, gemModel, audioFile, lang)
-                            if (r.code in 200..299 && r.text != null) {
-                                return@withContext TranscribeResult.Success(r.text, "Gemini ($gemModel)")
-                            }
-                            lastErr = "Gemini ${r.error ?: "HTTP ${r.code}"}"
-                        }
-                        PROVIDER_GROQ -> {
-                            if (grqKey.isBlank()) continue
-                            val primary = _model.value.ifBlank { MODEL_TURBO }
-                            val secondary = if (primary == MODEL_TURBO) MODEL_LARGE else MODEL_TURBO
-                            val url = _endpoint.value.ifBlank { DEFAULT_ENDPOINT }
-                            val first = uploadToWhisper(url, grqKey, audioFile, primary, lang)
-                            if (first.code in 200..299 && first.text != null) {
-                                return@withContext TranscribeResult.Success(first.text, "Groq ($primary)")
-                            }
-                            if (first.code == 429) {
-                                val second = uploadToWhisper(url, grqKey, audioFile, secondary, lang)
-                                if (second.code in 200..299 && second.text != null) {
-                                    return@withContext TranscribeResult.Success(second.text, "Groq ($secondary)")
-                                }
-                                lastErr = "Groq rate limit (429)"
-                            } else {
-                                lastErr = "Groq ${first.error ?: "HTTP ${first.code}"}"
-                            }
-                        }
-                    }
+                val r = transcribeWithGemini(gemKey, gemModel, audioFile, lang)
+                if (transcribeCancelled.get()) {
+                    return@withContext TranscribeResult.Cancelled
                 }
-                TranscribeResult.FallbackToAndroid("$lastErr — switched to Android voice")
+                if (r.code in 200..299 && r.text != null) {
+                    return@withContext TranscribeResult.Success(r.text, "Gemini ($gemModel)")
+                }
+                val errMsg = "Gemini ${r.error ?: "HTTP ${r.code}"}"
+                TranscribeResult.FallbackToAndroid("$errMsg — switched to Android voice")
             }
         } finally {
+            activeTranscribeCall = null
             _isTranscribing.value = false
             runCatching { audioFile.delete() }
         }
@@ -601,7 +539,7 @@ object VoiceInputManager {
                 "bn" -> "The speaker is speaking Bengali (or mixed Bengali + English/Banglish)."
                 "hi" -> "The speaker is speaking Hindi (or mixed Hindi + English/Hinglish)."
                 "en" -> "The speaker is speaking English."
-                else -> "The speaker may speak Bengali, Banglish, Hindi, Hinglish, or English (often code-mixed)."
+                else -> "The speaker may speak English, Bengali, Banglish, Hindi, or Hinglish (often code-mixed)."
             }
             val prompt = "Transcribe the spoken audio verbatim. $langInstruction " +
                 "Keep technical/coding words in English. Output ONLY the exact spoken transcript " +
@@ -632,7 +570,9 @@ object VoiceInputManager {
                 .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
 
-            http.newCall(req).execute().use { resp ->
+            val call = http.newCall(req)
+            activeTranscribeCall = call
+            call.execute().use { resp ->
                 val bodyStr = resp.body?.string().orEmpty()
                 if (resp.isSuccessful) {
                     val text = runCatching {
@@ -645,43 +585,6 @@ object VoiceInputManager {
                             ?.trim()
                     }.getOrNull()
                     SttHttpResp(resp.code, text.orEmpty(), null)
-                } else {
-                    SttHttpResp(resp.code, null, "HTTP ${resp.code}")
-                }
-            }
-        }.getOrElse { e ->
-            SttHttpResp(0, null, e.message ?: "network error")
-        }
-    }
-
-    private fun uploadToWhisper(
-        url: String,
-        apiKey: String,
-        file: File,
-        modelName: String,
-        language: String,
-    ): SttHttpResp {
-        return runCatching {
-            val mpBuilder = MultipartBody.Builder()
-                .setType(MultipartBody.FORM)
-                .addFormDataPart("file", file.name, file.asRequestBody("audio/wav".toMediaType()))
-                .addFormDataPart("model", modelName)
-                .addFormDataPart("response_format", "json")
-            if (language.isNotBlank()) {
-                mpBuilder.addFormDataPart("language", language)
-            }
-            val req = Request.Builder()
-                .url(url)
-                .header("Authorization", "Bearer $apiKey")
-                .post(mpBuilder.build())
-                .build()
-            http.newCall(req).execute().use { resp ->
-                val bodyStr = resp.body?.string().orEmpty()
-                if (resp.isSuccessful) {
-                    val parsed = runCatching {
-                        json.parseToJsonElement(bodyStr).jsonObject["text"]?.jsonPrimitive?.content?.trim()
-                    }.getOrNull()
-                    SttHttpResp(resp.code, parsed.orEmpty(), null)
                 } else {
                     SttHttpResp(resp.code, null, "HTTP ${resp.code}")
                 }
