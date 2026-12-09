@@ -197,7 +197,7 @@ private fun QuickAssistSheet(
     val isTranscribing by VoiceInputManager.isTranscribing.collectAsState()
     val recSec by VoiceInputManager.recordingSeconds.collectAsState()
     val maxReached by VoiceInputManager.maxDurationReached.collectAsState()
-    val speakingId by EdgeTtsManager.speakingMessageId.collectAsState()
+    val speakingId by EdgeTtsManager.speakingId.collectAsState()
 
     var androidListening by remember { mutableStateOf(false) }
     val voiceController = remember(context) {

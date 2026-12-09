@@ -1154,6 +1154,7 @@ fun SettingsScreen(
                             ToggleRow("Background notifications", state.settings.notificationsEnabled) { vm.setNotificationsEnabled(it) }
                         }
                         SectionCard("Quick Access & Assistant") {
+                            val quickCtx = androidx.compose.ui.platform.LocalContext.current
                             Text(
                                 "Chat from your home screen or power button without opening the full app.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -1165,9 +1166,9 @@ fun SettingsScreen(
                             ) {
                                 FilledTonalButton(
                                     onClick = {
-                                        val awm = android.appwidget.AppWidgetManager.getInstance(context)
+                                        val awm = android.appwidget.AppWidgetManager.getInstance(quickCtx)
                                         val provider = android.content.ComponentName(
-                                            context,
+                                            quickCtx,
                                             com.darkboyjyoti.opencode.widget.OpenCodeWidgetProvider::class.java,
                                         )
                                         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
@@ -1185,7 +1186,7 @@ fun SettingsScreen(
                                 FilledTonalButton(
                                     onClick = {
                                         val launched = runCatching {
-                                            context.startActivity(
+                                            quickCtx.startActivity(
                                                 android.content.Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS)
                                                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
                                             )
@@ -1193,7 +1194,7 @@ fun SettingsScreen(
                                         }.getOrDefault(false)
                                         if (!launched) {
                                             runCatching {
-                                                context.startActivity(
+                                                quickCtx.startActivity(
                                                     android.content.Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
                                                         .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
                                                 )
