@@ -382,10 +382,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             launch {
+                com.darkboyjyoti.opencode.data.MemoryManager.init(getApplication())
                 _state.map { st ->
                     st.currentSession?.let { s -> s.parentID?.takeIf { it.isNotBlank() } ?: s.id }
                 }.distinctUntilChanged().collect { rootSid ->
                     com.darkboyjyoti.opencode.data.AiPermissionManager.setActiveSessionId(rootSid)
+                    com.darkboyjyoti.opencode.data.MemoryManager.setActiveSessionId(rootSid)
                 }
             }
             launch {
@@ -1993,10 +1995,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (sseJob?.isActive != true) {
                 startSseLoop()
             }
+            val hadSessionBefore = _state.value.currentSession != null
             val session = ensureActiveSession() ?: run {
                 _state.update { it.copy(pendingComposerInsert = text) }
                 return@launch
             }
+            val rootSessionId = session.parentID?.takeIf { it.isNotBlank() } ?: session.id
+            if (!hadSessionBefore) {
+                com.darkboyjyoti.opencode.data.MemoryManager.bindNewChatPreferenceToSession(getApplication(), rootSessionId)
+            }
+            com.darkboyjyoti.opencode.data.MemoryManager.setActiveSessionId(rootSessionId)
+            val memoryPrefix = com.darkboyjyoti.opencode.data.MemoryManager.buildTurnOneInjection(getApplication(), rootSessionId)
             pendingStreamClear = false
             pendingMarkIdleSessionId = null
             clearDraft(draftKeyBefore)
@@ -2005,6 +2014,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             feedback.hapticTick(_state.value.settings.hapticFeedback)
             feedback.playSendPop(_state.value.settings.soundFeedback)
             val promptText = text.ifBlank { "Please inspect the attached file(s)." }
+            val payloadText = if (memoryPrefix != null) memoryPrefix + promptText else promptText
             val optimistic = ChatMessage(
                 id = "local_${System.currentTimeMillis()}",
                 type = "user",
@@ -2021,8 +2031,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     messages = it.messages + optimistic,
                 )
             }
-            runCatching { api.sendPrompt(session.id, promptText, attachments) }
+            runCatching { api.sendPrompt(session.id, payloadText, attachments) }
                 .onSuccess {
+                    if (memoryPrefix != null) {
+                        com.darkboyjyoti.opencode.data.MemoryManager.markInjected(getApplication(), rootSessionId)
+                    }
                     _state.update { it.copy(isSending = false, activeSessionIds = it.activeSessionIds + session.id) }
                     startActivePollingFallback(session.id)
                 }

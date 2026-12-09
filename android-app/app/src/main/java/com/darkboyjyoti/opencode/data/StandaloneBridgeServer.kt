@@ -198,6 +198,10 @@ class StandaloneBridgeServer(private val context: Context) {
                     pathOnly == "/notif-reply" -> handleNotifReply(s, q, bodyText)
                     pathOnly == "/notif-action" -> handleNotifAction(s, q, bodyText)
                     pathOnly == "/notif-dismiss" -> handleNotifDismiss(s, q)
+                    pathOnly == "/memory/view" -> handleMemoryView(s, q)
+                    pathOnly == "/memory/save" -> handleMemorySave(s, q, bodyText)
+                    pathOnly == "/memory/search" -> handleMemorySearch(s, q)
+                    pathOnly == "/memory/delete" -> handleMemoryDelete(s, q)
                     else -> writeResponse(s, 404, "Not Found")
                 }
             }
@@ -1111,6 +1115,55 @@ class StandaloneBridgeServer(private val context: Context) {
             clean.startsWith("/") -> File(File(context.filesDir, "debian-rootfs"), clean.trimStart('/'))
             else -> File(File(context.filesDir, "debian-rootfs/root"), clean)
         }
+    }
+
+    private fun checkMemoryEnabled(s: Socket): Boolean {
+        MemoryManager.init(context)
+        if (!MemoryManager.isEnabledForActiveSession()) {
+            writeResponse(s, 403, "Persistent memory is disabled globally or for this chat session.")
+            return false
+        }
+        return true
+    }
+
+    private fun handleMemoryView(s: Socket, q: Map<String, String>) {
+        if (!checkMemoryEnabled(s)) return
+        val target = q["target"]?.takeIf { it.isNotBlank() }
+        writeResponse(s, 200, MemoryManager.view(context, target))
+    }
+
+    private fun handleMemorySave(s: Socket, q: Map<String, String>, bodyText: String) {
+        if (!checkMemoryEnabled(s)) return
+        val target = q["target"]?.takeIf { it.isNotBlank() } ?: "memory"
+        val append = q["append"]?.equals("true", ignoreCase = true) == true || q["append"] == "1"
+        val content = bodyText.ifBlank { q["text"].orEmpty() }.trim()
+        if (content.isBlank()) {
+            writeResponse(s, 400, "Missing memory content")
+            return
+        }
+        val result = MemoryManager.save(context, target, content, append = append, fromAi = true)
+        writeResponse(s, 200, result)
+    }
+
+    private fun handleMemorySearch(s: Socket, q: Map<String, String>) {
+        if (!checkMemoryEnabled(s)) return
+        val query = q["q"].orEmpty().trim()
+        if (query.isBlank()) {
+            writeResponse(s, 400, "Missing search query 'q'")
+            return
+        }
+        writeResponse(s, 200, MemoryManager.search(context, query))
+    }
+
+    private fun handleMemoryDelete(s: Socket, q: Map<String, String>) {
+        if (!checkMemoryEnabled(s)) return
+        val target = q["target"].orEmpty().trim()
+        if (target.isBlank()) {
+            writeResponse(s, 400, "Missing target to delete")
+            return
+        }
+        val result = MemoryManager.delete(context, target, fromAi = true)
+        writeResponse(s, 200, result)
     }
 
     private fun parseQuery(query: String): Map<String, String> {

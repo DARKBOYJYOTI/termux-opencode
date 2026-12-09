@@ -852,6 +852,48 @@ _bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/notif-dismiss?id=${'$'}1"
 """
         )
 
+        writeBin(
+            "opencode-memory",
+            """#!/bin/sh
+CMD="${'$'}1"
+[ -z "${'$'}CMD" ] && {
+  echo "Usage: opencode-memory <view|save|append|search|delete> [target] [text]" >&2
+  echo "  Targets: user | memory | topic:<name>" >&2
+  exit 1
+}
+shift 1
+$guard
+$curlHelper
+case "${'$'}CMD" in
+  view|list)
+    _bridge_req -G --data-urlencode "target=${'$'}1" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/memory/view"
+    ;;
+  search)
+    [ -z "${'$'}1" ] && { echo "Usage: opencode-memory search <query>" >&2; exit 1; }
+    _bridge_req -G --data-urlencode "q=${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/memory/search"
+    ;;
+  save|append)
+    TARGET="${'$'}1"; [ -z "${'$'}TARGET" ] && { echo "Usage: opencode-memory ${'$'}CMD <user|memory|topic:name> <text>" >&2; exit 1; }
+    shift 1
+    APPEND_FLAG="false"; [ "${'$'}CMD" = "append" ] && APPEND_FLAG="true"
+    if [ -n "${'$'}*" ]; then
+      _bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/memory/save?target=${'$'}TARGET&append=${'$'}APPEND_FLAG"
+    else
+      _bridge_req -X POST --data-binary @- "${'$'}OPENCODE_ANDROID_BRIDGE_URL/memory/save?target=${'$'}TARGET&append=${'$'}APPEND_FLAG"
+    fi
+    ;;
+  delete|clear)
+    [ -z "${'$'}1" ] && { echo "Usage: opencode-memory delete <user|memory|topic:name>" >&2; exit 1; }
+    _bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/memory/delete?target=${'$'}1"
+    ;;
+  *)
+    echo "Unknown subcommand: ${'$'}CMD (use view|save|append|search|delete)" >&2
+    exit 1
+    ;;
+esac
+"""
+        )
+
         listOf("open", "termux-open", "termux-open-url").forEach { alias ->
             val link = File(localBin, alias)
             runCatching {
@@ -902,6 +944,7 @@ _bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/notif-dismiss?id=${'$'}1"
                 appendLine("  - **Screenshots & Screen Recordings**: ALWAYS save under `/sdcard/Pictures/OpenCode/` (run `mkdir -p /sdcard/Pictures/OpenCode` first, e.g. `screencap -p /sdcard/Pictures/OpenCode/screen_\$(date +%Y%m%d_%H%M%S).png` or `screenrecord /sdcard/Pictures/OpenCode/rec_\$(date +%Y%m%d_%H%M%S).mp4`). NEVER save screenshots or videos directly to `/sdcard/` root.")
                 appendLine("  - **Screen Control / UI Automation**: Store temporary `uiautomator dump` XML files in `/data/local/tmp/ui.xml` (not `/sdcard/`).")
             }
+            appendLine("- **Persistent Memory (`opencode-memory`)**: Use `opencode-memory view [user|memory|topic:<name>]`, `opencode-memory search <query>`, `opencode-memory append <user|memory|topic:<name>> <fact>`, or `opencode-memory save <target> <text>` ONLY for durable user preferences, recurring project facts, or when the user asks you to remember something. Keep `user` (<=800 chars) and `memory` (<=1200 chars) ultra-concise; store deep notes in `topic:<name>`. Never store passwords/secrets.")
             append("<!-- OPENCODE-ANDROID-MANAGED-END -->")
         }
     }
