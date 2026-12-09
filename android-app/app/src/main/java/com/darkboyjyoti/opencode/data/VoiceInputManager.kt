@@ -68,11 +68,8 @@ object VoiceInputManager {
 
     const val MODEL_TURBO = "whisper-large-v3-turbo"
     const val MODEL_LARGE = "whisper-large-v3"
-    const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+    const val FALLBACK_GEMINI_MODEL = "gemini-3.8-flash"
     const val DEFAULT_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
-
-    val DEFAULT_GROQ_MODELS = listOf(MODEL_TURBO, MODEL_LARGE)
-    val DEFAULT_GEMINI_MODELS = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-2.0-flash")
 
     private const val SAMPLE_RATE = 16000
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -87,14 +84,14 @@ object VoiceInputManager {
     private val _provider = MutableStateFlow(PROVIDER_GEMINI)
     val provider: StateFlow<String> = _provider.asStateFlow()
 
-    // Groq state
+    // Groq state (models fetched live from API — no stale hardcoded dropdown list)
     private val _apiKey = MutableStateFlow("")
     val apiKey: StateFlow<String> = _apiKey.asStateFlow()
 
-    private val _model = MutableStateFlow(MODEL_TURBO)
+    private val _model = MutableStateFlow("")
     val model: StateFlow<String> = _model.asStateFlow()
 
-    private val _groqModels = MutableStateFlow(DEFAULT_GROQ_MODELS)
+    private val _groqModels = MutableStateFlow<List<String>>(emptyList())
     val groqModels: StateFlow<List<String>> = _groqModels.asStateFlow()
 
     private val _isFetchingGroqModels = MutableStateFlow(false)
@@ -103,14 +100,14 @@ object VoiceInputManager {
     private val _groqFetchError = MutableStateFlow<String?>(null)
     val groqFetchError: StateFlow<String?> = _groqFetchError.asStateFlow()
 
-    // Gemini state
+    // Gemini state (models fetched live from API — no stale hardcoded dropdown list)
     private val _geminiApiKey = MutableStateFlow("")
     val geminiApiKey: StateFlow<String> = _geminiApiKey.asStateFlow()
 
-    private val _geminiModel = MutableStateFlow(DEFAULT_GEMINI_MODEL)
+    private val _geminiModel = MutableStateFlow("")
     val geminiModel: StateFlow<String> = _geminiModel.asStateFlow()
 
-    private val _geminiModels = MutableStateFlow(DEFAULT_GEMINI_MODELS)
+    private val _geminiModels = MutableStateFlow<List<String>>(emptyList())
     val geminiModels: StateFlow<List<String>> = _geminiModels.asStateFlow()
 
     private val _isFetchingGeminiModels = MutableStateFlow(false)
@@ -162,19 +159,19 @@ object VoiceInputManager {
             if (initialized) return
             val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             _apiKey.value = p.getString(KEY_API_KEY, "").orEmpty()
-            _model.value = p.getString(KEY_MODEL, MODEL_TURBO)?.ifBlank { MODEL_TURBO } ?: MODEL_TURBO
+            _model.value = p.getString(KEY_MODEL, "").orEmpty()
             _geminiApiKey.value = p.getString(KEY_GEMINI_API_KEY, "").orEmpty()
-            _geminiModel.value = p.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL)?.ifBlank { DEFAULT_GEMINI_MODEL } ?: DEFAULT_GEMINI_MODEL
+            _geminiModel.value = p.getString(KEY_GEMINI_MODEL, "").orEmpty()
             _language.value = p.getString(KEY_LANG, "").orEmpty()
             _endpoint.value = p.getString(KEY_ENDPOINT, DEFAULT_ENDPOINT)?.ifBlank { DEFAULT_ENDPOINT } ?: DEFAULT_ENDPOINT
 
             val cachedGroq = p.getString(KEY_GROQ_MODELS_CACHE, "").orEmpty()
                 .split('\n').map { it.trim() }.filter { it.isNotBlank() }
-            if (cachedGroq.isNotEmpty()) _groqModels.value = cachedGroq
+            _groqModels.value = cachedGroq
 
             val cachedGemini = p.getString(KEY_GEMINI_MODELS_CACHE, "").orEmpty()
                 .split('\n').map { it.trim() }.filter { it.isNotBlank() }
-            if (cachedGemini.isNotEmpty()) _geminiModels.value = cachedGemini
+            _geminiModels.value = cachedGemini
 
             val defaultProv = when {
                 _geminiApiKey.value.isNotBlank() -> PROVIDER_GEMINI
@@ -201,8 +198,15 @@ object VoiceInputManager {
     fun setApiKey(context: Context, key: String) {
         init(context)
         val clean = key.trim()
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_API_KEY, clean).apply()
+        val ed = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_API_KEY, clean)
+        if (clean.isBlank()) {
+            ed.remove(KEY_GROQ_MODELS_CACHE).remove(KEY_MODEL)
+            _groqModels.value = emptyList()
+            _model.value = ""
+            _groqFetchError.value = null
+        }
+        ed.apply()
         _apiKey.value = clean
         if (clean.isNotBlank()) {
             fetchGroqModels(context, clean)
@@ -211,7 +215,7 @@ object VoiceInputManager {
 
     fun setModel(context: Context, model: String) {
         init(context)
-        val clean = model.trim().ifBlank { MODEL_TURBO }
+        val clean = model.trim()
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_MODEL, clean).apply()
         _model.value = clean
@@ -220,8 +224,15 @@ object VoiceInputManager {
     fun setGeminiApiKey(context: Context, key: String) {
         init(context)
         val clean = key.trim()
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_GEMINI_API_KEY, clean).apply()
+        val ed = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_GEMINI_API_KEY, clean)
+        if (clean.isBlank()) {
+            ed.remove(KEY_GEMINI_MODELS_CACHE).remove(KEY_GEMINI_MODEL)
+            _geminiModels.value = emptyList()
+            _geminiModel.value = ""
+            _geminiFetchError.value = null
+        }
+        ed.apply()
         _geminiApiKey.value = clean
         if (clean.isNotBlank()) {
             fetchGeminiModels(context, clean)
@@ -230,7 +241,7 @@ object VoiceInputManager {
 
     fun setGeminiModel(context: Context, model: String) {
         init(context)
-        val clean = model.trim().ifBlank { DEFAULT_GEMINI_MODEL }
+        val clean = model.trim()
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_GEMINI_MODEL, clean).apply()
         _geminiModel.value = clean
@@ -315,8 +326,9 @@ object VoiceInputManager {
                         ) return@mapNotNull null
                         id
                     }.distinct().sortedWith(
-                        compareByDescending<String> { it.contains("flash", ignoreCase = true) }
-                            .thenByDescending { it.contains("2.5") || it.contains("3.") }
+                        compareByDescending<String> { it.contains("transcribe", ignoreCase = true) }
+                            .thenByDescending { it.contains("flash", ignoreCase = true) }
+                            .thenByDescending { it.contains("4-") || it.contains("3.8") || it.contains("3.5") || it.contains("3.") }
                             .thenBy { it }
                     )
                     if (fetched.isNotEmpty()) {
@@ -536,7 +548,9 @@ object VoiceInputManager {
                     when (prov) {
                         PROVIDER_GEMINI -> {
                             if (gemKey.isBlank()) continue
-                            val gemModel = _geminiModel.value.ifBlank { DEFAULT_GEMINI_MODEL }
+                            val gemModel = _geminiModel.value.ifBlank {
+                                _geminiModels.value.firstOrNull() ?: FALLBACK_GEMINI_MODEL
+                            }
                             val r = transcribeWithGemini(gemKey, gemModel, audioFile, lang)
                             if (r.code in 200..299 && r.text != null) {
                                 return@withContext TranscribeResult.Success(r.text, "Gemini ($gemModel)")

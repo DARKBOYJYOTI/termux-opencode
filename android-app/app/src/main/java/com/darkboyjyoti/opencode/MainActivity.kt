@@ -342,7 +342,7 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .statusBarsPadding()
-                                    .padding(top = 62.dp, start = 20.dp, end = 20.dp),
+                                    .padding(top = 82.dp, start = 20.dp, end = 20.dp),
                             ) { data ->
                                 val colors = androidx.compose.material3.MaterialTheme.colorScheme
                                 androidx.compose.material3.Surface(

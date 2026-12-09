@@ -71,6 +71,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.darkboyjyoti.opencode.data.ServerProfile
 import com.darkboyjyoti.opencode.data.TermuxBridge
 import com.darkboyjyoti.opencode.data.ThemeMode
@@ -84,6 +88,13 @@ import com.darkboyjyoti.opencode.ui.theme.EmeraldOk
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
 import com.darkboyjyoti.opencode.ui.theme.claudeSwitchColors
 
+private enum class SettingsSubPage(val title: String) {
+    VOICE("Voice & Speech"),
+    PROVIDERS("Providers & Advanced"),
+    APPEARANCE("Appearance & Feedback"),
+    SYSTEM("System & Stability"),
+}
+
 @Composable
 fun SettingsScreen(
     state: AppUiState,
@@ -95,6 +106,9 @@ fun SettingsScreen(
     val clipboard = LocalClipboardManager.current
     val colors = MaterialTheme.colorScheme
 
+    var activeSubPage by rememberSaveable { mutableStateOf<SettingsSubPage?>(null) }
+    BackHandler(enabled = activeSubPage != null) { activeSubPage = null }
+
     var shellPath by remember { mutableStateOf("/data/data/com.termux/files/usr/bin/bash") }
     var showAdvanced by remember { mutableStateOf(false) }
     var showRawConfig by remember { mutableStateOf(false) }
@@ -105,8 +119,13 @@ fun SettingsScreen(
     var showPhantomGuide by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        com.darkboyjyoti.opencode.data.VoiceInputManager.init(ctx)
         vm.probeAllServers()
     }
+
+    val hubVoiceProvider by com.darkboyjyoti.opencode.data.VoiceInputManager.provider.collectAsState()
+    val hubGeminiModel by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModel.collectAsState()
+    val hubGroqModel by com.darkboyjyoti.opencode.data.VoiceInputManager.model.collectAsState()
 
     val sortedServers = remember(state.settings.servers) {
         state.settings.servers.sortedByDescending { it.isPinned }
@@ -122,23 +141,42 @@ fun SettingsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 14.dp, top = 12.dp, bottom = 10.dp),
+                .padding(start = if (activeSubPage != null) 8.dp else 20.dp, end = 14.dp, top = 12.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = "Settings",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onBackground,
-            )
-            com.darkboyjyoti.opencode.ui.components.RefreshingChromeButton(
-                isRefreshing = state.isRefreshingSettings,
-                onClick = {
-                    vm.refreshOpenCodeSettings()
-                    vm.probeAllServers()
-                },
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                if (activeSubPage != null) {
+                    IconButton(onClick = { activeSubPage = null }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back to Settings",
+                            tint = colors.onBackground,
+                        )
+                    }
+                }
+                Text(
+                    text = activeSubPage?.title ?: "Settings",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (activeSubPage == null) {
+                com.darkboyjyoti.opencode.ui.components.RefreshingChromeButton(
+                    isRefreshing = state.isRefreshingSettings,
+                    onClick = {
+                        vm.refreshOpenCodeSettings()
+                        vm.probeAllServers()
+                    },
+                )
+            }
         }
 
         Surface(
@@ -160,7 +198,8 @@ fun SettingsScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        // ── Multi-Server Manager ───────────────────────────────
+                        // ── Multi-Server Manager (stays outside on Main Settings Hub) ──
+                        if (activeSubPage == null) {
                         Surface(
                             color = colors.surfaceVariant,
                             shape = RoundedCornerShape(18.dp),
@@ -416,9 +455,71 @@ fun SettingsScreen(
                             }
                         }
 
+                        // ── Organized Settings Hub Navigation List ─────────────
+                        Surface(
+                            color = colors.surfaceVariant,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                val voiceSub = when (hubVoiceProvider) {
+                                    com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_GEMINI ->
+                                        "Gemini" + if (hubGeminiModel.isNotBlank()) " · $hubGeminiModel" else " · Auto-fetch"
+                                    com.darkboyjyoti.opencode.data.VoiceInputManager.PROVIDER_GROQ ->
+                                        "Groq" + if (hubGroqModel.isNotBlank()) " · $hubGroqModel" else " · Auto-fetch"
+                                    else -> "Android Built-in Voice"
+                                }
+                                SettingsHubRow(
+                                    title = "Voice & Speech",
+                                    subtitle = voiceSub,
+                                    onClick = { activeSubPage = SettingsSubPage.VOICE },
+                                )
+                                HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 16.dp))
+                                val provSub = if (state.integrations.isNotEmpty()) {
+                                    "${state.integrations.count { it.connected }}/${state.integrations.size} connected · ${state.models.size} models"
+                                } else {
+                                    "Connect providers & advanced server options"
+                                }
+                                SettingsHubRow(
+                                    title = "Providers & Advanced",
+                                    subtitle = provSub,
+                                    onClick = { activeSubPage = SettingsSubPage.PROVIDERS },
+                                )
+                                HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 16.dp))
+                                SettingsHubRow(
+                                    title = "Appearance & Feedback",
+                                    subtitle = "Theme mode, color palette, haptics & alerts",
+                                    onClick = { activeSubPage = SettingsSubPage.APPEARANCE },
+                                )
+                                HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 16.dp))
+                                val ppkHubOk = phantomInfo.status != com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE
+                                SettingsHubRow(
+                                    title = "System & Stability",
+                                    subtitle = if (ppkHubOk) "Phantom Process Killer · OK" else "Phantom Process Killer · Action needed",
+                                    onClick = { activeSubPage = SettingsSubPage.SYSTEM },
+                                )
+                            }
+                        }
+                        } // end activeSubPage == null
+
                         // ── Voice Input (Gemini Audio + Groq Whisper + Smart Fallback) ──
+                        if (activeSubPage == SettingsSubPage.VOICE) {
                         SectionCard("Voice Input (Gemini & Groq)") {
-                            LaunchedEffect(Unit) { com.darkboyjyoti.opencode.data.VoiceInputManager.init(ctx) }
+                            LaunchedEffect(Unit) {
+                                com.darkboyjyoti.opencode.data.VoiceInputManager.init(ctx)
+                                if (com.darkboyjyoti.opencode.data.VoiceInputManager.geminiApiKey.value.isNotBlank() &&
+                                    com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModels.value.isEmpty()
+                                ) {
+                                    com.darkboyjyoti.opencode.data.VoiceInputManager.fetchGeminiModels(ctx)
+                                }
+                                if (com.darkboyjyoti.opencode.data.VoiceInputManager.apiKey.value.isNotBlank() &&
+                                    com.darkboyjyoti.opencode.data.VoiceInputManager.groqModels.value.isEmpty()
+                                ) {
+                                    com.darkboyjyoti.opencode.data.VoiceInputManager.fetchGroqModels(ctx)
+                                }
+                            }
                             val activeProvider by com.darkboyjyoti.opencode.data.VoiceInputManager.provider.collectAsState()
                             val savedGeminiKey by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiApiKey.collectAsState()
                             val savedGeminiModel by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModel.collectAsState()
@@ -594,10 +695,15 @@ fun SettingsScreen(
                                                     color = colors.onSurfaceVariant,
                                                 )
                                                 Text(
-                                                    text = if (fetchingGemini) "Fetching models online…" else savedGeminiModel,
+                                                    text = when {
+                                                        fetchingGemini -> "Fetching live models…"
+                                                        savedGeminiModel.isNotBlank() -> savedGeminiModel
+                                                        savedGeminiKey.isBlank() -> "Add Gemini key to fetch models"
+                                                        else -> "Tap refresh to fetch live models"
+                                                    },
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    fontFamily = MonoFontFamily,
-                                                    color = colors.onSurface,
+                                                    fontFamily = if (savedGeminiModel.isNotBlank()) MonoFontFamily else MaterialTheme.typography.bodySmall.fontFamily,
+                                                    color = if (savedGeminiModel.isNotBlank()) colors.onSurface else colors.onSurfaceVariant,
                                                     maxLines = 1,
                                                 )
                                             }
@@ -735,10 +841,15 @@ fun SettingsScreen(
                                                     color = colors.onSurfaceVariant,
                                                 )
                                                 Text(
-                                                    text = if (fetchingGroq) "Fetching models online…" else savedModel,
+                                                    text = when {
+                                                        fetchingGroq -> "Fetching live models…"
+                                                        savedModel.isNotBlank() -> savedModel
+                                                        savedKey.isBlank() -> "Add Groq key to fetch models"
+                                                        else -> "Tap refresh to fetch live models"
+                                                    },
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    fontFamily = MonoFontFamily,
-                                                    color = colors.onSurface,
+                                                    fontFamily = if (savedModel.isNotBlank()) MonoFontFamily else MaterialTheme.typography.bodySmall.fontFamily,
+                                                    color = if (savedModel.isNotBlank()) colors.onSurface else colors.onSurfaceVariant,
                                                     maxLines = 1,
                                                 )
                                             }
@@ -816,7 +927,7 @@ fun SettingsScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                listOf("" to "Auto", "bn" to "Bengali", "hi" to "Hindi", "en" to "English").forEach { (code, label) ->
+                                listOf("en" to "English", "bn" to "Bengali", "hi" to "Hindi", "" to "Auto").forEach { (code, label) ->
                                     val sel = savedLang == code
                                     Surface(
                                         color = if (sel) colors.primaryContainer else colors.background,
@@ -875,7 +986,10 @@ fun SettingsScreen(
                             }
                         }
 
+                        } // end VOICE
+
                         // ── System & Stability (Phantom Process Killer Check) ──
+                        if (activeSubPage == SettingsSubPage.SYSTEM) {
                         SectionCard("System & Stability") {
                             val ppkOk = phantomInfo.status != com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE
                             Row(
@@ -937,7 +1051,10 @@ fun SettingsScreen(
                             }
                         }
 
+                        } // end SYSTEM
+
                         // ── Appearance & Feedback ──────────────────────────────
+                        if (activeSubPage == SettingsSubPage.APPEARANCE) {
                         SectionCard("Appearance & Feedback") {
                             Text("Mode", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                             ThemeModeSelector(
@@ -954,8 +1071,10 @@ fun SettingsScreen(
                             ToggleRow("Haptic feedback", state.settings.hapticFeedback) { vm.setHapticFeedback(it) }
                             ToggleRow("Background notifications", state.settings.notificationsEnabled) { vm.setNotificationsEnabled(it) }
                         }
+                        } // end APPEARANCE
 
                         // ── Providers & Collapsible Advanced ───────────────────
+                        if (activeSubPage == SettingsSubPage.PROVIDERS) {
                         SectionCard("Providers & Advanced") {
                             if (state.integrations.isNotEmpty()) {
                                 val connected = state.integrations.count { it.connected }
@@ -1020,6 +1139,7 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                        } // end PROVIDERS
                         Spacer(Modifier.height(12.dp))
                     }
                 }
@@ -1427,6 +1547,50 @@ private fun ThemeModeSelector(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsHubRow(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = colors.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
