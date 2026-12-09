@@ -2,6 +2,8 @@ package com.darkboyjyoti.opencode.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -54,6 +56,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -74,6 +77,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,6 +103,7 @@ import com.darkboyjyoti.opencode.ui.theme.claudeSwitchColors
 
 private enum class SettingsSubPage(val title: String) {
     VOICE("Voice & Speech"),
+    MEMORY("Memory & Automation"),
     PROVIDERS("Providers & Advanced"),
     APPEARANCE("Appearance & Feedback"),
     SYSTEM("System & Stability"),
@@ -131,12 +136,32 @@ fun SettingsScreen(
     LaunchedEffect(Unit) {
         com.darkboyjyoti.opencode.data.VoiceInputManager.init(ctx)
         com.darkboyjyoti.opencode.data.EdgeTtsManager.init(ctx)
+        com.darkboyjyoti.opencode.data.MemoryManager.init(ctx)
         vm.probeAllServers()
     }
 
     val hubVoiceProvider by com.darkboyjyoti.opencode.data.VoiceInputManager.provider.collectAsState()
     val hubGeminiModel by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModel.collectAsState()
     val hubTtsEngine by com.darkboyjyoti.opencode.data.EdgeTtsManager.engine.collectAsState()
+    val memGlobalEnabled by com.darkboyjyoti.opencode.data.MemoryManager.globalEnabled.collectAsState()
+    val memRequireApproval by com.darkboyjyoti.opencode.data.MemoryManager.requireApproval.collectAsState()
+    val memUserProfile by com.darkboyjyoti.opencode.data.MemoryManager.userProfile.collectAsState()
+    val memAgentNotes by com.darkboyjyoti.opencode.data.MemoryManager.agentMemory.collectAsState()
+    val memTopics by com.darkboyjyoti.opencode.data.MemoryManager.topics.collectAsState()
+    val memPendingWrites by com.darkboyjyoti.opencode.data.MemoryManager.pendingWrites.collectAsState()
+
+    var editingCoreTarget by remember { mutableStateOf<String?>(null) }
+    var editingCoreDraft by remember { mutableStateOf("") }
+    var editingTopicOriginalName by remember { mutableStateOf<String?>(null) }
+    var editingTopicNameDraft by remember { mutableStateOf("") }
+    var editingTopicContentDraft by remember { mutableStateOf("") }
+    var deletingTopicName by remember { mutableStateOf<String?>(null) }
+
+    val density = LocalDensity.current
+    val sharedAxisOffsetPx = remember(density) { with(density) { 30.dp.roundToPx() } }
+    val headerAxisOffsetPx = remember(density) { with(density) { 14.dp.roundToPx() } }
+    val m3EmphasizedEasing = remember { CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f) }
+    val m3AccelEasing = remember { CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f) }
 
     val sortedServers = remember(state.settings.servers) {
         state.settings.servers.sortedByDescending { it.isPinned }
@@ -149,40 +174,45 @@ fun SettingsScreen(
             .background(colors.background)
             .statusBarsPadding(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = if (activeSubPage != null) 8.dp else 20.dp, end = 14.dp, top = 12.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                AnimatedVisibility(
-                    visible = activeSubPage != null,
-                    enter = fadeIn(tween(180)) + slideInHorizontally(tween(200)) { -it / 2 },
-                    exit = fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { -it / 2 },
-                ) {
-                    IconButton(onClick = { activeSubPage = null }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back to Settings",
-                            tint = colors.onBackground,
-                        )
+        AnimatedContent(
+            targetState = activeSubPage,
+            transitionSpec = {
+                val isOpening = targetState != null && initialState == null
+                val enter = fadeIn(tween(durationMillis = 190, delayMillis = 70, easing = m3EmphasizedEasing)) +
+                    slideInHorizontally(tween(durationMillis = 260, easing = m3EmphasizedEasing)) {
+                        if (isOpening) headerAxisOffsetPx else -headerAxisOffsetPx
                     }
-                }
-                AnimatedContent(
-                    targetState = activeSubPage?.title ?: "Settings",
-                    transitionSpec = {
-                        fadeIn(tween(200)).togetherWith(fadeOut(tween(140)))
-                    },
-                    label = "settings_header_title",
-                ) { headerTitle ->
+                val exit = fadeOut(tween(durationMillis = 80, easing = m3AccelEasing)) +
+                    slideOutHorizontally(tween(durationMillis = 260, easing = m3EmphasizedEasing)) {
+                        if (isOpening) -headerAxisOffsetPx else headerAxisOffsetPx
+                    }
+                enter.togetherWith(exit).using(SizeTransform(clip = false))
+            },
+            label = "settings_header_shared_axis",
+        ) { headerPage ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = if (headerPage != null) 8.dp else 20.dp, end = 14.dp, top = 12.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (headerPage != null) {
+                        IconButton(onClick = { activeSubPage = null }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back to Settings",
+                                tint = colors.onBackground,
+                            )
+                        }
+                    }
                     Text(
-                        text = headerTitle,
+                        text = headerPage?.title ?: "Settings",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onBackground,
@@ -190,15 +220,15 @@ fun SettingsScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-            if (activeSubPage == null) {
-                com.darkboyjyoti.opencode.ui.components.RefreshingChromeButton(
-                    isRefreshing = state.isRefreshingSettings,
-                    onClick = {
-                        vm.refreshOpenCodeSettings()
-                        vm.probeAllServers()
-                    },
-                )
+                if (headerPage == null) {
+                    com.darkboyjyoti.opencode.ui.components.RefreshingChromeButton(
+                        isRefreshing = state.isRefreshingSettings,
+                        onClick = {
+                            vm.refreshOpenCodeSettings()
+                            vm.probeAllServers()
+                        },
+                    )
+                }
             }
         }
 
@@ -220,13 +250,15 @@ fun SettingsScreen(
                             .fillMaxWidth(),
                         transitionSpec = {
                             val isOpening = targetState != null && initialState == null
-                            if (isOpening) {
-                                (slideInHorizontally(tween(220)) { it / 4 } + fadeIn(tween(200)))
-                                    .togetherWith(slideOutHorizontally(tween(180)) { -it / 6 } + fadeOut(tween(150)))
-                            } else {
-                                (slideInHorizontally(tween(220)) { -it / 6 } + fadeIn(tween(200)))
-                                    .togetherWith(slideOutHorizontally(tween(180)) { it / 4 } + fadeOut(tween(150)))
-                            }
+                            val enter = fadeIn(tween(durationMillis = 210, delayMillis = 90, easing = m3EmphasizedEasing)) +
+                                slideInHorizontally(tween(durationMillis = 300, easing = m3EmphasizedEasing)) {
+                                    if (isOpening) sharedAxisOffsetPx else -sharedAxisOffsetPx
+                                }
+                            val exit = fadeOut(tween(durationMillis = 90, easing = m3AccelEasing)) +
+                                slideOutHorizontally(tween(durationMillis = 300, easing = m3EmphasizedEasing)) {
+                                    if (isOpening) -sharedAxisOffsetPx else sharedAxisOffsetPx
+                                }
+                            enter.togetherWith(exit).using(SizeTransform(clip = true))
                         },
                         label = "settings_subpage",
                     ) { page ->
@@ -532,6 +564,19 @@ fun SettingsScreen(
                                     onClick = { activeSubPage = SettingsSubPage.VOICE },
                                 )
                                 HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 16.dp))
+                                val memHubSub = buildString {
+                                    append(if (memGlobalEnabled) "Memory ON" else "Memory OFF")
+                                    append(" · ${memTopics.size} topic${if (memTopics.size == 1) "" else "s"}")
+                                    if (memPendingWrites.isNotEmpty()) {
+                                        append(" · ${memPendingWrites.size} pending")
+                                    }
+                                }
+                                SettingsHubRow(
+                                    title = "Memory & Automation",
+                                    subtitle = memHubSub,
+                                    onClick = { activeSubPage = SettingsSubPage.MEMORY },
+                                )
+                                HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 16.dp))
                                 val provSub = if (state.integrations.isNotEmpty()) {
                                     "${state.integrations.count { it.connected }}/${state.integrations.size} connected · ${state.models.size} models"
                                 } else {
@@ -552,6 +597,334 @@ fun SettingsScreen(
                             }
                         }
                         } // end activeSubPage == null
+
+                        // ── Memory & Automation Sub-Page ──
+                        if (page == SettingsSubPage.MEMORY) {
+                        SectionCard("Persistent Memory") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        "Enable Persistent Memory",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        "Injects compact memory ONCE on Turn 1 (zero extra tokens on follow-up turns). Toggle per chat anytime with the brain icon in Chat.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Switch(
+                                    checked = memGlobalEnabled,
+                                    onCheckedChange = { com.darkboyjyoti.opencode.data.MemoryManager.setGlobalEnabled(ctx, it) },
+                                    colors = claudeSwitchColors(),
+                                )
+                            }
+                            HorizontalDivider(color = colors.outline.copy(alpha = 0.35f))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        "Approve Before AI Saves",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        "Stage AI memory edits here for your review before writing to disk.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Switch(
+                                    checked = memRequireApproval,
+                                    onCheckedChange = { com.darkboyjyoti.opencode.data.MemoryManager.setRequireApproval(ctx, it) },
+                                    colors = claudeSwitchColors(),
+                                )
+                            }
+                        }
+
+                        if (memPendingWrites.isNotEmpty()) {
+                            SectionCard("Pending AI Memory Edits (${memPendingWrites.size})") {
+                                memPendingWrites.forEach { item ->
+                                    Surface(
+                                        color = colors.background,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(1.dp, AmberWarn.copy(alpha = 0.45f), RoundedCornerShape(14.dp)),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            val actionBadge = when {
+                                                item.isDelete -> "DELETE"
+                                                item.append -> "APPEND"
+                                                else -> "REPLACE"
+                                            }
+                                            Text(
+                                                text = "$actionBadge · ${item.target}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (item.isDelete) CoralError else AmberWarn,
+                                            )
+                                            if (!item.isDelete && item.content.isNotBlank()) {
+                                                Text(
+                                                    text = item.content,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.onSurface,
+                                                    maxLines = 5,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = { com.darkboyjyoti.opencode.data.MemoryManager.rejectPending(ctx, item.id) },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                ) { Text("Reject") }
+                                                Button(
+                                                    onClick = {
+                                                        val res = com.darkboyjyoti.opencode.data.MemoryManager.approvePending(ctx, item.id)
+                                                        vm.showToast(res)
+                                                    },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                ) { Text("Approve") }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SectionCard("Core Memory (Turn-1 Context)") {
+                            Surface(
+                                color = colors.background,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("USER.md (Profile & Preferences)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
+                                            Text(
+                                                "${memUserProfile.length} / ${com.darkboyjyoti.opencode.data.MemoryManager.USER_MAX_CHARS} chars",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant,
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            IconButton(onClick = {
+                                                editingCoreTarget = "user"
+                                                editingCoreDraft = memUserProfile
+                                            }) {
+                                                Icon(Icons.Rounded.Edit, contentDescription = "Edit USER.md", tint = colors.primary, modifier = Modifier.size(19.dp))
+                                            }
+                                            if (memUserProfile.isNotBlank()) {
+                                                IconButton(onClick = {
+                                                    com.darkboyjyoti.opencode.data.MemoryManager.delete(ctx, "user", fromAi = false)
+                                                    vm.showToast("Cleared USER.md")
+                                                }) {
+                                                    Icon(Icons.Rounded.Delete, contentDescription = "Clear USER.md", tint = CoralError, modifier = Modifier.size(19.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { (memUserProfile.length.toFloat() / com.darkboyjyoti.opencode.data.MemoryManager.USER_MAX_CHARS).coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)),
+                                    )
+                                    Text(
+                                        text = memUserProfile.ifBlank { "Empty — tap Edit to add your name, language, or style preferences." },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (memUserProfile.isBlank()) colors.onSurfaceVariant else colors.onSurface,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                color = colors.background,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("MEMORY.md (Project & Workflow Facts)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
+                                            Text(
+                                                "${memAgentNotes.length} / ${com.darkboyjyoti.opencode.data.MemoryManager.MEMORY_MAX_CHARS} chars",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant,
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            IconButton(onClick = {
+                                                editingCoreTarget = "memory"
+                                                editingCoreDraft = memAgentNotes
+                                            }) {
+                                                Icon(Icons.Rounded.Edit, contentDescription = "Edit MEMORY.md", tint = colors.primary, modifier = Modifier.size(19.dp))
+                                            }
+                                            if (memAgentNotes.isNotBlank()) {
+                                                IconButton(onClick = {
+                                                    com.darkboyjyoti.opencode.data.MemoryManager.delete(ctx, "memory", fromAi = false)
+                                                    vm.showToast("Cleared MEMORY.md")
+                                                }) {
+                                                    Icon(Icons.Rounded.Delete, contentDescription = "Clear MEMORY.md", tint = CoralError, modifier = Modifier.size(19.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { (memAgentNotes.length.toFloat() / com.darkboyjyoti.opencode.data.MemoryManager.MEMORY_MAX_CHARS).coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)),
+                                    )
+                                    Text(
+                                        text = memAgentNotes.ifBlank { "Empty — durable project notes or recurring facts saved here." },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (memAgentNotes.isBlank()) colors.onSurfaceVariant else colors.onSurface,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+
+                        SectionCard("Topic Notes (On-Demand · Zero Token Cost)") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Deep notes stored locally and loaded only on demand.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                FilledTonalButton(
+                                    onClick = {
+                                        editingTopicOriginalName = ""
+                                        editingTopicNameDraft = ""
+                                        editingTopicContentDraft = ""
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Add")
+                                }
+                            }
+                            if (memTopics.isEmpty()) {
+                                Text(
+                                    "No topic notes yet. Tap Add to create one.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            } else {
+                                memTopics.forEach { topic ->
+                                    Surface(
+                                        color = colors.background,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = "${topic.name}.md",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.onSurface,
+                                                )
+                                                Text(
+                                                    text = topic.content.ifBlank { "(empty)" },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.onSurfaceVariant,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = "${topic.content.length} / ${com.darkboyjyoti.opencode.data.MemoryManager.TOPIC_MAX_CHARS} chars",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.onSurfaceVariant.copy(alpha = 0.75f),
+                                                )
+                                            }
+                                            IconButton(onClick = {
+                                                editingTopicOriginalName = topic.name
+                                                editingTopicNameDraft = topic.name
+                                                editingTopicContentDraft = topic.content
+                                            }) {
+                                                Icon(Icons.Rounded.Edit, contentDescription = "Edit topic", tint = colors.primary, modifier = Modifier.size(19.dp))
+                                            }
+                                            IconButton(onClick = { deletingTopicName = topic.name }) {
+                                                Icon(Icons.Rounded.Delete, contentDescription = "Delete topic", tint = CoralError, modifier = Modifier.size(19.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SectionCard("Heartbeat & Scheduled Tasks") {
+                            Text(
+                                "Zero-token script watchdogs, [SILENT] heartbeats, and recurring scheduled tasks will be managed right here (Skills are in the bottom Skills tab).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                            Surface(
+                                color = colors.background,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, colors.outline.copy(alpha = 0.6f), RoundedCornerShape(12.dp)),
+                            ) {
+                                Text(
+                                    "Coming in Phase 3: Add, edit, pause & run scheduled jobs and HEARTBEAT.md checks directly from this page.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
+                        }
+                        } // end MEMORY
 
                         // ── Voice & Speech (Gemini STT + Gemini/Edge TTS) ──
                         if (page == SettingsSubPage.VOICE) {
@@ -1319,6 +1692,145 @@ fun SettingsScreen(
                 TextButton(onClick = { deletingServer = null }) {
                     Text("Cancel")
                 }
+            },
+        )
+    }
+
+    editingCoreTarget?.let { target ->
+        val isUser = target == "user"
+        val maxLen = if (isUser) {
+            com.darkboyjyoti.opencode.data.MemoryManager.USER_MAX_CHARS
+        } else {
+            com.darkboyjyoti.opencode.data.MemoryManager.MEMORY_MAX_CHARS
+        }
+        val title = if (isUser) "Edit USER.md" else "Edit MEMORY.md"
+        AlertDialog(
+            onDismissRequest = { editingCoreTarget = null },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = colors.surface,
+            title = { Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = editingCoreDraft,
+                        onValueChange = { if (it.length <= maxLen) editingCoreDraft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 5,
+                        maxLines = 10,
+                        placeholder = {
+                            Text(
+                                if (isUser) "e.g., Name, language, preferred tone, coding style..."
+                                else "e.g., Active repos, build commands, device/project facts..."
+                            )
+                        },
+                        supportingText = { Text("${editingCoreDraft.length} / $maxLen chars") },
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val res = com.darkboyjyoti.opencode.data.MemoryManager.save(
+                            context = ctx,
+                            targetRaw = target,
+                            content = editingCoreDraft,
+                            append = false,
+                            fromAi = false,
+                        )
+                        vm.showToast(res)
+                        editingCoreTarget = null
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingCoreTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    editingTopicOriginalName?.let { origName ->
+        val isNew = origName.isEmpty()
+        AlertDialog(
+            onDismissRequest = { editingTopicOriginalName = null },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = colors.surface,
+            title = { Text(if (isNew) "Add Topic Note" else "Edit Topic: $origName", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (isNew) {
+                        OutlinedTextField(
+                            value = editingTopicNameDraft,
+                            onValueChange = { editingTopicNameDraft = it.take(48) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Topic name") },
+                            placeholder = { Text("e.g., android_build, server_urls") },
+                        )
+                    }
+                    OutlinedTextField(
+                        value = editingTopicContentDraft,
+                        onValueChange = {
+                            if (it.length <= com.darkboyjyoti.opencode.data.MemoryManager.TOPIC_MAX_CHARS) {
+                                editingTopicContentDraft = it
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 5,
+                        maxLines = 10,
+                        label = { Text("Notes (Markdown)") },
+                        supportingText = {
+                            Text("${editingTopicContentDraft.length} / ${com.darkboyjyoti.opencode.data.MemoryManager.TOPIC_MAX_CHARS} chars")
+                        },
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = (if (isNew) editingTopicNameDraft.isNotBlank() else true) && editingTopicContentDraft.isNotBlank(),
+                    onClick = {
+                        val slug = com.darkboyjyoti.opencode.data.MemoryManager.sanitizeSlug(
+                            if (isNew) editingTopicNameDraft else origName
+                        )
+                        val res = com.darkboyjyoti.opencode.data.MemoryManager.save(
+                            context = ctx,
+                            targetRaw = "topic:$slug",
+                            content = editingTopicContentDraft,
+                            append = false,
+                            fromAi = false,
+                        )
+                        vm.showToast(res)
+                        editingTopicOriginalName = null
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingTopicOriginalName = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    deletingTopicName?.let { topicToDelete ->
+        AlertDialog(
+            onDismissRequest = { deletingTopicName = null },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = colors.surface,
+            title = { Text("Delete Topic?") },
+            text = { Text("Delete '$topicToDelete.md' from persistent memory?") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = CoralError, contentColor = Color.White),
+                    onClick = {
+                        val res = com.darkboyjyoti.opencode.data.MemoryManager.delete(ctx, "topic:$topicToDelete", fromAi = false)
+                        vm.showToast(res)
+                        deletingTopicName = null
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingTopicName = null }) { Text("Cancel") }
             },
         )
     }

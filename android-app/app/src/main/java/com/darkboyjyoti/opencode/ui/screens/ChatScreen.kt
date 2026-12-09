@@ -808,6 +808,28 @@ fun ChatScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val globalMemOn by com.darkboyjyoti.opencode.data.MemoryManager.globalEnabled.collectAsState()
+                val disabledMemSessions by com.darkboyjyoti.opencode.data.MemoryManager.disabledSessionIds.collectAsState()
+                val newChatMemOn by com.darkboyjyoti.opencode.data.MemoryManager.newChatMemoryEnabled.collectAsState()
+                val activeRootSid = state.currentSession?.let { s -> s.parentID?.takeIf { it.isNotBlank() } ?: s.id }
+                val sessionMemOn = globalMemOn && (if (activeRootSid == null) newChatMemOn else activeRootSid !in disabledMemSessions)
+                CircularChromeButton(
+                    onClick = {
+                        if (!globalMemOn) {
+                            vm.showToast("Memory is OFF in Settings > Memory & Automation")
+                        } else {
+                            val nextOn = com.darkboyjyoti.opencode.data.MemoryManager.toggleSessionMemory(context, activeRootSid)
+                            vm.showToast(if (nextOn) "Memory ON for this chat" else "Memory OFF for this chat (incognito)")
+                        }
+                    },
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Psychology,
+                        contentDescription = if (sessionMemOn) "Disable memory for this chat" else "Enable memory for this chat",
+                        tint = if (sessionMemOn) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
                 CircularChromeButton(
                     onClick = {
                         val next = !autoSpeakEnabled
@@ -832,6 +854,7 @@ fun ChatScreen(
                     onClick = {
                         if (canNew) {
                             com.darkboyjyoti.opencode.data.EdgeTtsManager.resetAutoSpeakForNewChat()
+                            com.darkboyjyoti.opencode.data.MemoryManager.resetNewChatMemoryToggle()
                             vm.startFreshBlankChat()
                         }
                     },
@@ -3184,8 +3207,11 @@ private fun MessageItem(
             }
 
             val clipboard = LocalClipboardManager.current
-            val isLong = remember(msg.text) {
-                msg.text.length > 220 || msg.text.count { it == '\n' } >= 4
+            val cleanUserText = remember(msg.text) {
+                com.darkboyjyoti.opencode.data.MemoryManager.stripMemoryBlock(msg.text)
+            }
+            val isLong = remember(cleanUserText) {
+                cleanUserText.length > 220 || cleanUserText.count { it == '\n' } >= 4
             }
             var expanded by remember(msg.id) { mutableStateOf(false) }
             var showContextMenu by remember(msg.id) { mutableStateOf(false) }
@@ -3232,7 +3258,7 @@ private fun MessageItem(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = msg.text,
+                                text = cleanUserText,
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = colors.onSurface,
                                 maxLines = if (isLong && !expanded) 4 else Int.MAX_VALUE,
@@ -3275,7 +3301,7 @@ private fun MessageItem(
                             leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = colors.onSurface, modifier = Modifier.size(19.dp)) },
                             onClick = {
                                 showContextMenu = false
-                                clipboard.setText(AnnotatedString(msg.text))
+                                clipboard.setText(AnnotatedString(cleanUserText))
                             },
                         )
                         DropdownMenuItem(
@@ -3305,7 +3331,7 @@ private fun MessageItem(
                         ) {
                             SelectionContainer {
                                 Text(
-                                    text = msg.text,
+                                    text = cleanUserText,
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = colors.onSurface,
                                 )
@@ -3315,7 +3341,7 @@ private fun MessageItem(
                     confirmButton = {
                         Button(
                             onClick = {
-                                clipboard.setText(AnnotatedString(msg.text))
+                                clipboard.setText(AnnotatedString(cleanUserText))
                                 showSelectTextDialog = false
                             },
                             colors = ButtonDefaults.buttonColors(
