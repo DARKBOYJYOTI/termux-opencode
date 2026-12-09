@@ -82,6 +82,7 @@ class StandaloneEngineService : Service() {
                 val port = intent?.getIntExtra(EXTRA_PORT, 4097) ?: 4097
                 val password = intent?.getStringExtra(EXTRA_PASSWORD).orEmpty()
                 startForegroundCompat(buildNotification(port))
+                StandaloneNotificationListener.ensureBound(this)
                 startEngine(port, password)
                 return START_STICKY
             }

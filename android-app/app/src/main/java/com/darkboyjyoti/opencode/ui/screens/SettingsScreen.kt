@@ -483,16 +483,15 @@ fun SettingsScreen(
                                     )
                                 }
                                 SettingsHubRow(
+                                    title = "Appearance & Feedback",
+                                    subtitle = "Theme mode, color palette, haptics & alerts",
+                                    onClick = { activeSubPage = SettingsSubPage.APPEARANCE },
+                                )
+                                HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 16.dp))
+                                SettingsHubRow(
                                     title = "Voice & Speech",
                                     subtitle = voiceSub,
                                     onClick = { activeSubPage = SettingsSubPage.VOICE },
-                                )
-                                HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 16.dp))
-                                val envReadyHub = state.standaloneEnv.isBootstrapped && state.standaloneEnv.isOpenCodeInstalled
-                                SettingsHubRow(
-                                    title = "Debian Environment",
-                                    subtitle = if (envReadyHub) "Ready · Proot Linux & OpenCode" else "Setup required",
-                                    onClick = { activeSubPage = SettingsSubPage.DEBIAN },
                                 )
                                 HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 16.dp))
                                 SettingsHubRow(
@@ -512,10 +511,11 @@ fun SettingsScreen(
                                     onClick = { activeSubPage = SettingsSubPage.PROVIDERS },
                                 )
                                 HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 16.dp))
+                                val envReadyHub = state.standaloneEnv.isBootstrapped && state.standaloneEnv.isOpenCodeInstalled
                                 SettingsHubRow(
-                                    title = "Appearance & Feedback",
-                                    subtitle = "Theme mode, color palette, haptics & alerts",
-                                    onClick = { activeSubPage = SettingsSubPage.APPEARANCE },
+                                    title = "Debian Environment",
+                                    subtitle = if (envReadyHub) "Ready · Proot Linux & OpenCode" else "Setup required",
+                                    onClick = { activeSubPage = SettingsSubPage.DEBIAN },
                                 )
                                 HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 16.dp))
                                 val ppkHubOk = phantomInfo.status != com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE

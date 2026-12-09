@@ -187,6 +187,8 @@ class MainActivity : ComponentActivity() {
                         Lifecycle.Event.ON_START -> vm.setForeground(true)
                         Lifecycle.Event.ON_RESUME -> {
                             vm.setForeground(true)
+                            com.darkboyjyoti.opencode.data.AiPermissionManager.syncWithSystemPermissions(this@MainActivity)
+                            com.darkboyjyoti.opencode.data.StandaloneNotificationListener.ensureBound(this@MainActivity)
                             com.darkboyjyoti.opencode.data.VoiceInputManager.onAppResumed()
                             com.darkboyjyoti.opencode.data.EdgeTtsManager.onAppResumed()
                         }

@@ -358,6 +358,7 @@ enum class AiCapability(
 enum class ApprovalDecision {
     PENDING,
     ALLOW_ONCE,
+    ALLOW_SESSION,
     ALLOW_ALWAYS,
     DENY,
 }
@@ -386,6 +387,70 @@ object AiPermissionManager {
 
     private val _defaultTtsLang = MutableStateFlow("")
     val defaultTtsLang: StateFlow<String> = _defaultTtsLang.asStateFlow()
+
+    // In-memory session-scoped grants (keyed by active root session ID; cleared on new chat / restart)
+    @Volatile
+    private var activeSessionId: String? = null
+    private val sessionGrants = java.util.concurrent.ConcurrentHashMap<String, MutableSet<AiCapability>>()
+
+    fun setActiveSessionId(sessionId: String?) {
+        val clean = sessionId?.trim()?.takeIf { it.isNotBlank() }
+        if (activeSessionId != clean) {
+            activeSessionId = clean
+        }
+    }
+
+    fun isGrantedForActiveSession(capability: AiCapability): Boolean {
+        val sid = activeSessionId ?: return false
+        return sessionGrants[sid]?.contains(capability) == true
+    }
+
+    fun grantForActiveSession(capability: AiCapability) {
+        val sid = activeSessionId ?: "__ephemeral__"
+        val set = sessionGrants.getOrPut(sid) {
+            java.util.Collections.synchronizedSet(mutableSetOf())
+        }
+        set.add(capability)
+    }
+
+    fun clearSessionGrants(sessionId: String? = null) {
+        if (sessionId.isNullOrBlank()) {
+            sessionGrants.clear()
+        } else {
+            sessionGrants.remove(sessionId)
+        }
+    }
+
+    /**
+     * Reconciles stored AI policies with real Android OS permission state.
+     * If a user revoked a system permission (Contacts, SMS, Location, Storage, Notification Access, Shizuku, etc.),
+     * its effective AI policy is synced to DENY so the UI and AGENTS.md always reflect the true OS state.
+     */
+    fun syncWithSystemPermissions(context: Context, syncAgents: Boolean = true) {
+        init(context)
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val currentMap = _policies.value.toMutableMap()
+        var changed = false
+        val editor = prefs.edit()
+        for (cap in AiCapability.entries) {
+            if (cap.androidPermKind == AndroidPermKind.NONE) continue
+            val policy = currentMap[cap] ?: cap.defaultPolicy
+            if (policy != PermissionPolicy.DENY && !hasSystemPermission(appCtx, cap)) {
+                currentMap[cap] = PermissionPolicy.DENY
+                editor.putString(cap.id, PermissionPolicy.DENY.key)
+                sessionGrants.values.forEach { it.remove(cap) }
+                changed = true
+            }
+        }
+        if (changed) {
+            editor.apply()
+            _policies.value = currentMap
+            if (syncAgents) {
+                runCatching { StandaloneRuntime(appCtx).syncManagedAgentsSection() }
+            }
+        }
+    }
 
     @Volatile
     private var foregroundActivityRef: WeakReference<Activity>? = null
@@ -582,9 +647,10 @@ object AiPermissionManager {
 
     /**
      * Synchronously gates an incoming Android Bridge request.
+     * - Missing required Android OS permission -> syncs to DENY and returns false
      * - DENY -> returns false immediately
      * - ALLOW_ALWAYS -> returns true immediately
-     * - ASK -> shows OpenCode-style approval modal in foreground UI and waits up to 60s
+     * - ASK -> returns true if already granted for active session; otherwise shows approval modal
      */
     fun requestAccess(
         context: Context,
@@ -593,17 +659,29 @@ object AiPermissionManager {
         targetDetail: String,
     ): Boolean {
         init(context)
+        if (capability.androidPermKind != AndroidPermKind.NONE && !hasSystemPermission(context, capability)) {
+            syncWithSystemPermissions(context)
+            return false
+        }
         when (getPolicy(context, capability)) {
             PermissionPolicy.DENY -> return false
             PermissionPolicy.ALLOW_ALWAYS -> return true
-            PermissionPolicy.ASK -> Unit
+            PermissionPolicy.ASK -> {
+                if (isGrantedForActiveSession(capability)) return true
+            }
         }
         synchronized(approvalLock) {
-            // Re-check policy in case an earlier queued request chose "Allow Always"
+            if (capability.androidPermKind != AndroidPermKind.NONE && !hasSystemPermission(context, capability)) {
+                syncWithSystemPermissions(context)
+                return false
+            }
+            // Re-check policy & session grant in case an earlier queued request chose "Allow Always" or "Allow This Session"
             when (getPolicy(context, capability)) {
                 PermissionPolicy.DENY -> return false
                 PermissionPolicy.ALLOW_ALWAYS -> return true
-                PermissionPolicy.ASK -> Unit
+                PermissionPolicy.ASK -> {
+                    if (isGrantedForActiveSession(capability)) return true
+                }
             }
             val req = BridgeApprovalRequest(
                 capability = capability,
@@ -616,6 +694,10 @@ object AiPermissionManager {
                 if (!responded) return false
                 return when (req.decision.get()) {
                     ApprovalDecision.ALLOW_ONCE -> true
+                    ApprovalDecision.ALLOW_SESSION -> {
+                        grantForActiveSession(capability)
+                        true
+                    }
                     ApprovalDecision.ALLOW_ALWAYS -> {
                         setPolicy(context, capability, PermissionPolicy.ALLOW_ALWAYS)
                         true

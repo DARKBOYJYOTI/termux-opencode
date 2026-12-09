@@ -865,7 +865,10 @@ _bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/notif-dismiss?id=${'$'}1"
 
     fun getManagedAgentsBlock(): String {
         AiPermissionManager.init(context)
+        AiPermissionManager.syncWithSystemPermissions(context, syncAgents = false)
         val sdcardOn = AiPermissionManager.isSdcardEnabled(context)
+        val shizukuEnabled = AiPermissionManager.isCapabilityAvailable(context, AiCapability.SHIZUKU_SHELL) &&
+            AiPermissionManager.getPolicy(context, AiCapability.SHIZUKU_SHELL) != PermissionPolicy.DENY
         val enabledLines = AiCapability.entries
             .filter { !it.isToggleOnly && AiPermissionManager.isCapabilityAvailable(context, it) }
             .mapNotNull { cap ->
@@ -892,6 +895,12 @@ _bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/notif-dismiss?id=${'$'}1"
                 enabledLines.forEach { appendLine(it) }
             } else {
                 appendLine("- **Android Bridge CLI Commands**: All Android bridge permissions are currently denied in Settings > AI Permissions.")
+            }
+            if (shizukuEnabled) {
+                appendLine("- **Shizuku Privileged Shell Rules (`android-shizuku`)**:")
+                appendLine("  - **NEVER use `monkey`** to launch apps (unreliable and noisy). Always use `am start` / `cmd package resolve-activity` (or `android-launch`).")
+                appendLine("  - **Screenshots & Screen Recordings**: ALWAYS save under `/sdcard/Pictures/OpenCode/` (run `mkdir -p /sdcard/Pictures/OpenCode` first, e.g. `screencap -p /sdcard/Pictures/OpenCode/screen_\$(date +%Y%m%d_%H%M%S).png` or `screenrecord /sdcard/Pictures/OpenCode/rec_\$(date +%Y%m%d_%H%M%S).mp4`). NEVER save screenshots or videos directly to `/sdcard/` root.")
+                appendLine("  - **Screen Control / UI Automation**: Store temporary `uiautomator dump` XML files in `/data/local/tmp/ui.xml` (not `/sdcard/`).")
             }
             append("<!-- OPENCODE-ANDROID-MANAGED-END -->")
         }

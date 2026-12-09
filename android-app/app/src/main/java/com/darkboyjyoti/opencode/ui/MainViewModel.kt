@@ -44,10 +44,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -73,6 +78,7 @@ enum class SetupStep {
 @Immutable
 data class AppUiState(
     val screen: AppScreen = AppScreen.CHAT,
+    val previousScreen: AppScreen = AppScreen.CHAT,
     val connection: ConnectionState = ConnectionState.DISCONNECTED,
     val serverInfo: ServerInfo? = null,
     val settings: UserSettings = UserSettings(),
@@ -227,6 +233,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _liveStream = MutableStateFlow("" to "")
     val liveStream: StateFlow<Pair<String, String>> = _liveStream.asStateFlow()
 
+    // Dedicated live PTY chunk & clear event streams (prevents mid-ANSI slicing & emulator resets during TUI sessions like opencode CLI)
+    private val _ptyLiveChunks = MutableSharedFlow<Triple<String, Long, String>>(replay = 0, extraBufferCapacity = 512)
+    val ptyLiveChunks: SharedFlow<Triple<String, Long, String>> = _ptyLiveChunks.asSharedFlow()
+
+    private val _ptyClearEvents = MutableSharedFlow<String>(replay = 0, extraBufferCapacity = 16)
+    val ptyClearEvents: SharedFlow<String> = _ptyClearEvents.asSharedFlow()
+
+    private val ptyChunkSeq = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
+    fun getPtyChunkSeq(ptyId: String): Long = ptyChunkSeq[ptyId]?.get() ?: 0L
+
     private var sseJob: Job? = null
     private var refreshJob: Job? = null
     private var loadMessagesJob: Job? = null
@@ -362,6 +378,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             launch {
                 com.darkboyjyoti.opencode.data.StandaloneEngineService.isRunning.collect { running ->
                     _state.update { it.copy(standaloneEngineRunning = running) }
+                }
+            }
+
+            launch {
+                _state.map { st ->
+                    st.currentSession?.let { s -> s.parentID?.takeIf { it.isNotBlank() } ?: s.id }
+                }.distinctUntilChanged().collect { rootSid ->
+                    com.darkboyjyoti.opencode.data.AiPermissionManager.setActiveSessionId(rootSid)
                 }
             }
             launch {
@@ -527,7 +551,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun navigate(screen: AppScreen) {
-        _state.update { it.copy(screen = screen) }
+        _state.update {
+            it.copy(
+                previousScreen = if (screen != it.screen) it.screen else it.previousScreen,
+                screen = screen,
+            )
+        }
         val st = _state.value
         when (screen) {
             AppScreen.MCPS -> if (st.mcpServers.isEmpty()) refreshMcps()
@@ -540,6 +569,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             AppScreen.DIFF -> Unit
             AppScreen.CHAT -> Unit
         }
+    }
+
+    fun navigateBackFromTerminal() {
+        val target = _state.value.previousScreen.takeIf { it != AppScreen.TERMINAL } ?: AppScreen.CHAT
+        navigate(target)
     }
 
     fun dismissToast() = _state.update { it.copy(toastMessage = null) }
@@ -3180,11 +3214,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ""
         }
         _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (ptyId to resetContent)) }
+        _ptyClearEvents.tryEmit(ptyId)
+        if (resetContent.isNotEmpty()) {
+            val seq = ptyChunkSeq.computeIfAbsent(ptyId) { java.util.concurrent.atomic.AtomicLong(0L) }.incrementAndGet()
+            _ptyLiveChunks.tryEmit(Triple(ptyId, seq, resetContent))
+        }
     }
 
     private fun handleRemotePtyExited(ptyId: String, deleteOnServer: Boolean = false) {
         ptySockets.remove(ptyId)?.close(1000, "closed")
         lastSentPtySize.remove(ptyId)
+        ptyChunkSeq.remove(ptyId)
         val existed = _state.value.ptySessions.any { it.id == ptyId }
         if (!existed) return
         _state.update { st ->
@@ -3261,12 +3301,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun appendPtyChunk(ptyId: String, chunk: String) {
         if (chunk.isEmpty()) return
+        val seq = ptyChunkSeq.computeIfAbsent(ptyId) { java.util.concurrent.atomic.AtomicLong(0L) }.incrementAndGet()
+        _ptyLiveChunks.tryEmit(Triple(ptyId, seq, chunk))
         _state.update { st ->
             val cur = st.ptyOutputs[ptyId].orEmpty()
-            // Preserve the raw VT byte stream verbatim so TerminalEmulator handles clear-screen (\u001B[2J),
-            // cursor positioning, alternate-screen exits, and ConPTY repaints natively without hard resets.
+            // Keep a bounded replay snapshot trimmed on a newline boundary so reopening Terminal never slices mid-ANSI escape.
             val combined = cur + chunk
-            val trimmed = if (combined.length > 60_000) combined.takeLast(48_000) else combined
+            val trimmed = if (combined.length > 60_000) {
+                val cutIdx = combined.indexOf('\n', combined.length - 48_000)
+                if (cutIdx in 0 until combined.length - 1) combined.substring(cutIdx + 1) else combined.takeLast(48_000)
+            } else {
+                combined
+            }
             st.copy(ptyOutputs = st.ptyOutputs + (ptyId to trimmed))
         }
     }

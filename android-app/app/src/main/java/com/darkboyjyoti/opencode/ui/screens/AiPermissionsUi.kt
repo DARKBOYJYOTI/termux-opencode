@@ -160,12 +160,12 @@ fun BridgeApprovalModal(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = "Allow Always saves rule:",
+                        text = "Session vs Always:",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.onSurfaceVariant,
                     )
                     Text(
-                        text = "${req.capability.title} → Always (editable in Settings > AI Permissions)",
+                        text = "Allow This Session resets on new chat or app close. Allow Always saves in Settings > AI Permissions.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurface,
                     )
@@ -178,26 +178,35 @@ fun BridgeApprovalModal(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                // Allow Always on LEFT (subtle outlined) to prevent accidental right-thumb taps
+                OutlinedButton(
+                    onClick = { onDecide(ApprovalDecision.ALLOW_ALWAYS) },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldOk),
+                ) { Text("Allow Always", maxLines = 1) }
+
+                // Allow Once on RIGHT (primary highlighted)
                 Button(
                     onClick = { onDecide(ApprovalDecision.ALLOW_ONCE) },
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.secondary,
-                        contentColor = colors.onSecondary,
-                    ),
-                    shape = RoundedCornerShape(20.dp),
-                ) { Text("Allow Once") }
-
-                Button(
-                    onClick = { onDecide(ApprovalDecision.ALLOW_ALWAYS) },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = EmeraldOk,
+                        containerColor = colors.primary,
                         contentColor = Color.White,
                     ),
                     shape = RoundedCornerShape(20.dp),
-                ) { Text("Allow Always") }
+                ) { Text("Allow Once", maxLines = 1) }
             }
+
+            Button(
+                onClick = { onDecide(ApprovalDecision.ALLOW_SESSION) },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.secondaryContainer,
+                    contentColor = colors.onSecondaryContainer,
+                ),
+                shape = RoundedCornerShape(20.dp),
+            ) { Text("Allow This Session") }
 
             OutlinedButton(
                 onClick = { onDecide(ApprovalDecision.DENY) },
@@ -311,7 +320,10 @@ fun AiPermissionsModal(
     val colors = MaterialTheme.colorScheme
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(Unit) { AiPermissionManager.init(ctx) }
+    LaunchedEffect(Unit) {
+        AiPermissionManager.init(ctx)
+        AiPermissionManager.syncWithSystemPermissions(ctx)
+    }
     val policies by AiPermissionManager.policies.collectAsStateWithLifecycle()
     val defaultTtsLang by AiPermissionManager.defaultTtsLang.collectAsStateWithLifecycle()
     var ttsLangDraft by remember(defaultTtsLang) { mutableStateOf(defaultTtsLang) }
@@ -326,6 +338,7 @@ fun AiPermissionsModal(
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                AiPermissionManager.syncWithSystemPermissions(ctx)
                 osPermTick++
             }
         }

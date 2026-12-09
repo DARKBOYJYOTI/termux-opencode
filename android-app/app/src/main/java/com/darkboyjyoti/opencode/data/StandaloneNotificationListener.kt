@@ -2,13 +2,18 @@ package com.darkboyjyoti.opencode.data
 
 import android.app.Notification
 import android.app.RemoteInput
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Native Android NotificationListenerService powering the OpenCode Android Bridge
@@ -21,6 +26,7 @@ class StandaloneNotificationListener : NotificationListenerService() {
         @Volatile
         private var instance: StandaloneNotificationListener? = null
 
+        private val connectLatchRef = AtomicReference<CountDownLatch?>(null)
         private val idToKey = ConcurrentHashMap<String, String>()
 
         fun isPermissionGranted(context: Context): Boolean {
@@ -32,8 +38,35 @@ class StandaloneNotificationListener : NotificationListenerService() {
 
         fun isServiceConnected(): Boolean = instance != null
 
+        /**
+         * Requests Android's NotificationManagerService to immediately rebind this listener
+         * after an app force-close/swipe-away on MIUI/HyperOS/AOSP (API 24+).
+         */
+        fun ensureBound(context: Context) {
+            if (instance != null) return
+            if (!isPermissionGranted(context)) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                runCatching {
+                    val cn = ComponentName(context.applicationContext, StandaloneNotificationListener::class.java)
+                    requestRebind(cn)
+                }
+            }
+        }
+
+        private fun awaitConnectedInstance(context: Context, timeoutMs: Long = 3000L): StandaloneNotificationListener? {
+            instance?.let { return it }
+            if (!isPermissionGranted(context)) return null
+            val latch = CountDownLatch(1)
+            connectLatchRef.set(latch)
+            ensureBound(context)
+            instance?.let { return it }
+            runCatching { latch.await(timeoutMs, TimeUnit.MILLISECONDS) }
+            connectLatchRef.compareAndSet(latch, null)
+            return instance
+        }
+
         fun listActive(context: Context, filter: String = "", limit: Int = 25): Result<String> {
-            val svc = instance
+            val svc = awaitConnectedInstance(context)
                 ?: return Result.failure(IllegalStateException("Notification Listener service is not connected yet. Toggle Notification Access off/on in Android Settings if needed."))
             val pm = context.packageManager
             val q = filter.trim().lowercase()
@@ -161,11 +194,13 @@ class StandaloneNotificationListener : NotificationListenerService() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        connectLatchRef.getAndSet(null)?.countDown()
     }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
         instance = this
+        connectLatchRef.getAndSet(null)?.countDown()
     }
 
     override fun onListenerDisconnected() {
