@@ -42,6 +42,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -127,11 +128,8 @@ fun TerminalScreen(
     var scaleFactor by remember { mutableFloatStateOf(1f) }
 
     var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }
-    var renderedPtyId by remember { mutableStateOf<String?>(null) }
-    var renderedLength by remember { mutableIntStateOf(0) }
 
     val activePtyId = state.activePtyId
-    val rawOutput = activePtyId?.let { state.ptyOutputs[it] }.orEmpty()
 
     val sessionClient = remember(context) {
         object : TerminalSessionClient {
@@ -179,8 +177,13 @@ fun TerminalScreen(
         }
     }
 
-    val termuxSession = remember {
-        TerminalSession("", "", emptyArray(), emptyArray(), 4000, sessionClient).apply {
+    // Per-PTY TerminalSession cache so TUI apps (opencode CLI, vim, htop) NEVER get reset mid-session
+    val sessionsMap = remember { mutableMapOf<String, TerminalSession>() }
+    val lastAppliedSeq = remember { mutableMapOf<String, Long>() }
+
+    fun getOrCreateSession(ptyId: String): TerminalSession {
+        sessionsMap[ptyId]?.let { return it }
+        val session = TerminalSession("", "", emptyArray(), emptyArray(), 4000, sessionClient).apply {
             setRemoteBridge(object : TerminalSession.RemoteBridge {
                 override fun onWrite(data: ByteArray, offset: Int, count: Int) {
                     val text = String(data, offset, count, StandardCharsets.UTF_8)
@@ -192,14 +195,66 @@ fun TerminalScreen(
                 }
             })
         }
+        val seq = vm.getPtyChunkSeq(ptyId)
+        val initialText = vm.state.value.ptyOutputs[ptyId].orEmpty()
+        if (initialText.isNotEmpty()) {
+            session.appendRemoteText(initialText)
+        }
+        lastAppliedSeq[ptyId] = seq
+        sessionsMap[ptyId] = session
+        return session
     }
 
-    DisposableEffect(termuxSession) {
-        onDispose { termuxSession.finishIfRunning() }
+    val activeSession = remember(activePtyId) { activePtyId?.let { getOrCreateSession(it) } }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            sessionsMap.values.forEach { it.finishIfRunning() }
+            sessionsMap.clear()
+            lastAppliedSeq.clear()
+        }
+    }
+
+    // Dispose cached TerminalSessions for closed tabs
+    LaunchedEffect(state.ptySessions) {
+        val aliveIds = state.ptySessions.map { it.id }.toSet()
+        val stale = sessionsMap.keys.filter { it !in aliveIds }
+        stale.forEach { id ->
+            sessionsMap.remove(id)?.finishIfRunning()
+            lastAppliedSeq.remove(id)
+        }
+    }
+
+    // Stream live PTY chunks directly to each tab's TerminalEmulator without ever slicing or resetting
+    LaunchedEffect(vm) {
+        vm.ptyLiveChunks.collect { (ptyId, seq, chunk) ->
+            val session = sessionsMap[ptyId] ?: return@collect
+            val prev = lastAppliedSeq[ptyId] ?: 0L
+            if (seq <= prev) return@collect
+            lastAppliedSeq[ptyId] = seq
+            session.appendRemoteText(chunk)
+        }
+    }
+
+    // Handle explicit Clear button resets
+    LaunchedEffect(vm) {
+        vm.ptyClearEvents.collect { ptyId ->
+            sessionsMap[ptyId]?.reset()
+        }
     }
 
     LaunchedEffect(Unit) {
         vm.ensureTerminalReady()
+    }
+
+    // Automatically focus TerminalView & open soft keyboard when opening Terminal, creating a session, or switching tabs
+    LaunchedEffect(activePtyId, terminalViewRef) {
+        val tv = terminalViewRef ?: return@LaunchedEffect
+        if (activePtyId == null) return@LaunchedEffect
+        kotlinx.coroutines.delay(120)
+        tv.requestFocus()
+        val imm = tv.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(tv, InputMethodManager.SHOW_IMPLICIT)
     }
 
     // Automatically hide soft keyboard whenever all terminal sessions are closed (e.g. after typing `exit`)
@@ -209,20 +264,6 @@ fun TerminalScreen(
             keyboardController?.hide()
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             imm?.hideSoftInputFromWindow((terminalViewRef ?: hostView).windowToken, 0)
-        }
-    }
-
-    // Stream incremental chunks or full reset into native Termux TerminalEmulator
-    LaunchedEffect(activePtyId, rawOutput) {
-        if (activePtyId == null) return@LaunchedEffect
-        if (renderedPtyId != activePtyId || rawOutput.length < renderedLength) {
-            termuxSession.resetAndWriteRemoteText(rawOutput)
-            renderedPtyId = activePtyId
-            renderedLength = rawOutput.length
-        } else if (rawOutput.length > renderedLength) {
-            val delta = rawOutput.substring(renderedLength)
-            termuxSession.appendRemoteText(delta)
-            renderedLength = rawOutput.length
         }
     }
 
@@ -400,6 +441,24 @@ fun TerminalScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // Back button returning to the previous screen (Chat, Settings, etc.)
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(TermKeyBg)
+                    .clickable {
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                        imm?.hideSoftInputFromWindow((terminalViewRef ?: hostView).windowToken, 0)
+                        vm.navigateBackFromTerminal()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color(0xFFB1BAC4), modifier = Modifier.size(16.dp))
+            }
+
             // Sessions count badge ([1/1])
             Row(
                 modifier = Modifier
@@ -457,8 +516,6 @@ fun TerminalScreen(
                     .background(TermKeyBg)
                     .clickable {
                         vm.clearActivePtyOutput()
-                        termuxSession.reset()
-                        renderedLength = 0
                     },
                 contentAlignment = Alignment.Center,
             ) {
@@ -519,12 +576,16 @@ fun TerminalScreen(
                         keepScreenOn = true
                         isFocusable = true
                         isFocusableInTouchMode = true
-                        attachSession(termuxSession)
+                        activeSession?.let { attachSession(it) }
                         terminalViewRef = this
                     }
                 },
                 update = { tv ->
                     terminalViewRef = tv
+                    if (activeSession != null && tv.currentSession !== activeSession) {
+                        tv.attachSession(activeSession)
+                        tv.onScreenUpdated()
+                    }
                     if (lastAppliedTextSizePx != textSizePx) {
                         tv.setTextSize(textSizePx)
                         lastAppliedTextSizePx = textSizePx

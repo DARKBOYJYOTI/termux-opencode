@@ -482,6 +482,12 @@ fun SettingsScreen(
                                     )
                                 }
                                 SettingsHubRow(
+                                    title = "Appearance & Feedback",
+                                    subtitle = "Theme mode, color palette, haptics & alerts",
+                                    onClick = { activeSubPage = SettingsSubPage.APPEARANCE },
+                                )
+                                HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 16.dp))
+                                SettingsHubRow(
                                     title = "Voice & Speech",
                                     subtitle = voiceSub,
                                     onClick = { activeSubPage = SettingsSubPage.VOICE },
@@ -496,12 +502,6 @@ fun SettingsScreen(
                                     title = "Providers & Advanced",
                                     subtitle = provSub,
                                     onClick = { activeSubPage = SettingsSubPage.PROVIDERS },
-                                )
-                                HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 16.dp))
-                                SettingsHubRow(
-                                    title = "Appearance & Feedback",
-                                    subtitle = "Theme mode, color palette, haptics & alerts",
-                                    onClick = { activeSubPage = SettingsSubPage.APPEARANCE },
                                 )
                                 HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 16.dp))
                                 val ppkHubOk = phantomInfo.status != com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE
