@@ -45,6 +45,7 @@ enum class AndroidPermKind {
     WRITE_SETTINGS,
     NOTIFICATION_POLICY,
     NOTIFICATION_LISTENER,
+    SHIZUKU,
 }
 
 enum class AiCapability(

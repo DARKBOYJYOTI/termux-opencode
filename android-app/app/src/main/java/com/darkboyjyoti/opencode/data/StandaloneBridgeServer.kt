@@ -193,6 +193,7 @@ class StandaloneBridgeServer(private val context: Context) {
                     pathOnly == "/calendar" && method == "POST" -> handleCalendarAdd(s, q, bodyText)
                     pathOnly == "/dnd" -> handleDnd(s, q)
                     pathOnly == "/termux" -> handleTermuxRun(s, q, bodyText)
+                    pathOnly == "/shizuku" -> handleShizukuRun(s, q, bodyText)
                     pathOnly == "/notifs" -> handleNotifsRead(s, q)
                     pathOnly == "/notif-reply" -> handleNotifReply(s, q, bodyText)
                     pathOnly == "/notif-action" -> handleNotifAction(s, q, bodyText)
