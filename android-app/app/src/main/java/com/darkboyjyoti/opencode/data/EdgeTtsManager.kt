@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -16,13 +17,18 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -54,6 +60,7 @@ object EdgeTtsManager {
     private const val KEY_VOICE = "tts_voice"
     private const val KEY_AUTO_SPEAK = "tts_auto_speak"
 
+    const val ENGINE_GEMINI = "gemini"
     const val ENGINE_EDGE = "edge"
     const val ENGINE_ANDROID = "android"
 
@@ -114,17 +121,21 @@ object EdgeTtsManager {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             _engine.value = prefs.getString(KEY_ENGINE, ENGINE_EDGE) ?: ENGINE_EDGE
             _preferredVoice.value = prefs.getString(KEY_VOICE, "").orEmpty()
-            _autoSpeakEnabled.value = prefs.getBoolean(KEY_AUTO_SPEAK, false)
+            // Always start disabled on fresh app launch / new chat — user enables per chat
+            _autoSpeakEnabled.value = false
             initialized = true
         }
     }
 
     fun setAutoSpeakEnabled(context: Context, enabled: Boolean) {
         init(context)
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_AUTO_SPEAK, enabled).apply()
         _autoSpeakEnabled.value = enabled
         if (!enabled) stop()
+    }
+
+    fun resetAutoSpeakForNewChat() {
+        _autoSpeakEnabled.value = false
+        stop()
     }
 
     fun getEngine(context: Context): String {
@@ -134,7 +145,11 @@ object EdgeTtsManager {
 
     fun setEngine(context: Context, engine: String) {
         init(context)
-        val clean = if (engine == ENGINE_ANDROID) ENGINE_ANDROID else ENGINE_EDGE
+        val clean = when (engine) {
+            ENGINE_GEMINI -> ENGINE_GEMINI
+            ENGINE_ANDROID -> ENGINE_ANDROID
+            else -> ENGINE_EDGE
+        }
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_ENGINE, clean).apply()
         _engine.value = clean
@@ -307,12 +322,54 @@ object EdgeTtsManager {
         trackId: String? = null,
     ): Result<String> {
         init(context)
+        VoiceInputManager.init(context)
         if (segments.isEmpty()) return Result.failure(IllegalArgumentException("Empty segments"))
         val combinedText = segments.joinToString(" ") { it.text }
         val resolvedVoice = resolveVoice(combinedText, voiceOrLocaleOverride, _preferredVoice.value)
-        val useEdge = _engine.value == ENGINE_EDGE
 
-        if (useEdge) {
+        // 1) Try Gemini TTS first when ENGINE_GEMINI is selected and a Gemini API key is configured
+        val geminiKey = VoiceInputManager.geminiApiKey.value.trim()
+        if (_engine.value == ENGINE_GEMINI && geminiKey.isNotBlank()) {
+            val ttsModel = VoiceInputManager.geminiTtsModel.value.ifBlank {
+                VoiceInputManager.geminiTtsModels.value.firstOrNull() ?: VoiceInputManager.FALLBACK_GEMINI_TTS_MODEL
+            }
+            val ttsVoice = VoiceInputManager.geminiTtsVoice.value.ifBlank { VoiceInputManager.DEFAULT_GEMINI_TTS_VOICE }
+            var geminiOk = true
+            for ((idx, seg) in segments.withIndex()) {
+                if (trackId != null && _speakingId.value != trackId) return Result.success("Stopped")
+                val prosody = EmotionAnalyzer.getSettings(seg.emotion, seg.intensity, seg.pauseMs)
+                val chunks = splitIntoChunks(seg.text, maxLen = 850)
+                for (chunk in chunks) {
+                    if (trackId != null && _speakingId.value != trackId) return Result.success("Stopped")
+                    val wavBytes = synthesizeGeminiWav(
+                        apiKey = geminiKey,
+                        model = ttsModel,
+                        voice = ttsVoice,
+                        text = chunk,
+                        emotion = seg.emotion,
+                    )
+                    if (wavBytes != null && wavBytes.isNotEmpty()) {
+                        if (trackId != null) _isLoading.value = false
+                        playAudioBlocking(context, wavBytes, ".wav", trackId)
+                    } else {
+                        geminiOk = false
+                        break
+                    }
+                }
+                if (!geminiOk) break
+                if (idx < segments.lastIndex && prosody.pauseMs > 0) {
+                    if (trackId != null && _speakingId.value != trackId) return Result.success("Stopped")
+                    runCatching { Thread.sleep(prosody.pauseMs.toLong()) }
+                }
+            }
+            if (geminiOk) {
+                val summary = segments.map { it.emotion }.distinct().joinToString(",")
+                return Result.success("Spoken via Gemini TTS ($ttsModel · $ttsVoice · $summary)")
+            }
+        }
+
+        // 2) Edge Neural TTS (primary when ENGINE_EDGE, or automatic fallback if Gemini TTS failed)
+        if (_engine.value != ENGINE_ANDROID) {
             var allOk = true
             for ((idx, seg) in segments.withIndex()) {
                 if (trackId != null && _speakingId.value != trackId) return Result.success("Stopped")
@@ -347,10 +404,174 @@ object EdgeTtsManager {
             }
         }
 
-        // Automatic fallback to Android built-in offline TextToSpeech
+        // 3) Automatic fallback to Android built-in offline TextToSpeech
         if (trackId != null) _isLoading.value = false
         val fallbackLocale = localeFromVoiceOrText(resolvedVoice, combinedText)
         return speakAndroidOfflineBlocking(context, combinedText, fallbackLocale, 1.0f, 1.0f, trackId)
+    }
+
+    private fun emotionToGeminiStyle(emotion: String): String = when (emotion.lowercase()) {
+        "happy", "joyful", "cheerful" -> "cheerful, warm, and upbeat"
+        "excited", "enthusiastic" -> "energetic, excited, and expressive"
+        "sad", "melancholy" -> "soft, gentle, and slightly somber"
+        "angry", "frustrated" -> "firm, intense, and emphatic"
+        "anxious", "worried", "nervous" -> "urgent, concerned, and slightly tense"
+        "calm", "relaxed", "soothing" -> "calm, steady, and soothing"
+        "empathetic", "caring", "warm" -> "warm, empathetic, and comforting"
+        "curious", "inquisitive" -> "curious, engaged, and conversational"
+        "surprised", "amazed" -> "surprised, lively, and expressive"
+        "whisper", "secretive" -> "soft, hushed, and intimate"
+        "serious", "formal" -> "clear, composed, and professional"
+        "playful", "humorous", "sarcastic" -> "playful, light-hearted, and witty"
+        "confident", "proud" -> "confident, clear, and assured"
+        else -> "natural, clear, and conversational"
+    }
+
+    private fun synthesizeGeminiWav(
+        apiKey: String,
+        model: String,
+        voice: String,
+        text: String,
+        emotion: String,
+    ): ByteArray? {
+        val style = emotionToGeminiStyle(emotion)
+        val lower = model.lowercase()
+        val useInteractions = lower.contains("3.8") || lower.contains("4-") || !lower.contains("2.5") && !lower.contains("3.1")
+        return runCatching {
+            if (useInteractions) {
+                val payload = buildJsonObject {
+                    put("model", JsonPrimitive(model))
+                    put("input", buildJsonArray {
+                        add(buildJsonObject {
+                            put("type", JsonPrimitive("user_input"))
+                            put("content", buildJsonArray {
+                                add(buildJsonObject {
+                                    put("type", JsonPrimitive("text"))
+                                    put("text", JsonPrimitive(text))
+                                    put("annotations", buildJsonArray {
+                                        add(buildJsonObject {
+                                            put("type", JsonPrimitive("speech_metadata"))
+                                            put("style", JsonPrimitive(style))
+                                        })
+                                    })
+                                })
+                            })
+                        })
+                    })
+                    put("response_format", buildJsonObject {
+                        put("type", JsonPrimitive("audio"))
+                        put("mime_type", JsonPrimitive("audio/wav"))
+                    })
+                    put("generation_config", buildJsonObject {
+                        put("speech_config", buildJsonArray {
+                            add(buildJsonObject {
+                                put("voice", JsonPrimitive(voice))
+                            })
+                        })
+                    })
+                }.toString()
+
+                val req = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/interactions")
+                    .header("x-goog-api-key", apiKey)
+                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body?.string().orEmpty()
+                    val root = Json { ignoreUnknownKeys = true }.parseToJsonElement(body).jsonObject
+                    // Search steps[].content[].data or outputs[].data
+                    val b64 = root["steps"]?.jsonArray?.flatMap { step ->
+                        step.jsonObject["content"]?.jsonArray.orEmpty()
+                    }?.lastOrNull { it.jsonObject["data"] != null }
+                        ?.jsonObject?.get("data")?.jsonPrimitive?.content
+                        ?: root["outputs"]?.jsonArray
+                            ?.lastOrNull { it.jsonObject["data"] != null }
+                            ?.jsonObject?.get("data")?.jsonPrimitive?.content
+                        ?: return@use null
+                    Base64.decode(b64, Base64.DEFAULT)
+                }
+            } else {
+                // Legacy Gemini 2.5 / 3.1 TTS via v1beta :generateContent
+                val payload = buildJsonObject {
+                    put("contents", buildJsonArray {
+                        add(buildJsonObject {
+                            put("parts", buildJsonArray {
+                                add(buildJsonObject { put("text", JsonPrimitive("Speak in a $style tone: $text")) })
+                            })
+                        })
+                    })
+                    put("generationConfig", buildJsonObject {
+                        put("responseModalities", buildJsonArray { add(JsonPrimitive("AUDIO")) })
+                        put("speechConfig", buildJsonObject {
+                            put("voiceConfig", buildJsonObject {
+                                put("prebuiltVoiceConfig", buildJsonObject {
+                                    put("voiceName", JsonPrimitive(voice))
+                                })
+                            })
+                        })
+                    })
+                }.toString()
+
+                val req = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
+                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body?.string().orEmpty()
+                    val root = Json { ignoreUnknownKeys = true }.parseToJsonElement(body).jsonObject
+                    val inlineObj = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                        ?.get("content")?.jsonObject?.get("parts")?.jsonArray?.firstOrNull()?.jsonObject
+                        ?.get("inlineData")?.jsonObject
+                        ?: return@use null
+                    val b64 = inlineObj["data"]?.jsonPrimitive?.content ?: return@use null
+                    val mime = inlineObj["mimeType"]?.jsonPrimitive?.content.orEmpty().lowercase()
+                    val raw = Base64.decode(b64, Base64.DEFAULT)
+                    if (mime.contains("wav")) raw else wrapPcmAsWav(raw, 24000, 1, 16)
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun wrapPcmAsWav(pcm: ByteArray, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
+        val totalAudioLen = pcm.size.toLong()
+        val totalDataLen = totalAudioLen + 36
+        val byteRate = sampleRate * channels * bitsPerSample / 8L
+        val blockAlign = (channels * bitsPerSample / 8).toShort()
+        val header = ByteArray(44)
+        header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte()
+        header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
+        header[4] = (totalDataLen and 0xff).toByte()
+        header[5] = ((totalDataLen shr 8) and 0xff).toByte()
+        header[6] = ((totalDataLen shr 16) and 0xff).toByte()
+        header[7] = ((totalDataLen shr 24) and 0xff).toByte()
+        header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte()
+        header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
+        header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte()
+        header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
+        header[16] = 16; header[20] = 1
+        header[22] = channels.toByte()
+        header[24] = (sampleRate and 0xff).toByte()
+        header[25] = ((sampleRate shr 8) and 0xff).toByte()
+        header[26] = ((sampleRate shr 16) and 0xff).toByte()
+        header[27] = ((sampleRate shr 24) and 0xff).toByte()
+        header[28] = (byteRate and 0xff).toByte()
+        header[29] = ((byteRate shr 8) and 0xff).toByte()
+        header[30] = ((byteRate shr 16) and 0xff).toByte()
+        header[31] = ((byteRate shr 24) and 0xff).toByte()
+        header[32] = (blockAlign.toInt() and 0xff).toByte()
+        header[33] = ((blockAlign.toInt() shr 8) and 0xff).toByte()
+        header[34] = bitsPerSample.toByte()
+        header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte()
+        header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
+        header[40] = (totalAudioLen and 0xff).toByte()
+        header[41] = ((totalAudioLen shr 8) and 0xff).toByte()
+        header[42] = ((totalAudioLen shr 16) and 0xff).toByte()
+        header[43] = ((totalAudioLen shr 24) and 0xff).toByte()
+        return header + pcm
     }
 
     fun fetchVoicesList(filter: String = ""): Result<String> {
@@ -614,9 +835,13 @@ object EdgeTtsManager {
     }
 
     private fun playMp3Blocking(context: Context, mp3Bytes: ByteArray, trackId: String?) {
-        val tempFile = File(context.cacheDir, "edge_tts_${System.currentTimeMillis()}.mp3")
+        playAudioBlocking(context, mp3Bytes, ".mp3", trackId)
+    }
+
+    private fun playAudioBlocking(context: Context, audioBytes: ByteArray, extension: String, trackId: String?) {
+        val tempFile = File(context.cacheDir, "tts_audio_${System.currentTimeMillis()}$extension")
         try {
-            FileOutputStream(tempFile).use { it.write(mp3Bytes) }
+            FileOutputStream(tempFile).use { it.write(audioBytes) }
             val latch = CountDownLatch(1)
             val mp = MediaPlayer().apply {
                 setAudioAttributes(
