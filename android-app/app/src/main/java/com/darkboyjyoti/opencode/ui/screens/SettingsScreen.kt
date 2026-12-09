@@ -732,12 +732,7 @@ fun SettingsScreen(
                             LaunchedEffect(Unit) {
                                 com.darkboyjyoti.opencode.data.VoiceInputManager.init(ctx)
                                 com.darkboyjyoti.opencode.data.EdgeTtsManager.init(ctx)
-                                if (com.darkboyjyoti.opencode.data.VoiceInputManager.geminiApiKey.value.isNotBlank() &&
-                                    (com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModels.value.isEmpty() ||
-                                        com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsModels.value.isEmpty())
-                                ) {
-                                    com.darkboyjyoti.opencode.data.VoiceInputManager.fetchGeminiModels(ctx)
-                                }
+                                com.darkboyjyoti.opencode.data.VoiceInputManager.autoFetchIfNeeded(ctx)
                             }
                             val activeProvider by com.darkboyjyoti.opencode.data.VoiceInputManager.provider.collectAsState()
                             val savedGeminiKey by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiApiKey.collectAsState()

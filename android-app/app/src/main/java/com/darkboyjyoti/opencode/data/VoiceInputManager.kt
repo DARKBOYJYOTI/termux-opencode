@@ -132,7 +132,10 @@ object VoiceInputManager {
 
     @Volatile
     private var initialized = false
+    @Volatile
+    private var autoFetchedThisSession = false
     private val recordingActive = AtomicBoolean(false)
+    private val transcribeInFlight = AtomicBoolean(false)
     private val transcribeCancelled = AtomicBoolean(false)
     @Volatile
     private var activeTranscribeCall: Call? = null
@@ -265,6 +268,25 @@ object VoiceInputManager {
     // Backwards-compatible alias
     fun canUseGroqNow(context: Context): Boolean = canUseHoldToRecordNow(context)
 
+    fun onAppResumed() {
+        runCatching { http.connectionPool.evictAll() }
+    }
+
+    fun onAppBackgrounded() {
+        if (_isRecording.value || _isTranscribing.value || transcribeInFlight.get()) {
+            cancelTranscription()
+        }
+    }
+
+    fun autoFetchIfNeeded(context: Context) {
+        init(context)
+        if (autoFetchedThisSession) return
+        if (_geminiApiKey.value.isNotBlank() && (_geminiModels.value.isEmpty() || _geminiTtsModels.value.isEmpty())) {
+            autoFetchedThisSession = true
+            fetchGeminiModels(context)
+        }
+    }
+
     // ── Online Model Auto-Fetch (Gemini STT + Gemini TTS) ────────────────────
 
     fun fetchGeminiModels(context: Context, keyOverride: String? = null) {
@@ -381,7 +403,8 @@ object VoiceInputManager {
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
             ).coerceAtLeast(4096)
-            val ar = AudioRecord(
+
+            var ar = AudioRecord(
                 MediaRecorder.AudioSource.MIC,
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
@@ -390,7 +413,19 @@ object VoiceInputManager {
             )
             if (ar.state != AudioRecord.STATE_INITIALIZED) {
                 ar.release()
-                return false
+                // Brief retry for AudioFlinger mic focus after app resume from background
+                runCatching { Thread.sleep(120L) }
+                ar = AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 2,
+                )
+                if (ar.state != AudioRecord.STATE_INITIALIZED) {
+                    ar.release()
+                    return false
+                }
             }
 
             audioRecord = ar
@@ -466,6 +501,9 @@ object VoiceInputManager {
 
     suspend fun stopAndTranscribe(context: Context): TranscribeResult {
         init(context)
+        if (!transcribeInFlight.compareAndSet(false, true)) {
+            return TranscribeResult.Cancelled
+        }
         recordingActive.set(false)
         timerJob?.cancel()
         timerJob = null
@@ -485,17 +523,20 @@ object VoiceInputManager {
 
         if (audioFile == null || !audioFile.exists() || audioFile.length() < 4096L || elapsedMs < 350L) {
             runCatching { audioFile?.delete() }
+            transcribeInFlight.set(false)
             return TranscribeResult.Error("Hold mic longer to record")
         }
 
         if (!isOnline(context)) {
             runCatching { audioFile.delete() }
+            transcribeInFlight.set(false)
             return TranscribeResult.FallbackToAndroid("Offline — switched to Android voice")
         }
 
         val gemKey = _geminiApiKey.value.trim()
         if (gemKey.isBlank()) {
             runCatching { audioFile.delete() }
+            transcribeInFlight.set(false)
             return TranscribeResult.FallbackToAndroid("No Gemini API key set")
         }
 
@@ -507,7 +548,12 @@ object VoiceInputManager {
                 val gemModel = _geminiModel.value.ifBlank {
                     _geminiModels.value.firstOrNull() ?: FALLBACK_GEMINI_MODEL
                 }
-                val r = transcribeWithGemini(gemKey, gemModel, audioFile, lang)
+                var r = transcribeWithGemini(gemKey, gemModel, audioFile, lang)
+                // If backgrounded socket died (code == 0 transport error) and not cancelled, evict pool & retry once
+                if (r.code == 0 && !transcribeCancelled.get()) {
+                    runCatching { http.connectionPool.evictAll() }
+                    r = transcribeWithGemini(gemKey, gemModel, audioFile, lang)
+                }
                 if (transcribeCancelled.get()) {
                     return@withContext TranscribeResult.Cancelled
                 }
@@ -520,6 +566,7 @@ object VoiceInputManager {
         } finally {
             activeTranscribeCall = null
             _isTranscribing.value = false
+            transcribeInFlight.set(false)
             runCatching { audioFile.delete() }
         }
     }

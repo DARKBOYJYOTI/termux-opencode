@@ -1989,6 +1989,7 @@ fun ChatScreen(
 
                                             val pressMs = System.currentTimeMillis()
                                             val startX = down.position.x
+                                            down.consume()
                                             var cancelledBySlide = false
                                             micSlideDragPx = 0f
 
@@ -1997,8 +1998,10 @@ fun ChatScreen(
                                                 val change = event.changes.firstOrNull { it.id == down.id }
                                                     ?: event.changes.firstOrNull()
                                                 if (change == null || !change.pressed) {
+                                                    change?.consume()
                                                     break
                                                 }
+                                                change.consume()
                                                 val dx = change.position.x - startX
                                                 micSlideDragPx = dx.coerceAtMost(0f)
                                                 if (dx < -cancelThresholdPx) {

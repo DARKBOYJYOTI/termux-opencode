@@ -138,6 +138,10 @@ object EdgeTtsManager {
         stop()
     }
 
+    fun onAppResumed() {
+        runCatching { http.connectionPool.evictAll() }
+    }
+
     fun getEngine(context: Context): String {
         init(context)
         return _engine.value
@@ -328,43 +332,39 @@ object EdgeTtsManager {
         val resolvedVoice = resolveVoice(combinedText, voiceOrLocaleOverride, _preferredVoice.value)
 
         // 1) Try Gemini TTS first when ENGINE_GEMINI is selected and a Gemini API key is configured
+        //    Merge segments into ONE single request per reply so we never burn multiple Gemini RPM/RPD calls per message!
         val geminiKey = VoiceInputManager.geminiApiKey.value.trim()
         if (_engine.value == ENGINE_GEMINI && geminiKey.isNotBlank()) {
             val ttsModel = VoiceInputManager.geminiTtsModel.value.ifBlank {
                 VoiceInputManager.geminiTtsModels.value.firstOrNull() ?: VoiceInputManager.FALLBACK_GEMINI_TTS_MODEL
             }
             val ttsVoice = VoiceInputManager.geminiTtsVoice.value.ifBlank { VoiceInputManager.DEFAULT_GEMINI_TTS_VOICE }
+            val dominantEmotion = segments
+                .groupingBy { it.emotion }
+                .eachCount()
+                .maxByOrNull { it.value }
+                ?.key ?: "natural"
+            val singlePassChunks = splitIntoChunks(combinedText, maxLen = 3500)
             var geminiOk = true
-            for ((idx, seg) in segments.withIndex()) {
+            for (chunk in singlePassChunks) {
                 if (trackId != null && _speakingId.value != trackId) return Result.success("Stopped")
-                val prosody = EmotionAnalyzer.getSettings(seg.emotion, seg.intensity, seg.pauseMs)
-                val chunks = splitIntoChunks(seg.text, maxLen = 850)
-                for (chunk in chunks) {
-                    if (trackId != null && _speakingId.value != trackId) return Result.success("Stopped")
-                    val wavBytes = synthesizeGeminiWav(
-                        apiKey = geminiKey,
-                        model = ttsModel,
-                        voice = ttsVoice,
-                        text = chunk,
-                        emotion = seg.emotion,
-                    )
-                    if (wavBytes != null && wavBytes.isNotEmpty()) {
-                        if (trackId != null) _isLoading.value = false
-                        playAudioBlocking(context, wavBytes, ".wav", trackId)
-                    } else {
-                        geminiOk = false
-                        break
-                    }
-                }
-                if (!geminiOk) break
-                if (idx < segments.lastIndex && prosody.pauseMs > 0) {
-                    if (trackId != null && _speakingId.value != trackId) return Result.success("Stopped")
-                    runCatching { Thread.sleep(prosody.pauseMs.toLong()) }
+                val wavBytes = synthesizeGeminiWav(
+                    apiKey = geminiKey,
+                    model = ttsModel,
+                    voice = ttsVoice,
+                    text = chunk,
+                    emotion = dominantEmotion,
+                )
+                if (wavBytes != null && wavBytes.isNotEmpty()) {
+                    if (trackId != null) _isLoading.value = false
+                    playAudioBlocking(context, wavBytes, ".wav", trackId)
+                } else {
+                    geminiOk = false
+                    break
                 }
             }
             if (geminiOk) {
-                val summary = segments.map { it.emotion }.distinct().joinToString(",")
-                return Result.success("Spoken via Gemini TTS ($ttsModel · $ttsVoice · $summary)")
+                return Result.success("Spoken via Gemini TTS ($ttsModel · $ttsVoice · $dominantEmotion)")
             }
         }
 
@@ -427,6 +427,16 @@ object EdgeTtsManager {
         else -> "natural, clear, and conversational"
     }
 
+    private fun executeWithSocketRetry(req: Request): Response? {
+        return try {
+            http.newCall(req).execute()
+        } catch (_: java.io.IOException) {
+            // Transport error (e.g. stale socket after app minimize) — evict pool and retry once
+            runCatching { http.connectionPool.evictAll() }
+            runCatching { http.newCall(req).execute() }.getOrNull()
+        }
+    }
+
     private fun synthesizeGeminiWav(
         apiKey: String,
         model: String,
@@ -477,7 +487,7 @@ object EdgeTtsManager {
                     .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
 
-                http.newCall(req).execute().use { resp ->
+                executeWithSocketRetry(req)?.use { resp ->
                     if (!resp.isSuccessful) return@use null
                     val body = resp.body?.string().orEmpty()
                     val root = Json { ignoreUnknownKeys = true }.parseToJsonElement(body).jsonObject
@@ -519,7 +529,7 @@ object EdgeTtsManager {
                     .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
 
-                http.newCall(req).execute().use { resp ->
+                executeWithSocketRetry(req)?.use { resp ->
                     if (!resp.isSuccessful) return@use null
                     val body = resp.body?.string().orEmpty()
                     val root = Json { ignoreUnknownKeys = true }.parseToJsonElement(body).jsonObject
