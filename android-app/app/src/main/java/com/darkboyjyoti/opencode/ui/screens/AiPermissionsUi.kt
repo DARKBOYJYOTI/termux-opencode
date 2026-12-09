@@ -279,6 +279,9 @@ fun AndroidPermissionOnboardingDialog(
             Button(onClick = onAllow) {
                 val label = when {
                     permanentlyDenied -> "Open Settings"
+                    capability.androidPermKind == AndroidPermKind.SHIZUKU -> {
+                        if (com.darkboyjyoti.opencode.shizuku.ShizukuBridge.isBinderAlive()) "Grant Shizuku" else "Open Shizuku"
+                    }
                     capability.androidPermKind == AndroidPermKind.MANAGE_STORAGE ||
                         capability.androidPermKind == AndroidPermKind.WRITE_SETTINGS ||
                         capability.androidPermKind == AndroidPermKind.NOTIFICATION_POLICY ||
@@ -525,12 +528,42 @@ fun AiPermissionsModal(
                                     ) {
                                         Icon(Icons.Rounded.Lock, null, tint = AmberWarn, modifier = Modifier.size(14.dp))
                                         Text(
-                                            text = "Android OS permission not granted — Tap to grant",
+                                            text = if (cap.androidPermKind == AndroidPermKind.SHIZUKU) {
+                                                if (com.darkboyjyoti.opencode.shizuku.ShizukuBridge.isBinderAlive()) {
+                                                    "Shizuku permission not granted — Tap to grant"
+                                                } else {
+                                                    "Shizuku service not running — Tap to open Shizuku"
+                                                }
+                                            } else {
+                                                "Android OS permission not granted — Tap to grant"
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Medium,
                                             color = AmberWarn,
                                         )
                                     }
+                                }
+                            }
+
+                            if (cap == AiCapability.SHIZUKU_SHELL) {
+                                val shizukuStatus = remember(osPermTick) {
+                                    com.darkboyjyoti.opencode.shizuku.ShizukuBridge.statusLabel(ctx)
+                                }
+                                val shizukuReady = remember(osPermTick) {
+                                    com.darkboyjyoti.opencode.shizuku.ShizukuBridge.hasPermission()
+                                }
+                                val statusColor = if (shizukuReady) EmeraldOk else AmberWarn
+                                Surface(
+                                    color = statusColor.copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "Status: $shizukuStatus",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = statusColor,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
                                 }
                             }
 
@@ -583,126 +616,11 @@ fun AiPermissionsModal(
                             }
 
                             if (cap == AiCapability.TTS && current != PermissionPolicy.DENY) {
-                                LaunchedEffect(Unit) { com.darkboyjyoti.opencode.data.EdgeTtsManager.init(ctx) }
-                                val ttsEngine by com.darkboyjyoti.opencode.data.EdgeTtsManager.engine.collectAsStateWithLifecycle()
-                                val prefVoice by com.darkboyjyoti.opencode.data.EdgeTtsManager.preferredVoice.collectAsStateWithLifecycle()
-                                var voiceDraft by remember(prefVoice) { mutableStateOf(prefVoice) }
-
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = "Voice Engine (auto-falls back to Android offline when offline)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        listOf(
-                                            com.darkboyjyoti.opencode.data.EdgeTtsManager.ENGINE_EDGE to "Microsoft Neural (Free)",
-                                            com.darkboyjyoti.opencode.data.EdgeTtsManager.ENGINE_ANDROID to "Android Offline",
-                                        ).forEach { (engId, label) ->
-                                            val sel = ttsEngine == engId
-                                            Surface(
-                                                color = if (sel) colors.primaryContainer else colors.background,
-                                                shape = RoundedCornerShape(8.dp),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .border(
-                                                        1.dp,
-                                                        if (sel) colors.primary else colors.outline,
-                                                        RoundedCornerShape(8.dp),
-                                                    )
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .clickable {
-                                                        com.darkboyjyoti.opencode.data.EdgeTtsManager.setEngine(ctx, engId)
-                                                    },
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier.padding(vertical = 6.dp),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Text(
-                                                        text = label,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                                        color = if (sel) colors.primary else colors.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    Text(
-                                        text = "Default Voice (Auto detects English / Bengali / Hindi)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        com.darkboyjyoti.opencode.data.EdgeTtsManager.QUICK_VOICE_PRESETS.forEach { preset ->
-                                            val isPicked = prefVoice.equals(preset.id, ignoreCase = true)
-                                            Surface(
-                                                color = if (isPicked) colors.primaryContainer else colors.background,
-                                                shape = RoundedCornerShape(8.dp),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .border(
-                                                        1.dp,
-                                                        if (isPicked) colors.primary else colors.outline,
-                                                        RoundedCornerShape(8.dp),
-                                                    )
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .clickable {
-                                                        voiceDraft = preset.id
-                                                        com.darkboyjyoti.opencode.data.EdgeTtsManager.setPreferredVoice(ctx, preset.id)
-                                                    },
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier.padding(vertical = 5.dp),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Text(
-                                                        text = preset.label,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = if (isPicked) FontWeight.SemiBold else FontWeight.Normal,
-                                                        color = if (isPicked) colors.primary else colors.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        OutlinedTextField(
-                                            value = voiceDraft,
-                                            onValueChange = { voiceDraft = it },
-                                            placeholder = { Text("Custom voice e.g. bn-BD-PradeepNeural", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                            singleLine = true,
-                                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Button(
-                                            onClick = {
-                                                com.darkboyjyoti.opencode.data.EdgeTtsManager.setPreferredVoice(ctx, voiceDraft)
-                                                android.widget.Toast.makeText(
-                                                    ctx,
-                                                    if (voiceDraft.isBlank()) "Voice set to Auto-Detect" else "Voice saved: ${voiceDraft.trim()}",
-                                                    android.widget.Toast.LENGTH_SHORT,
-                                                ).show()
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                        ) { Text("Set") }
-                                    }
-                                }
+                                Text(
+                                    text = "Voice engine & voices are configured in Settings → Voice & Speech.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant,
+                                )
                             }
                         }
                     }
@@ -763,6 +681,28 @@ fun AiPermissionsModal(
                             Uri.fromParts("package", ctx.packageName, null),
                         )
                         runCatching { ctx.startActivity(intent) }
+                    }
+                    cap.androidPermKind == AndroidPermKind.SHIZUKU -> {
+                        if (com.darkboyjyoti.opencode.shizuku.ShizukuBridge.isBinderAlive()) {
+                            com.darkboyjyoti.opencode.shizuku.ShizukuBridge.requestPermission { granted ->
+                                osPermTick++
+                                if (granted) {
+                                    AiPermissionManager.setPolicy(ctx, cap, desiredPolicy)
+                                    android.widget.Toast.makeText(ctx, "Shizuku permission granted", android.widget.Toast.LENGTH_SHORT).show()
+                                } else {
+                                    android.widget.Toast.makeText(ctx, "Shizuku permission denied", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            onboardingTarget = null
+                        } else {
+                            onboardingTarget = null
+                            val opened = com.darkboyjyoti.opencode.shizuku.ShizukuBridge.openManagerApp(ctx)
+                            android.widget.Toast.makeText(
+                                ctx,
+                                if (opened) "Start Shizuku service first, then return to grant permission" else "Install and start Shizuku or Shizuku+ first",
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        }
                     }
                     cap.androidPermKind == AndroidPermKind.RUNTIME && cap.androidPermName != null -> {
                         runtimePermLauncher.launch(cap.androidPermName)

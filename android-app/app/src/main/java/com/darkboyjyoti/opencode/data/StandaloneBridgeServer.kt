@@ -1002,6 +1002,31 @@ class StandaloneBridgeServer(private val context: Context) {
         writeResponse(s, if (exitCode == 0) 200 else 500, combined.ifBlank { "Exit code: $exitCode" })
     }
 
+    private fun handleShizukuRun(s: Socket, q: Map<String, String>, bodyText: String) {
+        val cmd = (q["cmd"]?.takeIf { it.isNotBlank() } ?: bodyText).trim()
+        if (cmd.isBlank()) {
+            writeResponse(s, 400, "Missing shell command")
+            return
+        }
+        val timeoutSec = q["timeout"]?.toIntOrNull()?.coerceIn(1, 60) ?: 30
+        if (!com.darkboyjyoti.opencode.shizuku.ShizukuBridge.isInstalledOrRunning(context)) {
+            writeResponse(s, 412, "Shizuku / Shizuku+ is not installed on this device.")
+            return
+        }
+        if (!checkGate(s, AiCapability.SHIZUKU_SHELL, "Run Shizuku Privileged Command", cmd, requireSystemPerm = true)) return
+        val res = com.darkboyjyoti.opencode.shizuku.ShizukuBridge.runShellCommand(
+            context = context,
+            command = cmd,
+            timeoutSec = timeoutSec,
+        )
+        if (res.isFailure) {
+            writeResponse(s, 500, res.exceptionOrNull()?.message ?: "Shizuku command failed")
+            return
+        }
+        val (exitCode, output) = res.getOrThrow()
+        writeResponse(s, if (exitCode == 0) 200 else 500, output.ifBlank { "Exit code: $exitCode" })
+    }
+
     private fun handleNotifsRead(s: Socket, q: Map<String, String>) {
         val filter = q["q"]?.trim().orEmpty()
         val limit = q["limit"]?.toIntOrNull()?.coerceIn(1, 50) ?: 25

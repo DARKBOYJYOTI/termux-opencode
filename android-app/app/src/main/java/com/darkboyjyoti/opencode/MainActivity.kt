@@ -184,13 +184,16 @@ class MainActivity : ComponentActivity() {
             DisposableEffect(lifecycleOwner) {
                 val obs = LifecycleEventObserver { _, event ->
                     when (event) {
+                        Lifecycle.Event.ON_START -> vm.setForeground(true)
                         Lifecycle.Event.ON_RESUME -> {
                             vm.setForeground(true)
                             com.darkboyjyoti.opencode.data.VoiceInputManager.onAppResumed()
                             com.darkboyjyoti.opencode.data.EdgeTtsManager.onAppResumed()
                         }
-                        Lifecycle.Event.ON_PAUSE -> vm.setForeground(false)
-                        Lifecycle.Event.ON_STOP -> com.darkboyjyoti.opencode.data.VoiceInputManager.onAppBackgrounded()
+                        Lifecycle.Event.ON_STOP -> {
+                            vm.setForeground(false)
+                            com.darkboyjyoti.opencode.data.VoiceInputManager.onAppBackgrounded()
+                        }
                         else -> Unit
                     }
                 }

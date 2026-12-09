@@ -341,6 +341,17 @@ enum class AiCapability(
         onboardingTitle = "Allow Notification Replies & Actions?",
         onboardingMessage = "Enable OpenCode in Android's Notification Access settings so AI can send inline replies or trigger notification buttons when you approve each request.",
     ),
+    SHIZUKU_SHELL(
+        id = "shizuku_shell",
+        title = "Shizuku Privileged Shell",
+        description = "Execute privileged Android shell commands via Shizuku or Shizuku+ (ADB uid 2000 / Root uid 0). Extremely powerful — keep on Deny or Ask to review every command.",
+        cliHint = "android-shizuku <command>",
+        risk = PermissionRisk.HIGH,
+        defaultPolicy = PermissionPolicy.DENY,
+        androidPermKind = AndroidPermKind.SHIZUKU,
+        onboardingTitle = "Allow Shizuku Privileged Shell?",
+        onboardingMessage = "Grant Shizuku permission so AI can run privileged ADB/Root shell commands via Shizuku or Shizuku+ when you approve them. Keep policy on 'Ask' so every command requires your confirmation.",
+    ),
 }
 
 enum class ApprovalDecision {
@@ -515,6 +526,9 @@ object AiPermissionManager {
             }
             AndroidPermKind.NOTIFICATION_LISTENER -> {
                 StandaloneNotificationListener.isPermissionGranted(context)
+            }
+            AndroidPermKind.SHIZUKU -> {
+                com.darkboyjyoti.opencode.shizuku.ShizukuBridge.hasPermission()
             }
             AndroidPermKind.RUNTIME -> {
                 val perm = capability.androidPermName ?: return true

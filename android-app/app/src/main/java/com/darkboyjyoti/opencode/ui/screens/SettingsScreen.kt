@@ -1386,7 +1386,14 @@ fun SettingsScreen(
                                         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
                                             awm.isRequestPinAppWidgetSupported
                                         ) {
-                                            awm.requestPinAppWidget(provider, null, null)
+                                            val requested = runCatching {
+                                                awm.requestPinAppWidget(provider, null, null)
+                                            }.getOrDefault(false)
+                                            if (!requested) {
+                                                vm.showToast("Long-press Home Screen → Widgets → OpenCode Quick Chat")
+                                            } else {
+                                                vm.showToast("If no popup appears on MIUI/HyperOS, add via Home Screen → Widgets → OpenCode Quick Chat")
+                                            }
                                         } else {
                                             vm.showToast("Long-press Home Screen → Widgets → OpenCode Quick Chat")
                                         }

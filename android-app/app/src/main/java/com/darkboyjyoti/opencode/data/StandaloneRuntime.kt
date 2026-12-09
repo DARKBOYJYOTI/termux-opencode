@@ -802,6 +802,16 @@ _bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/term
         )
 
         writeBin(
+            "android-shizuku",
+            """#!/bin/sh
+[ -z "${'$'}1" ] && { echo "Usage: android-shizuku <privileged-shell-command>" >&2; exit 1; }
+$guard
+$curlHelper
+_bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/shizuku"
+"""
+        )
+
+        writeBin(
             "android-notifs",
             """#!/bin/sh
 $guard

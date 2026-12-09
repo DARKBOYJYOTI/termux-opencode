@@ -146,50 +146,36 @@ data class AppUiState(
     val isBlankChat: Boolean
         get() = currentSession == null || (messages.isEmpty() && streamingText.isEmpty() && streamingReasoning.isEmpty() && !isSending)
 
-    val resolvedModelLabel: String
-        get() {
-            fun matchAvailable(rawId: String?, rawProvider: String? = null): String? {
-                val id = rawId?.takeIf { it.isNotBlank() && !it.equals("default", true) } ?: return null
-                if (models.isEmpty()) return id
-                val matched = models.find { it.id == id && (rawProvider == null || it.providerID == rawProvider) }
-                    ?: models.find { it.id == id }
-                    ?: models.find { it.modelID == id && (rawProvider == null || it.providerID == rawProvider) }
-                    ?: models.find { it.modelID == id }
-                    ?: return null
-                return matched.name.ifBlank { id }
-            }
-            matchAvailable(currentSession?.model?.id, currentSession?.model?.providerID)?.let { return it }
-            val fromLastMsg = messages.lastOrNull { it.type == "assistant" && !it.modelId.isNullOrBlank() }?.modelId
-            matchAvailable(fromLastMsg)?.let { return it }
-            val activeAgentId = currentSession?.agent ?: "build"
-            val fromAgent = agents.find { it.id == activeAgentId }?.model
-            matchAvailable(fromAgent?.id, fromAgent?.providerID)?.let { return it }
-            if (defaultModel != null) {
-                return defaultModel.name.ifBlank { defaultModel.id }
-            }
-            val fromConfig = defaultModelId?.takeIf { it.isNotBlank() }
-            if (fromConfig != null) {
-                val matched = models.find { it.id == fromConfig } ?: models.find { it.modelID == fromConfig }
-                return matched?.name?.ifBlank { fromConfig } ?: fromConfig
-            }
-            return models.firstOrNull()?.let { it.name.ifBlank { it.id } } ?: "Model"
-        }
-
     val activeModelInfo: ModelInfo?
         get() {
-            val curRef = currentSession?.model
-            val curId = curRef?.id?.takeIf { it.isNotBlank() && !it.equals("default", true) }
-                ?: messages.lastOrNull { it.type == "assistant" && !it.modelId.isNullOrBlank() }?.modelId
-            val curProvider = curRef?.providerID?.takeIf { it.isNotBlank() }
-            if (curId != null) {
-                models.find { it.id == curId && (curProvider == null || it.providerID == curProvider) }?.let { return it }
-                models.find { it.id == curId }?.let { return it }
-                models.find { it.modelID == curId && (curProvider == null || it.providerID == curProvider) }?.let { return it }
-                models.find { it.modelID == curId }?.let { return it }
+            fun findInModels(rawId: String?, rawProvider: String? = null): ModelInfo? {
+                val id = rawId?.takeIf { it.isNotBlank() && !it.equals("default", true) } ?: return null
+                val provider = rawProvider?.takeIf { it.isNotBlank() }
+                return models.find { it.id == id && (provider == null || it.providerID == provider) }
+                    ?: models.find { it.id == id }
+                    ?: models.find { it.modelID == id && (provider == null || it.providerID == provider) }
+                    ?: models.find { it.modelID == id }
             }
-            return defaultModel
-                ?: models.find { it.id == defaultModelId }
-                ?: models.find { it.modelID == defaultModelId }
+            findInModels(currentSession?.model?.id, currentSession?.model?.providerID)?.let { return it }
+            val fromLastMsg = messages.lastOrNull { it.type == "assistant" && !it.modelId.isNullOrBlank() }?.modelId
+            findInModels(fromLastMsg)?.let { return it }
+            if (defaultModel != null) {
+                findInModels(defaultModel.id, defaultModel.providerID)?.let { return it }
+                return defaultModel
+            }
+            findInModels(defaultModelId)?.let { return it }
+            val activeAgentId = currentSession?.agent ?: "build"
+            val fromAgent = agents.find { it.id == activeAgentId }?.model
+            findInModels(fromAgent?.id, fromAgent?.providerID)?.let { return it }
+            return models.firstOrNull()
+        }
+
+    val resolvedModelLabel: String
+        get() {
+            activeModelInfo?.let { return it.name.ifBlank { it.id } }
+            currentSession?.model?.id?.takeIf { it.isNotBlank() && !it.equals("default", true) }?.let { return it }
+            defaultModelId?.takeIf { it.isNotBlank() }?.let { return it }
+            return "Model"
         }
 
     val activeContextLimit: Int
@@ -2093,10 +2079,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun ensureActiveSession(): SessionInfo? {
         _state.value.currentSession?.let { return it }
+        val chosenModel = _state.value.activeModelInfo?.let {
+            ModelRef(id = it.id, providerID = it.providerID)
+        }
         return runCatching {
-            api.createSession(directory = effectiveDir())
+            api.createSession(directory = effectiveDir(), model = chosenModel)
         }.onSuccess { created ->
-            _state.update { it.copy(sessions = listOf(created) + it.sessions, currentSession = created) }
+            val synced = if (created.model == null && chosenModel != null) {
+                created.copy(model = chosenModel)
+            } else {
+                created
+            }
+            _state.update { it.copy(sessions = listOf(synced) + it.sessions, currentSession = synced) }
         }.onFailure { e ->
             _state.update { it.copy(errorMessage = "Could not create session: ${e.message}") }
         }.getOrNull()
