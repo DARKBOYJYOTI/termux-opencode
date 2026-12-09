@@ -1,6 +1,4 @@
 -keep class com.darkboyjyoti.opencode.data.** { *; }
--keep class com.darkboyjyoti.opencode.assist.** { *; }
--keep class com.darkboyjyoti.opencode.widget.** { *; }
 -keepattributes *Annotation*,JavascriptInterface
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;

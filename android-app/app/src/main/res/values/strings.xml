@@ -4,5 +4,4 @@
     <string name="copy_text">Copy</string>
     <string name="paste_text">Paste</string>
     <string name="text_selection_more">More…</string>
-    <string name="widget_description">Quickly chat with OpenCode by text or voice from your home screen.</string>
 </resources>

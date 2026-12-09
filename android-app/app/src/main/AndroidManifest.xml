@@ -38,62 +38,6 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name=".assist.QuickAssistActivity"
-            android:excludeFromRecents="true"
-            android:exported="true"
-            android:label="OpenCode Assistant"
-            android:launchMode="singleTop"
-            android:taskAffinity=""
-            android:theme="@style/Theme.OpenCode.QuickAssist"
-            android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="android.intent.action.ASSIST" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
-
-        <receiver
-            android:name=".widget.OpenCodeWidgetProvider"
-            android:exported="true"
-            android:label="OpenCode Quick Chat">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-            </intent-filter>
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/opencode_widget_info" />
-        </receiver>
-
-        <service
-            android:name=".assist.OpenCodeAssistService"
-            android:exported="true"
-            android:label="OpenCode Assistant"
-            android:permission="android.permission.BIND_VOICE_INTERACTION">
-            <meta-data
-                android:name="android.voice_interaction"
-                android:resource="@xml/voice_interaction_service" />
-            <intent-filter>
-                <action android:name="android.service.voice.VoiceInteractionService" />
-            </intent-filter>
-        </service>
-
-        <service
-            android:name=".assist.OpenCodeAssistSessionService"
-            android:exported="false"
-            android:permission="android.permission.BIND_VOICE_INTERACTION" />
-
-        <service
-            android:name=".assist.OpenCodeRecognitionService"
-            android:exported="true"
-            android:label="OpenCode Voice">
-            <intent-filter>
-                <action android:name="android.speech.RecognitionService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.speech"
-                android:resource="@xml/recognition_service" />
-        </service>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
