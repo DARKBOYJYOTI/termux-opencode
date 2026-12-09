@@ -1,6 +1,13 @@
 package com.darkboyjyoti.opencode.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,6 +21,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -111,6 +120,7 @@ fun SettingsScreen(
     val colors = MaterialTheme.colorScheme
 
     var activeSubPage by rememberSaveable { mutableStateOf<SettingsSubPage?>(null) }
+    val hubScrollState = rememberScrollState()
     BackHandler(enabled = activeSubPage != null) { activeSubPage = null }
 
     var shellPath by remember { mutableStateOf("/data/data/com.termux/files/usr/bin/bash") }
@@ -169,7 +179,11 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                if (activeSubPage != null) {
+                AnimatedVisibility(
+                    visible = activeSubPage != null,
+                    enter = fadeIn(tween(180)) + slideInHorizontally(tween(200)) { -it / 2 },
+                    exit = fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { -it / 2 },
+                ) {
                     IconButton(onClick = { activeSubPage = null }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -178,14 +192,22 @@ fun SettingsScreen(
                         )
                     }
                 }
-                Text(
-                    text = activeSubPage?.title ?: "Settings",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                AnimatedContent(
+                    targetState = activeSubPage?.title ?: "Settings",
+                    transitionSpec = {
+                        fadeIn(tween(200)).togetherWith(fadeOut(tween(140)))
+                    },
+                    label = "settings_header_title",
+                ) { headerTitle ->
+                    Text(
+                        text = headerTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             if (activeSubPage == null) {
                 com.darkboyjyoti.opencode.ui.components.RefreshingChromeButton(
@@ -209,16 +231,33 @@ fun SettingsScreen(
                 if (state.isRefreshingSettings && state.connection == ConnectionState.CONNECTED) {
                     com.darkboyjyoti.opencode.ui.components.SkeletonCardList(count = 4, modifier = Modifier.weight(1f))
                 } else {
-                    Column(
+                    AnimatedContent(
+                        targetState = activeSubPage,
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
+                            .fillMaxWidth(),
+                        transitionSpec = {
+                            val isOpening = targetState != null && initialState == null
+                            if (isOpening) {
+                                (slideInHorizontally(tween(220)) { it / 4 } + fadeIn(tween(200)))
+                                    .togetherWith(slideOutHorizontally(tween(180)) { -it / 6 } + fadeOut(tween(150)))
+                            } else {
+                                (slideInHorizontally(tween(220)) { -it / 6 } + fadeIn(tween(200)))
+                                    .togetherWith(slideOutHorizontally(tween(180)) { it / 4 } + fadeOut(tween(150)))
+                            }
+                        },
+                        label = "settings_subpage",
+                    ) { page ->
+                    val pageScrollState = if (page == null) hubScrollState else rememberScrollState()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(pageScrollState)
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         // ── Multi-Server Manager (stays outside on Main Settings Hub) ──
-                        if (activeSubPage == null) {
+                        if (page == null) {
                         Surface(
                             color = colors.surfaceVariant,
                             shape = RoundedCornerShape(18.dp),
@@ -529,7 +568,7 @@ fun SettingsScreen(
                         } // end activeSubPage == null
 
                         // ── Compact Debian Environment Summary Card (opens full modal) ──
-                        if (activeSubPage == SettingsSubPage.DEBIAN) {
+                        if (page == SettingsSubPage.DEBIAN) {
                         SectionCard("Debian Environment") {
                             val env = state.standaloneEnv
                             val envReady = env.isBootstrapped && env.isOpenCodeInstalled
@@ -629,7 +668,7 @@ fun SettingsScreen(
                         } // end DEBIAN
 
                         // ── AI Permissions & Global Instructions ──────────────
-                        if (activeSubPage == SettingsSubPage.AI_PERMISSIONS) {
+                        if (page == SettingsSubPage.AI_PERMISSIONS) {
                         SectionCard("AI Permissions & Instructions") {
                             val activeCount = aiPolicies.values.count { it != com.darkboyjyoti.opencode.data.PermissionPolicy.DENY }
                             val sdcardEnabled = aiPolicies[com.darkboyjyoti.opencode.data.AiCapability.STORAGE_SDCARD] ==
@@ -727,7 +766,7 @@ fun SettingsScreen(
                         } // end AI_PERMISSIONS
 
                         // ── Voice & Speech (Gemini STT + Gemini/Edge TTS) ──
-                        if (activeSubPage == SettingsSubPage.VOICE) {
+                        if (page == SettingsSubPage.VOICE) {
                         SectionCard("Gemini Voice Input (STT)") {
                             LaunchedEffect(Unit) {
                                 com.darkboyjyoti.opencode.data.VoiceInputManager.init(ctx)
@@ -1283,7 +1322,7 @@ fun SettingsScreen(
                         } // end VOICE
 
                         // ── System & Stability (Phantom Process Killer Check) ──
-                        if (activeSubPage == SettingsSubPage.SYSTEM) {
+                        if (page == SettingsSubPage.SYSTEM) {
                         SectionCard("System & Stability") {
                             val ppkOk = phantomInfo.status != com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE
                             Row(
@@ -1348,7 +1387,7 @@ fun SettingsScreen(
                         } // end SYSTEM
 
                         // ── Appearance & Feedback ──────────────────────────────
-                        if (activeSubPage == SettingsSubPage.APPEARANCE) {
+                        if (page == SettingsSubPage.APPEARANCE) {
                         SectionCard("Appearance & Feedback") {
                             Text("Mode", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                             ThemeModeSelector(
@@ -1395,7 +1434,7 @@ fun SettingsScreen(
                         } // end APPEARANCE
 
                         // ── Providers & Collapsible Advanced ───────────────────
-                        if (activeSubPage == SettingsSubPage.PROVIDERS) {
+                        if (page == SettingsSubPage.PROVIDERS) {
                         SectionCard("Providers & Advanced") {
                             if (state.integrations.isNotEmpty()) {
                                 val connected = state.integrations.count { it.connected }
@@ -1462,6 +1501,7 @@ fun SettingsScreen(
                         }
                         } // end PROVIDERS
                         Spacer(Modifier.height(12.dp))
+                    }
                     }
                 }
             }
@@ -1687,15 +1727,19 @@ private fun LocalEnvironmentModal(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        ConfigureEdgeToEdgeDialogWindow()
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.56f))
+                .background(Color.Black.copy(alpha = 0.52f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onDismiss,
                 )
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 18.dp, vertical = 28.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -1977,15 +2021,19 @@ private fun ServerEditModal(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        ConfigureEdgeToEdgeDialogWindow()
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.54f))
+                .background(Color.Black.copy(alpha = 0.52f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onDismiss,
                 )
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 20.dp),
             contentAlignment = Alignment.Center,
         ) {

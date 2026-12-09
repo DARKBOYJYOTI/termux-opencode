@@ -573,6 +573,8 @@ fun ChatScreen(
     var anchoredUserMsgId by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
     var pendingScrollToTopToken by remember(state.currentSession?.id) { mutableIntStateOf(0) }
     var anchoredUserHeightPx by remember(pendingScrollToTopToken) { mutableIntStateOf(0) }
+    var bottomDockHeightPx by remember { mutableIntStateOf(0) }
+    val bottomDockHeightDp = with(density) { bottomDockHeightPx.toDp() }
 
     // Synchronous minimum height below the anchored user prompt so LazyColumn never has a
     // 1-frame onSizeChanged lag or clamps upward into previous messages when a reply finishes/collapses.
@@ -580,12 +582,13 @@ fun ChatScreen(
         anchoredUserMsgId,
         viewportHeightPx,
         anchoredUserHeightPx,
+        bottomDockHeightPx,
     ) {
         if (anchoredUserMsgId == null || viewportHeightPx <= 0) {
             0.dp
         } else {
-            // Exact LazyColumn overhead: top padding (16dp) + user/assistant gap (20dp) + base bottom padding (14dp) = 50dp
-            val overheadPx = with(density) { 50.dp.roundToPx() }
+            // Exact LazyColumn overhead: top padding (16dp) + user/assistant gap (20dp) + base bottom padding (14dp) + floating dock
+            val overheadPx = with(density) { 50.dp.roundToPx() } + bottomDockHeightPx
             val remPx = (viewportHeightPx - anchoredUserHeightPx - overheadPx).coerceAtLeast(0)
             with(density) { remPx.toDp() }
         }
@@ -852,11 +855,10 @@ fun ChatScreen(
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
+                        .fillMaxSize()
                         .graphicsLayer {
                             translationX = transitionOffsetX.value
                             alpha = transitionAlpha.value
@@ -1032,7 +1034,7 @@ fun ChatScreen(
                                     start = 16.dp,
                                     end = 16.dp,
                                     top = 16.dp,
-                                    bottom = 14.dp + fallbackBottomSpacerDp,
+                                    bottom = 14.dp + bottomDockHeightDp + fallbackBottomSpacerDp,
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(20.dp),
                                 modifier = Modifier
@@ -1115,7 +1117,7 @@ fun ChatScreen(
                                 exit = fadeOut() + scaleOut(targetScale = 0.85f),
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(bottom = 12.dp),
+                                    .padding(bottom = 12.dp + bottomDockHeightDp),
                             ) {
                                 Surface(
                                     color = colors.surfaceVariant,
@@ -1185,7 +1187,7 @@ fun ChatScreen(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                            .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 6.dp + bottomDockHeightDp),
                     ) {
                         Surface(
                             color = colors.surfaceVariant,
@@ -1248,7 +1250,7 @@ fun ChatScreen(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                            .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 6.dp + bottomDockHeightDp),
                     ) {
                         Surface(
                             color = colors.surfaceVariant,
@@ -1303,6 +1305,25 @@ fun ChatScreen(
                     }
                 }
 
+                // Claude-style Floating Bottom Dock with soft translucent fade behind the dock
+                // (Agent chips and the Composer box themselves remain 100% solid & crisp)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .onSizeChanged { bottomDockHeightPx = it.height }
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.Transparent,
+                                    0.28f to colors.surface.copy(alpha = 0.72f),
+                                    0.65f to colors.surface.copy(alpha = 0.88f),
+                                    1.0f to colors.surface.copy(alpha = 0.94f),
+                                ),
+                            ),
+                        )
+                        .padding(top = 12.dp),
+                ) {
                 // Interactive Question / Form Modal Dialog with non-blocking Minimize pill
                 val activePendingForm = remember(state.pendingForms, state.currentSession?.id) {
                     val curId = state.currentSession?.id
@@ -1376,10 +1397,11 @@ fun ChatScreen(
                                 dismissOnClickOutside = true,
                             ),
                         ) {
+                            ConfigureEdgeToEdgeDialogWindow()
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.54f))
+                                    .background(Color.Black.copy(alpha = 0.52f))
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
@@ -1659,7 +1681,7 @@ fun ChatScreen(
                         orderedAgents.forEach { agent ->
                             val isSelected = agent.id == activeAgentId
                             Surface(
-                                color = if (isSelected) colors.primaryContainer else colors.surfaceVariant.copy(alpha = 0.72f),
+                                color = if (isSelected) colors.primaryContainer else colors.surfaceVariant,
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier
                                     .border(
@@ -1711,15 +1733,19 @@ fun ChatScreen(
                             decorFitsSystemWindows = false,
                         ),
                     ) {
+                        ConfigureEdgeToEdgeDialogWindow()
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.54f))
+                                .background(Color.Black.copy(alpha = 0.52f))
                                 .clickable(
                                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                                     indication = null,
                                     onClick = { inspectedAgent = null },
                                 )
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
+                                .imePadding()
                                 .padding(horizontal = 24.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -2246,6 +2272,7 @@ fun ChatScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }
