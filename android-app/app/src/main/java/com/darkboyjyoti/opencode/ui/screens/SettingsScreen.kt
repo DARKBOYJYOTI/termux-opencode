@@ -1789,6 +1789,53 @@ fun SettingsScreen(
                             ToggleRow("Sound feedback", state.settings.soundFeedback) { vm.setSoundFeedback(it) }
                             ToggleRow("Haptic feedback", state.settings.hapticFeedback) { vm.setHapticFeedback(it) }
                             ToggleRow("Background notifications", state.settings.notificationsEnabled) { vm.setNotificationsEnabled(it) }
+                            ToggleRow("Online hero quotes", state.settings.onlineHeroQuotes) { vm.setOnlineHeroQuotes(it) }
+                            Spacer(Modifier.height(4.dp))
+                            val nameCtx = androidx.compose.ui.platform.LocalContext.current
+                            var displayNameDraft by remember(state.settings.displayName) {
+                                mutableStateOf(state.settings.displayName)
+                            }
+                            val autoDetectedName = remember(state.settings.displayName) {
+                                com.darkboyjyoti.opencode.data.HeroGreetingManager.detectUserName(nameCtx, "")
+                            }
+                            Text(
+                                text = if (state.settings.displayName.isBlank() && autoDetectedName != null) {
+                                    "Display Name (Auto-detected: $autoDetectedName)"
+                                } else {
+                                    "Display Name (Optional)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = displayNameDraft,
+                                    onValueChange = { displayNameDraft = it.take(24) },
+                                    singleLine = true,
+                                    placeholder = {
+                                        Text(
+                                            autoDetectedName ?: "Auto-detected from Memory / Git",
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                FilledTonalButton(
+                                    onClick = {
+                                        vm.setDisplayName(displayNameDraft)
+                                        vm.showToast(
+                                            if (displayNameDraft.isBlank()) "Using auto-detected name"
+                                            else "Display name saved",
+                                        )
+                                    },
+                                ) {
+                                    Text("Save")
+                                }
+                            }
                         }
                         SectionCard("Engine Notification") {
                             val notifCtx = androidx.compose.ui.platform.LocalContext.current

@@ -86,6 +86,8 @@ data class UserSettings(
     val pinnedSessionIds: Set<String> = emptySet(),
     val onboardingCompleted: Boolean = false,
     val terminalFontSizePx: Int = 0,
+    val displayName: String = "",
+    val onlineHeroQuotes: Boolean = true,
 ) {
     val activeServer: ServerProfile?
         get() = servers.find { it.id == activeServerId } ?: servers.firstOrNull()
@@ -111,6 +113,8 @@ class AppPrefs(private val context: Context) {
         val PINNED_SESSIONS = stringSetPreferencesKey("pinned_sessions")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         val TERMINAL_FONT_SIZE = intPreferencesKey("terminal_font_size_px")
+        val DISPLAY_NAME = stringPreferencesKey("display_name")
+        val ONLINE_HERO_QUOTES = booleanPreferencesKey("online_hero_quotes")
     }
 
     private fun resolveServers(p: Preferences): Triple<List<ServerProfile>, String, String> {
@@ -197,6 +201,8 @@ class AppPrefs(private val context: Context) {
             pinnedSessionIds = p[Keys.PINNED_SESSIONS] ?: emptySet(),
             onboardingCompleted = p[Keys.ONBOARDING_DONE] ?: active.password.isNotBlank(),
             terminalFontSizePx = p[Keys.TERMINAL_FONT_SIZE] ?: 0,
+            displayName = p[Keys.DISPLAY_NAME] ?: "",
+            onlineHeroQuotes = p[Keys.ONLINE_HERO_QUOTES] ?: true,
         )
     }
 
@@ -359,6 +365,8 @@ class AppPrefs(private val context: Context) {
     suspend fun setSoundFeedback(enabled: Boolean) = context.dataStore.edit { it[Keys.SOUND_FEEDBACK] = enabled }
     suspend fun setHapticFeedback(enabled: Boolean) = context.dataStore.edit { it[Keys.HAPTIC_FEEDBACK] = enabled }
     suspend fun setNotificationsEnabled(enabled: Boolean) = context.dataStore.edit { it[Keys.NOTIFICATIONS] = enabled }
+    suspend fun setDisplayName(name: String) = context.dataStore.edit { it[Keys.DISPLAY_NAME] = name.trim().take(24) }
+    suspend fun setOnlineHeroQuotes(enabled: Boolean) = context.dataStore.edit { it[Keys.ONLINE_HERO_QUOTES] = enabled }
 
     suspend fun togglePinSession(sessionId: String) {
         context.dataStore.edit { p ->

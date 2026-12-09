@@ -3582,4 +3582,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSoundFeedback(enabled: Boolean) = viewModelScope.launch { prefs.setSoundFeedback(enabled) }
     fun setHapticFeedback(enabled: Boolean) = viewModelScope.launch { prefs.setHapticFeedback(enabled) }
     fun setNotificationsEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setNotificationsEnabled(enabled) }
+    fun setDisplayName(name: String) = viewModelScope.launch { prefs.setDisplayName(name) }
+    fun setOnlineHeroQuotes(enabled: Boolean) = viewModelScope.launch { prefs.setOnlineHeroQuotes(enabled) }
 }
