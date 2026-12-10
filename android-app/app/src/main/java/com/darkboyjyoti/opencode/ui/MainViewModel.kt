@@ -249,6 +249,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val promptDrafts = LinkedHashMap<String, com.darkboyjyoti.opencode.data.PromptDraft>()
     private var saveDraftsJob: Job? = null
 
+    private val scrollPositionsLock = Any()
+    private val savedScrollPositions = LinkedHashMap<String, Pair<Int, Int>>()
+
+    private val _userSubmitNonce = MutableStateFlow(0)
+    val userSubmitNonce: StateFlow<Int> = _userSubmitNonce.asStateFlow()
+
+    fun saveSessionScrollPosition(sessionId: String, firstVisibleIndex: Int, firstVisibleOffset: Int) {
+        if (sessionId.isBlank()) return
+        synchronized(scrollPositionsLock) {
+            savedScrollPositions.remove(sessionId)
+            savedScrollPositions[sessionId] = firstVisibleIndex.coerceAtLeast(0) to firstVisibleOffset.coerceAtLeast(0)
+            while (savedScrollPositions.size > 40) {
+                val oldest = savedScrollPositions.keys.firstOrNull() ?: break
+                savedScrollPositions.remove(oldest)
+            }
+        }
+    }
+
+    fun consumeSessionScrollPosition(sessionId: String): Pair<Int, Int>? =
+        synchronized(scrollPositionsLock) { savedScrollPositions.remove(sessionId) }
+
     fun activeDraftKey(sessionId: String? = _state.value.currentSession?.id): String =
         sessionId ?: "__new_chat__"
 
@@ -1762,6 +1783,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _liveStream.value = "" to ""
             feedback.hapticTick(_state.value.settings.hapticFeedback)
             feedback.playSendPop(_state.value.settings.soundFeedback)
+            _userSubmitNonce.value = _userSubmitNonce.value + 1
             val promptText = text.ifBlank { "Please inspect the attached file(s)." }
             val payloadText = if (memoryPrefix != null) memoryPrefix + promptText else promptText
             val optimistic = ChatMessage(
