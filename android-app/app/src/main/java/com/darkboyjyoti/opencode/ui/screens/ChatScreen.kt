@@ -153,6 +153,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -212,6 +213,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+private val CHAT_LIST_TOP_PADDING = 16.dp
+private val CHAT_LIST_ITEM_SPACING = 20.dp
+private val CHAT_LIST_BASE_BOTTOM_PADDING = 14.dp
+private val CHAT_BOTTOM_SNAP_THRESHOLD = 84.dp
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(
@@ -268,7 +274,10 @@ fun ChatScreen(
     val composerFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     val density = LocalDensity.current
     val imeThresholdPx = with(density) { 28.dp.roundToPx() }
-    val isKeyboardOpen = WindowInsets.ime.getBottom(density) > imeThresholdPx
+    val imeInsets = WindowInsets.ime
+    val isKeyboardOpen by remember(density, imeThresholdPx, imeInsets) {
+        derivedStateOf { imeInsets.getBottom(density) > imeThresholdPx }
+    }
     val isKeyboardOpenState = androidx.compose.runtime.rememberUpdatedState(isKeyboardOpen)
 
     // Auto-open keyboard smoothly when entering a fresh New Blank Chat (Claude/Gemini UX)
@@ -613,8 +622,10 @@ fun ChatScreen(
         if (anchoredUserMsgId == null || viewportHeightPx <= 0) {
             0.dp
         } else {
-            // Exact LazyColumn overhead: top padding (16dp) + user/assistant gap (20dp) + base bottom padding (14dp) + floating dock
-            val overheadPx = with(density) { 50.dp.roundToPx() } + bottomDockHeightPx
+            // Exact LazyColumn overhead: top padding + user/assistant gap + base bottom padding + floating dock
+            val overheadPx = with(density) {
+                (CHAT_LIST_TOP_PADDING + CHAT_LIST_ITEM_SPACING + CHAT_LIST_BASE_BOTTOM_PADDING).roundToPx()
+            } + bottomDockHeightPx
             val remPx = (viewportHeightPx - anchoredUserHeightPx - overheadPx).coerceAtLeast(0)
             with(density) { remPx.toDp() }
         }
@@ -630,7 +641,7 @@ fun ChatScreen(
             if (lastVisible.index < lastMsgIdx) return@derivedStateOf false
             val contentEnd = info.viewportEndOffset - info.afterContentPadding
             val distPx = (lastVisible.offset + lastVisible.size) - contentEnd
-            distPx <= with(density) { 84.dp.roundToPx() }
+            distPx <= with(density) { CHAT_BOTTOM_SNAP_THRESHOLD.roundToPx() }
         }
     }
 
@@ -670,8 +681,8 @@ fun ChatScreen(
             }
         } else {
             listState.scrollToItem(lastIdx, scrollOffset = 0)
-            // Wait 1 layout pass so lastIdx is measured, then scroll by exact remaining pixels (never bogus huge offset!)
-            delay(16)
+            // Deterministic 1-frame Compose layout sync so lastIdx is measured before fine-adjusting
+            withFrameNanos { }
             val after = listState.layoutInfo
             val lv = after.visibleItemsInfo.find { it.index == lastIdx }
             if (lv != null) {
@@ -1049,14 +1060,15 @@ fun ChatScreen(
                                 withTimeoutOrNull(380) {
                                     androidx.compose.runtime.snapshotFlow { !isKeyboardOpenState.value }.first { it }
                                 }
-                                // Wait for full post-keyboard viewportHeightPx + bottom padding layout pass
-                                delay(60)
+                                // Deterministic Compose layout-pass sync (no magic delay sleeps)
+                                withFrameNanos { }
+                                withFrameNanos { }
                                 val targetIdx = displayMessagesState.value.indexOfLast { it.type == "user" }
                                 if (targetIdx >= 0 && targetIdx < listState.layoutInfo.totalItemsCount) {
                                     listState.animateScrollToItem(targetIdx, scrollOffset = 0)
                                 }
-                                // One safety settle in case IME finished expanding viewportHeightPx slightly late
-                                delay(140)
+                                // One deterministic post-scroll frame check if viewport expanded during animation
+                                withFrameNanos { }
                                 val settleIdx = displayMessagesState.value.indexOfLast { it.type == "user" }
                                 if (
                                     userPinnedToBottom &&
@@ -1065,7 +1077,7 @@ fun ChatScreen(
                                     settleIdx < listState.layoutInfo.totalItemsCount &&
                                     (listState.firstVisibleItemIndex != settleIdx || listState.firstVisibleItemScrollOffset != 0)
                                 ) {
-                                    listState.animateScrollToItem(settleIdx, scrollOffset = 0)
+                                    listState.scrollToItem(settleIdx, scrollOffset = 0)
                                 }
                             }
 
@@ -1088,10 +1100,10 @@ fun ChatScreen(
                                 contentPadding = PaddingValues(
                                     start = 16.dp,
                                     end = 16.dp,
-                                    top = 16.dp,
-                                    bottom = 14.dp + bottomDockHeightDp + fallbackBottomSpacerDp,
+                                    top = CHAT_LIST_TOP_PADDING,
+                                    bottom = CHAT_LIST_BASE_BOTTOM_PADDING + bottomDockHeightDp + fallbackBottomSpacerDp,
                                 ),
-                                verticalArrangement = Arrangement.spacedBy(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(CHAT_LIST_ITEM_SPACING),
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .onSizeChanged { viewportHeightPx = it.height }
@@ -1100,6 +1112,7 @@ fun ChatScreen(
                                 items(
                                     count = displayMessages.size,
                                     key = { userOrdinals[it] },
+                                    contentType = { displayMessages[it].type },
                                 ) { index ->
                                     val msg = displayMessages[index]
                                     val isAnchoredUser = anchoredUserIdx >= 0 && index == anchoredUserIdx
@@ -1134,7 +1147,7 @@ fun ChatScreen(
                                             onHeaderCollapsed = if (isAnchoredReply && msg.type == "assistant") {
                                                 {
                                                     scope.launch {
-                                                        delay(60)
+                                                        withFrameNanos { }
                                                         if (anchoredUserIdx >= 0 && anchoredUserIdx < listState.layoutInfo.totalItemsCount) {
                                                             listState.animateScrollToItem(anchoredUserIdx)
                                                         }
@@ -1145,7 +1158,7 @@ fun ChatScreen(
                                     }
                                 }
                                 if (showTypingIndicator) {
-                                    item(key = "typing_indicator") {
+                                    item(key = "typing_indicator", contentType = "typing_indicator") {
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()

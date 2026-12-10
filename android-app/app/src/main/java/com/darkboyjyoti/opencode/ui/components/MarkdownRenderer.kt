@@ -26,6 +26,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,15 +44,46 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
 
+@Immutable
 private sealed class MdBlock {
-    data class Paragraph(val text: String) : MdBlock()
-    data class Heading(val level: Int, val text: String) : MdBlock()
-    data class BulletItem(val text: String, val indent: Int = 0) : MdBlock()
-    data class NumberedItem(val number: String, val text: String, val indent: Int = 0) : MdBlock()
-    data class Quote(val text: String) : MdBlock()
-    data class CodeBlock(val lang: String, val code: String) : MdBlock()
-    data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock()
-    data object Divider : MdBlock()
+    @Immutable data class Paragraph(val text: String) : MdBlock()
+    @Immutable data class Heading(val level: Int, val text: String) : MdBlock()
+    @Immutable data class BulletItem(val text: String, val indent: Int = 0) : MdBlock()
+    @Immutable data class NumberedItem(val number: String, val text: String, val indent: Int = 0) : MdBlock()
+    @Immutable data class Quote(val text: String) : MdBlock()
+    @Immutable data class CodeBlock(val lang: String, val code: String) : MdBlock()
+    @Immutable data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock()
+    @Immutable data object Divider : MdBlock()
+}
+
+/**
+ * Splits markdown into (stablePrefix, activeTail) at the last blank-line boundary outside
+ * fenced code blocks. During live streaming, [stablePrefix] stays immutable so Compose caches
+ * its parsed [MdBlock] list in O(1) and only re-parses the small active tail.
+ */
+private fun splitStableMarkdownPrefix(input: String): Pair<String, String> {
+    if (input.length < 240) return "" to input
+    var inFence = false
+    var lastSafeSplit = -1
+    var pos = 0
+    val len = input.length
+    while (pos < len) {
+        val nl = input.indexOf('\n', pos)
+        val lineEnd = if (nl == -1) len else nl
+        val trimmed = input.substring(pos, lineEnd).trimStart()
+        if (trimmed.startsWith("```")) {
+            inFence = !inFence
+        } else if (!inFence && trimmed.isEmpty() && nl != -1 && lineEnd + 1 < len) {
+            lastSafeSplit = lineEnd + 1
+        }
+        if (nl == -1) break
+        pos = nl + 1
+    }
+    return if (lastSafeSplit > 0 && lastSafeSplit < len) {
+        input.substring(0, lastSafeSplit) to input.substring(lastSafeSplit)
+    } else {
+        "" to input
+    }
 }
 
 private val TABLE_SEP_REGEX = Regex("^\\s*\\|?\\s*:?-{2,}:?\\s*(\\|\\s*:?-{2,}:?\\s*)*\\|?\\s*$")
@@ -286,30 +319,54 @@ fun MarkdownText(
     markdown: String,
     modifier: Modifier = Modifier,
 ) {
-    val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
-    val clipboard = LocalClipboardManager.current
-    val colors = MaterialTheme.colorScheme
+    val (stablePrefix, activeTail) = remember(markdown) { splitStableMarkdownPrefix(markdown) }
+    val stableBlocks = remember(stablePrefix) {
+        if (stablePrefix.isEmpty()) emptyList() else parseMarkdownBlocks(stablePrefix)
+    }
+    val tailBlocks = remember(activeTail) {
+        if (activeTail.isEmpty()) emptyList() else parseMarkdownBlocks(activeTail)
+    }
+    val blocks = remember(stableBlocks, tailBlocks) {
+        if (stableBlocks.isEmpty()) tailBlocks
+        else if (tailBlocks.isEmpty()) stableBlocks
+        else stableBlocks + tailBlocks
+    }
 
     SelectionContainer {
         Column(
             modifier = modifier,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            blocks.forEach { block ->
-                when (block) {
-                    is MdBlock.Heading -> {
-                        val style = when (block.level) {
-                            1 -> MaterialTheme.typography.titleLarge
-                            2 -> MaterialTheme.typography.titleMedium.copy(fontSize = 19.sp)
-                            else -> MaterialTheme.typography.titleMedium
-                        }
-                        Text(
-                            text = formatInlineMarkdown(block.text, colors.onSurface, colors.secondaryContainer, colors.primary),
-                            style = style,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurface,
-                        )
-                    }
+            blocks.forEachIndexed { idx, block ->
+                key(idx) {
+                    MarkdownBlockItem(block = block)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownBlockItem(block: MdBlock) {
+    val clipboard = LocalClipboardManager.current
+    val colors = MaterialTheme.colorScheme
+    when (block) {
+        is MdBlock.Heading -> {
+            val style = when (block.level) {
+                1 -> MaterialTheme.typography.titleLarge
+                2 -> MaterialTheme.typography.titleMedium.copy(fontSize = 19.sp)
+                else -> MaterialTheme.typography.titleMedium
+            }
+            val styled = remember(block.text, colors.onSurface, colors.secondaryContainer, colors.primary) {
+                formatInlineMarkdown(block.text, colors.onSurface, colors.secondaryContainer, colors.primary)
+            }
+            Text(
+                text = styled,
+                style = style,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+            )
+        }
                     is MdBlock.Divider -> {
                         HorizontalDivider(color = colors.outline, thickness = 1.dp)
                     }
@@ -477,9 +534,6 @@ fun MarkdownText(
                         }
                     }
                 }
-            }
-        }
-    }
 }
 
 @Composable
