@@ -1168,13 +1168,13 @@ fun ChatScreen(
                                                 displayMessages.subList(0, index)
                                                     .lastOrNull { it.type == "user" }
                                                     ?.text
-                                                    ?.let { com.darkboyjyoti.opencode.data.MemoryManager.stripInjectedMemoryPrefix(it) }
+                                                    ?.let { com.darkboyjyoti.opencode.data.MemoryManager.stripMemoryBlock(it) }
                                                     ?.takeIf { it.isNotBlank() }
                                             } else if (msg.type == "error") {
                                                 displayMessages.subList(0, index)
                                                     .lastOrNull { it.type == "user" }
                                                     ?.text
-                                                    ?.let { com.darkboyjyoti.opencode.data.MemoryManager.stripInjectedMemoryPrefix(it) }
+                                                    ?.let { com.darkboyjyoti.opencode.data.MemoryManager.stripMemoryBlock(it) }
                                                     ?.takeIf { it.isNotBlank() }
                                             } else {
                                                 null
