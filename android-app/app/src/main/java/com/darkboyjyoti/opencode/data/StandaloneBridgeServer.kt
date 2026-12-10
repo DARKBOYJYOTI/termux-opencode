@@ -1180,7 +1180,7 @@ class StandaloneBridgeServer(private val context: Context) {
         var newText = q["new"].orEmpty()
         if (oldText.isBlank() && bodyText.isNotBlank()) {
             runCatching {
-                val obj = JSONObject(bodyText)
+                val obj = org.json.JSONObject(bodyText)
                 oldText = obj.optString("old", "")
                 newText = obj.optString("new", "")
             }

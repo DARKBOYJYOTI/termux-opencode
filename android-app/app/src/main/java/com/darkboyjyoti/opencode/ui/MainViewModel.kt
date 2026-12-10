@@ -1699,7 +1699,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pendingStreamClear = false
         pendingMarkIdleSessionId = null
         _liveStream.value = "" to ""
-        val sessionDir = session.directory?.trim().orEmpty()
+        val sessionDir = session.location?.directory?.trim()?.takeIf { it.isNotBlank() }
+            ?: _state.value.projects.firstOrNull { it.id == session.projectID }?.let { p ->
+                p.canonical?.trim()?.takeIf { it.isNotBlank() } ?: p.worktree?.trim()?.takeIf { it.isNotBlank() }
+            }.orEmpty()
         val prevDir = effectiveDir().trim()
         _state.update {
             it.copy(

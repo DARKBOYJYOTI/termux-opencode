@@ -1091,7 +1091,7 @@ fun SettingsScreen(
                                                 shape = RoundedCornerShape(12.dp),
                                             ) {
                                                 Text(
-                                                    if (env.storageLinked) "Storage Linked" else "Link Storage",
+                                                    if (env.hasAllFilesAccess && env.isStorageLinked) "Storage Linked" else "Link Storage",
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
@@ -1119,7 +1119,7 @@ fun SettingsScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.onSurfaceVariant,
                                         )
-                                        if (state.standaloneLog.isNotBlank()) {
+                                        if (state.standaloneLogs.isNotEmpty()) {
                                             Surface(
                                                 color = colors.background,
                                                 shape = RoundedCornerShape(12.dp),
@@ -1127,7 +1127,7 @@ fun SettingsScreen(
                                                 modifier = Modifier.fillMaxWidth(),
                                             ) {
                                                 Text(
-                                                    text = state.standaloneLog,
+                                                    text = state.standaloneLogs.takeLast(12).joinToString("\n"),
                                                     style = MaterialTheme.typography.bodySmall,
                                                     fontFamily = MonoFontFamily,
                                                     color = colors.onSurface,
