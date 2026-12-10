@@ -1038,7 +1038,7 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
                 placeholder = { Text("Search e.g. openai luna, deepseek...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 trailingIcon = if (search.isNotEmpty()) {
                     {
-                        IconButton(onClick = { search = "" }) {
+                        androidx.compose.material3.IconButton(onClick = { search = "" }) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Clear search",
