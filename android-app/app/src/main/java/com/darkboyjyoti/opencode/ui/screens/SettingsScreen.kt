@@ -1901,7 +1901,7 @@ fun SettingsScreen(
                                                     )
                                                 }
                                                 Icon(
-                                                    imageVector = Icons.Rounded.ChevronRight,
+                                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                                     contentDescription = null,
                                                     tint = colors.onSurfaceVariant,
                                                     modifier = Modifier.size(18.dp),
