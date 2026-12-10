@@ -780,10 +780,11 @@ fun SessionDrawerRow(
             )
             if (active) {
                 Spacer(Modifier.width(8.dp))
-                androidx.compose.material3.CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
-                    strokeWidth = 1.8.dp,
+                ClaudeWaveDots(
                     color = colors.primary,
+                    dotSize = 3.8.dp,
+                    spacing = 2.2.dp,
+                    travelDistance = 2.dp,
                 )
             } else if (!relTime.isNullOrBlank()) {
                 Spacer(Modifier.width(8.dp))
@@ -1035,6 +1036,18 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
                 value = search,
                 onValueChange = { search = it },
                 placeholder = { Text("Search e.g. openai luna, deepseek...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                trailingIcon = if (search.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { search = "" }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search",
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                } else null,
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
@@ -1064,110 +1077,135 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
                             m.id == activeModelUniqueId &&
                                 (activeProviderId == null || m.providerID == activeProviderId)
                         }
-                        item(key = "prov_hdr_$pid") {
-                            Surface(
-                                color = if (pid == activeProviderId) colors.primaryContainer.copy(alpha = 0.55f) else colors.surfaceVariant,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (pid == activeProviderId) colors.primary.copy(alpha = 0.5f) else colors.outline,
-                                        shape = RoundedCornerShape(14.dp),
-                                    )
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable {
+                        item(key = "prov_group_$pid") {
+                            val chevronRotation by androidx.compose.animation.core.animateFloatAsState(
+                                targetValue = if (isExpanded) 90f else 0f,
+                                animationSpec = tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                                label = "provider_chev_$pid",
+                            )
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Surface(
+                                    onClick = {
                                         expandedProviders = if (pid in expandedProviders) {
                                             expandedProviders - pid
                                         } else {
                                             expandedProviders + pid
                                         }
                                     },
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Text(
-                                            text = friendlyProvider(pid),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (pid == activeProviderId) colors.primary else colors.onSurface,
-                                        )
-                                        Text(
-                                            text = "(${providerModels.size})",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.onSurfaceVariant,
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = Icons.Rounded.ChevronRight,
-                                        contentDescription = if (isExpanded) "Collapse" else "Expand",
-                                        tint = colors.onSurfaceVariant,
-                                        modifier = Modifier
-                                            .size(18.dp)
-                                            .rotate(if (isExpanded) 90f else 0f),
-                                    )
-                                }
-                            }
-                        }
-
-                        if (isExpanded) {
-                            items(sortedModels, key = { "${it.providerID}/${it.id}" }) { m ->
-                                val isActive = m.id == activeModelUniqueId &&
-                                    (activeProviderId == null || m.providerID == activeProviderId)
-                                Surface(
-                                    color = if (isActive) colors.primaryContainer else colors.background,
+                                    color = if (pid == activeProviderId) colors.primaryContainer.copy(alpha = 0.55f) else colors.surfaceVariant,
                                     shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 8.dp)
-                                        .border(
-                                            width = if (isActive) 1.5.dp else 1.dp,
-                                            color = if (isActive) colors.primary else colors.outline,
-                                            shape = RoundedCornerShape(14.dp),
-                                        )
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable { vm.selectModel(m) },
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        width = 1.dp,
+                                        color = if (pid == activeProviderId) colors.primary.copy(alpha = 0.5f) else colors.outline,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
                                             Text(
-                                                text = m.name.ifBlank { m.id },
+                                                text = friendlyProvider(pid),
                                                 style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = colors.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (pid == activeProviderId) colors.primary else colors.onSurface,
                                             )
                                             Text(
-                                                text = m.id,
+                                                text = "(${providerModels.size})",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = colors.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                        if (isActive) {
-                                            Text(
-                                                text = "Active",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = colors.primary,
-                                                modifier = Modifier.padding(start = 8.dp),
-                                            )
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = if (isExpanded) "Collapse" else "Expand",
+                                            tint = colors.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .rotate(chevronRotation),
+                                        )
+                                    }
+                                }
+
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = isExpanded,
+                                    enter = fadeIn(tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                                        androidx.compose.animation.expandVertically(
+                                            animationSpec = androidx.compose.animation.core.spring(
+                                                dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                                                stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                                            ),
+                                        ),
+                                    exit = fadeOut(tween(140, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                                        androidx.compose.animation.shrinkVertically(
+                                            animationSpec = androidx.compose.animation.core.spring(
+                                                dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                                                stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                                            ),
+                                        ),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        sortedModels.forEach { m ->
+                                            val isActive = m.id == activeModelUniqueId &&
+                                                (activeProviderId == null || m.providerID == activeProviderId)
+                                            Surface(
+                                                onClick = { vm.selectModel(m) },
+                                                color = if (isActive) colors.primaryContainer else colors.background,
+                                                shape = RoundedCornerShape(14.dp),
+                                                border = androidx.compose.foundation.BorderStroke(
+                                                    width = if (isActive) 1.5.dp else 1.dp,
+                                                    color = if (isActive) colors.primary else colors.outline,
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 8.dp),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = m.name.ifBlank { m.id },
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                                            color = colors.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        Text(
+                                                            text = m.id,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = colors.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                    if (isActive) {
+                                                        Text(
+                                                            text = "Active",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = colors.primary,
+                                                            modifier = Modifier.padding(start = 8.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1187,21 +1225,23 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
                         state.activeModelVariants.forEach { v -> if (v !in this) add(v) }
                     }
                 }
+                val effortChevDeg by androidx.compose.animation.core.animateFloatAsState(
+                    targetValue = if (effortExpanded) 90f else 0f,
+                    animationSpec = tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                    label = "effort_chev_anim",
+                )
                 HorizontalDivider(color = colors.outline.copy(alpha = 0.7f))
                 Surface(
+                    onClick = { effortExpanded = !effortExpanded },
                     color = colors.surfaceVariant,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { effortExpanded = !effortExpanded },
+                    border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1230,33 +1270,47 @@ fun ModelPickerSheet(state: AppUiState, vm: MainViewModel) {
                                     tint = colors.onSurfaceVariant,
                                     modifier = Modifier
                                         .size(18.dp)
-                                        .rotate(if (effortExpanded) 90f else 0f),
+                                        .rotate(effortChevDeg),
                                 )
                             }
                         }
-                        if (effortExpanded) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = effortExpanded,
+                            enter = fadeIn(tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                                androidx.compose.animation.expandVertically(
+                                    animationSpec = androidx.compose.animation.core.spring(
+                                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                                    ),
+                                ),
+                            exit = fadeOut(tween(140, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                                androidx.compose.animation.shrinkVertically(
+                                    animationSpec = androidx.compose.animation.core.spring(
+                                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                                    ),
+                                ),
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(top = 8.dp)
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 effortOptions.forEach { variant ->
                                     val isSelected = variant.equals(currentVariant, ignoreCase = true)
                                     Surface(
+                                        onClick = {
+                                            vm.selectVariant(if (variant == "default") null else variant)
+                                            effortExpanded = false
+                                        },
                                         color = if (isSelected) colors.primaryContainer else colors.surface,
                                         shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .border(
-                                                1.dp,
-                                                if (isSelected) colors.primary else colors.outline,
-                                                RoundedCornerShape(12.dp),
-                                            )
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable {
-                                                vm.selectVariant(if (variant == "default") null else variant)
-                                                effortExpanded = false
-                                            },
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            if (isSelected) colors.primary else colors.outline,
+                                        ),
                                     ) {
                                         Text(
                                             text = variant.replaceFirstChar { it.uppercase() },
