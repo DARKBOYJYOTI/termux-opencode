@@ -8,12 +8,15 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.darkboyjyoti.opencode.MainActivity
+import com.darkboyjyoti.opencode.R
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Calendar
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -38,13 +41,18 @@ data class HeartbeatConfig(
     val checklist: String = "",
     val lastRunAtMs: Long = 0L,
     val lastStatus: String = "",
+    val quietHoursEnabled: Boolean = true,
+    val quietStartHour: Int = 23,
+    val quietEndHour: Int = 7,
 )
 
 /**
  * Global, timezone-aware Scheduled Tasks & Heartbeat manager.
  *  - Mode "reminder": 0 LLM tokens — fires a direct Android notification at exact local time.
- *  - Mode "agent": sends prompt to OpenCode server; suppresses notification if reply contains [SILENT].
- *  - Heartbeat: periodic check-in using HEARTBEAT.md (disabled by default for zero surprise token burn).
+ *  - Mode "agent": sends prompt to OpenCode server, polls for completion, suppresses notification
+ *    if reply contains [SILENT], and posts the concise AI reply with deep-link to that session.
+ *  - Heartbeat: periodic check-in using HEARTBEAT.md on a single reusable session, respecting
+ *    Quiet Hours (23:00-07:00 default) to prevent overnight token burn & wakeups.
  */
 object SchedulerManager {
 
@@ -54,6 +62,17 @@ object SchedulerManager {
     private const val KEY_HB_INTERVAL = "hb_interval_min"
     private const val KEY_HB_LAST_RUN = "hb_last_run_ms"
     private const val KEY_HB_LAST_STATUS = "hb_last_status"
+    private const val KEY_HB_SESSION_ID = "hb_session_id"
+    private const val KEY_HB_QUIET_ENABLED = "hb_quiet_enabled"
+    private const val KEY_HB_QUIET_START = "hb_quiet_start_hour"
+    private const val KEY_HB_QUIET_END = "hb_quiet_end_hour"
+    private const val MAX_REPLY_POLL_ATTEMPTS = 45
+    private const val REPLY_POLL_INTERVAL_MS = 2_000L
+
+    private data class TaskExecResult(
+        val summary: String,
+        val retryLater: Boolean = false,
+    )
 
     private val lock = Any()
     private val isTicking = AtomicBoolean(false)
@@ -200,6 +219,9 @@ object SchedulerManager {
         enabled: Boolean? = null,
         intervalMinutes: Int? = null,
         checklist: String? = null,
+        quietHoursEnabled: Boolean? = null,
+        quietStartHour: Int? = null,
+        quietEndHour: Int? = null,
     ) {
         init(context)
         synchronized(lock) {
@@ -209,16 +231,32 @@ object SchedulerManager {
                 enabled = enabled ?: cur.enabled,
                 intervalMinutes = (intervalMinutes ?: cur.intervalMinutes).coerceIn(5, 1440),
                 checklist = checklist?.trim() ?: cur.checklist,
+                quietHoursEnabled = quietHoursEnabled ?: cur.quietHoursEnabled,
+                quietStartHour = (quietStartHour ?: cur.quietStartHour).coerceIn(0, 23),
+                quietEndHour = (quietEndHour ?: cur.quietEndHour).coerceIn(0, 23),
             )
             _heartbeat.value = next
             appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
                 .putBoolean(KEY_HB_ENABLED, next.enabled)
                 .putInt(KEY_HB_INTERVAL, next.intervalMinutes)
+                .putBoolean(KEY_HB_QUIET_ENABLED, next.quietHoursEnabled)
+                .putInt(KEY_HB_QUIET_START, next.quietStartHour)
+                .putInt(KEY_HB_QUIET_END, next.quietEndHour)
                 .apply()
             if (checklist != null) {
                 writeAtomic(File(schedulerDir(appCtx), "HEARTBEAT.md"), next.checklist)
                 mirrorHeartbeatToDebianLocked(appCtx)
             }
+        }
+    }
+
+    private fun isWithinQuietHours(startHour: Int, endHour: Int): Boolean {
+        if (startHour == endHour) return false
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        return if (startHour < endHour) {
+            hour in startHour until endHour
+        } else {
+            hour >= startHour || hour < endHour
         }
     }
 
@@ -244,36 +282,64 @@ object SchedulerManager {
             val now = System.currentTimeMillis()
             val due = _tasks.value.filter { it.enabled && it.nextRunAtMs > 0L && it.nextRunAtMs <= now }
             for (task in due) {
-                val resultText = executeTask(appCtx, task, api)
-                val nextRun = when (task.kind) {
-                    "daily" -> DeviceTimeHelper.computeNextDailyRunMs(task.hourOfDay, task.minute, now + 1_000L)
-                    "interval" -> now + task.intervalMinutes.coerceAtLeast(1) * 60_000L
-                    else -> 0L
+                val exec = executeTask(appCtx, task, api)
+                val finishedAt = System.currentTimeMillis()
+                synchronized(lock) {
+                    val list = _tasks.value.toMutableList()
+                    val idx = list.indexOfFirst { it.id == task.id }
+                    // Guard against race condition: do not resurrect tasks deleted while running
+                    if (idx >= 0) {
+                        val latest = list[idx]
+                        val nextRun = when {
+                            latest.kind == "once" && exec.retryLater -> finishedAt + 2 * 60_000L
+                            latest.kind == "daily" -> DeviceTimeHelper.computeNextDailyRunMs(latest.hourOfDay, latest.minute, finishedAt + 1_000L)
+                            latest.kind == "interval" -> finishedAt + latest.intervalMinutes.coerceAtLeast(1) * 60_000L
+                            else -> 0L
+                        }
+                        val stillEnabled = when {
+                            !latest.enabled -> false // preserve user pause
+                            latest.kind == "once" -> exec.retryLater
+                            else -> true
+                        }
+                        list[idx] = latest.copy(
+                            enabled = stillEnabled,
+                            nextRunAtMs = nextRun,
+                            lastRunAtMs = finishedAt,
+                            lastResult = exec.summary.take(240),
+                        )
+                        _tasks.value = list.toList()
+                        saveTasksLocked(appCtx, list)
+                    }
                 }
-                val stillEnabled = task.kind != "once"
-                upsertTask(
-                    appCtx,
-                    task.copy(
-                        enabled = stillEnabled,
-                        nextRunAtMs = nextRun,
-                        lastRunAtMs = now,
-                        lastResult = resultText.take(240),
-                    ),
-                )
             }
 
             // Heartbeat check
             val hb = _heartbeat.value
             val intervalMs = hb.intervalMinutes.coerceAtLeast(5) * 60_000L
             if (hb.enabled && hb.checklist.isNotBlank() && (hb.lastRunAtMs == 0L || now - hb.lastRunAtMs >= intervalMs)) {
-                val status = executeHeartbeat(appCtx, hb.checklist, api)
-                synchronized(lock) {
-                    val updated = _heartbeat.value.copy(lastRunAtMs = now, lastStatus = status.take(200))
-                    _heartbeat.value = updated
-                    appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                        .putLong(KEY_HB_LAST_RUN, now)
-                        .putString(KEY_HB_LAST_STATUS, updated.lastStatus)
-                        .apply()
+                if (hb.quietHoursEnabled && isWithinQuietHours(hb.quietStartHour, hb.quietEndHour)) {
+                    val endLabel = DeviceTimeHelper.formatTime(appCtx, hb.quietEndHour, 0)
+                    val quietMsg = "Quiet hours (paused until $endLabel)"
+                    if (hb.lastStatus != quietMsg) {
+                        synchronized(lock) {
+                            val updated = _heartbeat.value.copy(lastStatus = quietMsg)
+                            _heartbeat.value = updated
+                            appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                                .putString(KEY_HB_LAST_STATUS, quietMsg)
+                                .apply()
+                        }
+                    }
+                } else {
+                    val status = executeHeartbeat(appCtx, hb.checklist, api)
+                    val ranAt = System.currentTimeMillis()
+                    synchronized(lock) {
+                        val updated = _heartbeat.value.copy(lastRunAtMs = ranAt, lastStatus = status.take(200))
+                        _heartbeat.value = updated
+                        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                            .putLong(KEY_HB_LAST_RUN, ranAt)
+                            .putString(KEY_HB_LAST_STATUS, updated.lastStatus)
+                            .apply()
+                    }
                 }
             }
         } finally {
@@ -281,7 +347,7 @@ object SchedulerManager {
         }
     }
 
-    private suspend fun executeTask(appCtx: Context, task: ScheduledTask, api: OpenCodeApi?): String {
+    private suspend fun executeTask(appCtx: Context, task: ScheduledTask, api: OpenCodeApi?): TaskExecResult {
         if (task.mode != "agent") {
             postAutomationNotification(
                 context = appCtx,
@@ -289,48 +355,142 @@ object SchedulerManager {
                 title = task.name.ifBlank { "Scheduled Reminder" },
                 body = task.prompt.ifBlank { "Scheduled task triggered" },
             )
-            return "Delivered reminder at ${DeviceTimeHelper.formatDateTime(appCtx, System.currentTimeMillis())}"
+            return TaskExecResult("Delivered reminder at ${DeviceTimeHelper.formatDateTime(appCtx, System.currentTimeMillis())}")
         }
         if (api == null || api.baseUrl.isBlank()) {
-            postAutomationNotification(
-                context = appCtx,
-                notifId = task.id.hashCode(),
-                title = "${task.name} (Server offline)",
-                body = task.prompt,
-            )
-            return "Server offline — posted fallback reminder"
+            return TaskExecResult("Server offline — will retry in 2m", retryLater = true)
         }
         return runCatching {
             val session = api.createSession("Scheduled: ${task.name}")
+            val dispatchMs = System.currentTimeMillis()
             val promptWithClock = DeviceTimeHelper.buildTurnOneClockTag(appCtx) +
-                "[Scheduled Task: ${task.name}]\n${task.prompt}\n(If no user alert is needed, include [SILENT] in your reply.)"
+                "[Scheduled Task: ${task.name}]\n${task.prompt}\n(If everything is fine and no user notification is needed, reply with ONLY `[SILENT]`.)"
             api.sendPrompt(session.id, promptWithClock, emptyList())
-            postAutomationNotification(
-                context = appCtx,
-                notifId = task.id.hashCode(),
-                title = "Scheduled AI Task Started",
-                body = "${task.name}: ${task.prompt.take(120)}",
-            )
-            "Dispatched to OpenCode session ${session.id.take(8)}"
+            val reply = pollAssistantReply(api, session.id, dispatchMs)
+            when {
+                reply == null -> {
+                    postAutomationNotification(
+                        context = appCtx,
+                        notifId = task.id.hashCode(),
+                        title = task.name.ifBlank { "Scheduled AI Task" },
+                        body = "Running in background — tap to open session.",
+                        sessionId = session.id,
+                    )
+                    TaskExecResult("Dispatched to session ${session.id.take(8)} (still running)")
+                }
+                reply.contains("[SILENT]", ignoreCase = true) -> {
+                    TaskExecResult("Silent (all clear) at ${DeviceTimeHelper.formatDateTime(appCtx, System.currentTimeMillis())}")
+                }
+                else -> {
+                    postAutomationNotification(
+                        context = appCtx,
+                        notifId = task.id.hashCode(),
+                        title = task.name.ifBlank { "Scheduled AI Task" },
+                        body = reply.take(400),
+                        sessionId = session.id,
+                    )
+                    TaskExecResult("Alerted: ${reply.take(120)}")
+                }
+            }
         }.getOrElse { e ->
-            "Failed: ${e.message ?: "unknown"}"
+            TaskExecResult("Failed: ${e.message ?: "unknown"}", retryLater = task.kind == "once")
         }
     }
 
     private suspend fun executeHeartbeat(appCtx: Context, checklist: String, api: OpenCodeApi?): String {
         if (api == null || api.baseUrl.isBlank()) return "Skipped (server offline)"
         return runCatching {
-            val session = api.createSession("Heartbeat Check")
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            var sessionId = prefs.getString(KEY_HB_SESSION_ID, "").orEmpty().trim()
             val prompt = DeviceTimeHelper.buildTurnOneClockTag(appCtx) +
                 "Run this periodic Heartbeat checklist. If everything is normal and nothing needs user attention, reply with ONLY `[SILENT]`.\n\n$checklist"
-            api.sendPrompt(session.id, prompt, emptyList())
-            "Ran at ${DeviceTimeHelper.formatDateTime(appCtx, System.currentTimeMillis())}"
+            val dispatchMs = System.currentTimeMillis()
+            if (sessionId.isBlank()) {
+                val created = api.createSession("Heartbeat")
+                sessionId = created.id
+                prefs.edit().putString(KEY_HB_SESSION_ID, sessionId).apply()
+            }
+            val sent = runCatching { api.sendPrompt(sessionId, prompt, emptyList()) }
+            if (sent.isFailure) {
+                // Reusable session may have been deleted on server — recreate cleanly once
+                val recreated = api.createSession("Heartbeat")
+                sessionId = recreated.id
+                prefs.edit().putString(KEY_HB_SESSION_ID, sessionId).apply()
+                api.sendPrompt(sessionId, prompt, emptyList())
+            }
+            val reply = pollAssistantReply(api, sessionId, dispatchMs)
+            val stamp = DeviceTimeHelper.formatDateTime(appCtx, System.currentTimeMillis())
+            when {
+                reply == null -> "Ran at $stamp (still processing)"
+                reply.contains("[SILENT]", ignoreCase = true) -> "All clear (silent) at $stamp"
+                else -> {
+                    postAutomationNotification(
+                        context = appCtx,
+                        notifId = "heartbeat_alert".hashCode(),
+                        title = "Heartbeat Alert",
+                        body = reply.take(400),
+                        sessionId = sessionId,
+                    )
+                    "Alerted at $stamp: ${reply.take(100)}"
+                }
+            }
         }.getOrElse { e ->
             "Error: ${e.message ?: "unknown"}"
         }
     }
 
-    fun postAutomationNotification(context: Context, notifId: Int, title: String, body: String) {
+    /**
+     * Polls OpenCode server until the assistant finishes replying (bounded timeout)
+     * so [SILENT] suppression and real reply notifications work accurately.
+     */
+    private suspend fun pollAssistantReply(
+        api: OpenCodeApi,
+        sessionId: String,
+        dispatchedAfterMs: Long,
+    ): String? {
+        delay(1_500L)
+        repeat(MAX_REPLY_POLL_ATTEMPTS) {
+            val activeIds = runCatching { api.getActiveSessionIds() }.getOrDefault(emptySet())
+            val msgs = runCatching { api.getSessionMessages(sessionId, limit = 10) }.getOrDefault(emptyList())
+            val assistantMsg = msgs.lastOrNull { msg ->
+                msg.type == "assistant" &&
+                    (msg.createdMs == 0L || msg.createdMs >= dispatchedAfterMs - 5_000L)
+            }
+            val replyText = assistantMsg?.let { extractReplyText(it) }.orEmpty()
+            val isFinished = assistantMsg != null &&
+                !assistantMsg.isStreaming &&
+                (assistantMsg.completedMs > 0L || sessionId !in activeIds)
+            if (isFinished && replyText.isNotBlank()) {
+                return replyText
+            }
+            if (sessionId !in activeIds && replyText.isNotBlank()) {
+                return replyText
+            }
+            delay(REPLY_POLL_INTERVAL_MS)
+        }
+        // Final check
+        val finalMsgs = runCatching { api.getSessionMessages(sessionId, limit = 10) }.getOrDefault(emptyList())
+        val finalReply = finalMsgs.lastOrNull { it.type == "assistant" }?.let { extractReplyText(it) }.orEmpty()
+        return finalReply.takeIf { it.isNotBlank() }
+    }
+
+    private fun extractReplyText(msg: ChatMessage): String {
+        val direct = msg.text.trim()
+        if (direct.isNotEmpty()) return direct
+        return msg.parts
+            .filterIsInstance<ChatPart.Text>()
+            .filter { it.text.isNotBlank() }
+            .joinToString("\n") { it.text.trim() }
+            .trim()
+    }
+
+    fun postAutomationNotification(
+        context: Context,
+        notifId: Int,
+        title: String,
+        body: String,
+        sessionId: String? = null,
+    ) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
@@ -346,6 +506,9 @@ object SchedulerManager {
         }
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (!sessionId.isNullOrBlank()) {
+                putExtra(FeedbackManager.EXTRA_OPEN_SESSION_ID, sessionId)
+            }
         }
         val pi = PendingIntent.getActivity(
             context,
@@ -354,7 +517,7 @@ object SchedulerManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_popup_reminder)
+            .setSmallIcon(R.drawable.ic_stat_opencode)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -429,6 +592,9 @@ object SchedulerManager {
             checklist = text,
             lastRunAtMs = prefs.getLong(KEY_HB_LAST_RUN, 0L),
             lastStatus = prefs.getString(KEY_HB_LAST_STATUS, "").orEmpty(),
+            quietHoursEnabled = prefs.getBoolean(KEY_HB_QUIET_ENABLED, true),
+            quietStartHour = prefs.getInt(KEY_HB_QUIET_START, 23),
+            quietEndHour = prefs.getInt(KEY_HB_QUIET_END, 7),
         )
     }
 

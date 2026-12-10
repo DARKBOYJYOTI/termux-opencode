@@ -1622,16 +1622,66 @@ fun DiffViewerSheet(state: AppUiState, vm: MainViewModel) {
 @Composable
 fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
+    var showHidden by remember { mutableStateOf(false) }
+    var showPathInput by remember { mutableStateOf(false) }
     var customPath by remember(state.folderBrowsePath) { mutableStateOf(state.folderBrowsePath) }
-    val subdirs = remember(state.folderBrowseEntries) {
+
+    val allSubdirs = remember(state.folderBrowseEntries) {
         state.folderBrowseEntries
             .filter { it.type == "directory" || it.type == "dir" }
             .sortedBy { it.name.ifBlank { it.path }.lowercase() }
     }
-    val parentPath = remember(state.folderBrowsePath) {
-        val trimmed = state.folderBrowsePath.trimEnd('/', '\\')
+    val hiddenCount = remember(allSubdirs) {
+        allSubdirs.count { entry ->
+            val label = entry.name.ifBlank {
+                entry.path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+            }
+            label.startsWith(".")
+        }
+    }
+    val visibleSubdirs = remember(allSubdirs, showHidden) {
+        if (showHidden) allSubdirs
+        else allSubdirs.filter { entry ->
+            val label = entry.name.ifBlank {
+                entry.path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+            }
+            !label.startsWith(".")
+        }
+    }
+    val currentPath = state.folderBrowsePath.trim()
+    val currentFolderName = remember(currentPath) {
+        currentPath.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { currentPath.ifBlank { "/" } }
+    }
+    val parentPath = remember(currentPath) {
+        val trimmed = currentPath.trimEnd('/', '\\')
         val idx = maxOf(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
-        if (idx > 0) trimmed.substring(0, idx) else ""
+        if (idx > 0) trimmed.substring(0, idx) else if (idx == 0 && trimmed.length > 1) "/" else ""
+    }
+    val breadcrumbs = remember(currentPath) {
+        if (currentPath.isBlank()) emptyList()
+        else {
+            val isWindows = currentPath.contains("\\")
+            val sep = if (isWindows) "\\" else "/"
+            val parts = currentPath.split('/', '\\').filter { it.isNotBlank() }
+            val result = mutableListOf<Pair<String, String>>()
+            if (!isWindows && currentPath.startsWith("/")) {
+                result.add("/" to "/")
+            }
+            var acc = if (!isWindows && currentPath.startsWith("/")) "" else ""
+            parts.forEach { part ->
+                acc = when {
+                    acc.isEmpty() && !isWindows && currentPath.startsWith("/") -> "/$part"
+                    acc.isEmpty() -> part
+                    else -> "$acc$sep$part"
+                }
+                result.add(part to acc)
+            }
+            result
+        }
+    }
+    val breadcrumbScroll = rememberScrollState()
+    LaunchedEffect(currentPath) {
+        breadcrumbScroll.scrollTo(breadcrumbScroll.maxValue)
     }
 
     Column(
@@ -1657,18 +1707,30 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text("Project Folder", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
+                Text("Open Folder", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
                 Text(
-                    text = "New chats & terminals start in this folder",
+                    text = "Chats & terminal automatically follow this folder",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            Surface(
+                onClick = { showPathInput = !showPathInput },
+                shape = RoundedCornerShape(10.dp),
+                color = if (showPathInput) colors.primaryContainer else colors.surfaceVariant,
+            ) {
+                Text(
+                    text = if (showPathInput) "Hide Path" else "Path",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (showPathInput) colors.primary else colors.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
         }
 
-        // Single smooth full-page LazyColumn (zero nested scroll!)
+        // Main Surface with list + sticky bottom Open Folder CTA
         Surface(
             color = colors.surface,
             shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
@@ -1676,151 +1738,280 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            LazyColumn(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .imePadding()
                     .navigationBarsPadding(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Custom path entry
-                item(key = "custom_path_row") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = customPath,
-                            onValueChange = { customPath = it },
-                            placeholder = { Text("Enter folder path...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(
-                            onClick = { vm.startNewChatInFolder(customPath) },
-                            enabled = customPath.isNotBlank(),
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
-                            shape = RoundedCornerShape(14.dp),
-                        ) { Text("Use") }
-                    }
-                }
-
-                // Recent Projects section
-                if (state.projects.isNotEmpty()) {
-                    item(key = "recent_proj_hdr") {
-                        Text(
-                            text = "Recent Projects",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.primary,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                    items(state.projects.take(5), key = { "proj_${it.id}" }) { proj ->
-                        val dir = proj.canonical?.takeIf { it.isNotBlank() }
-                            ?: proj.worktree?.takeIf { it.isNotBlank() }
-                            ?: return@items
-                        val pName = proj.name?.ifBlank { dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\') }
-                            ?: dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
-                        val isActive = dir.trimEnd('/', '\\').equals(state.activeWorkingDir.trimEnd('/', '\\'), ignoreCase = true)
-                        Surface(
-                            color = if (isActive) colors.primaryContainer else colors.surfaceVariant,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, if (isActive) colors.primary else colors.outline, RoundedCornerShape(14.dp))
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { vm.startNewChatInFolder(dir) },
-                        ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Optional manual path entry (toggled from header for clean VS Code-like UX)
+                    if (showPathInput) {
+                        item(key = "custom_path_row") {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(pName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = colors.onSurface)
-                                    Text(dir, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
+                                OutlinedTextField(
+                                    value = customPath,
+                                    onValueChange = { customPath = it },
+                                    placeholder = { Text("/path/to/project", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(
+                                    onClick = { vm.startNewChatInFolder(customPath) },
+                                    enabled = customPath.isNotBlank(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) { Text("Open") }
+                            }
+                        }
+                    }
+
+                    // Recent Projects as compact horizontal chips
+                    if (state.projects.isNotEmpty()) {
+                        item(key = "recent_proj_section") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = if (isActive) "Active" else "Use",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    text = "RECENT",
+                                    style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = colors.primary,
+                                    color = colors.onSurfaceVariant,
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    state.projects.take(6).forEach { proj ->
+                                        val dir = proj.canonical?.takeIf { it.isNotBlank() }
+                                            ?: proj.worktree?.takeIf { it.isNotBlank() }
+                                            ?: return@forEach
+                                        val pName = proj.name?.ifBlank { dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\') }
+                                            ?: dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+                                        val isActive = dir.trimEnd('/', '\\').equals(state.activeWorkingDir.trimEnd('/', '\\'), ignoreCase = true)
+                                        Surface(
+                                            onClick = { vm.startNewChatInFolder(dir) },
+                                            color = if (isActive) colors.primaryContainer else colors.surfaceVariant,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.border(
+                                                1.dp,
+                                                if (isActive) colors.primary else colors.outline,
+                                                RoundedCornerShape(12.dp),
+                                            ),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.FolderOpen,
+                                                    contentDescription = null,
+                                                    tint = if (isActive) colors.primary else colors.onSurfaceVariant,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Text(
+                                                    text = pName,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = if (isActive) colors.primary else colors.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Breadcrumb trail + Up + Show Hidden toggle
+                    item(key = "breadcrumb_bar") {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 4.dp),
+                        ) {
+                            HorizontalDivider(color = colors.outline)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(breadcrumbScroll),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    if (breadcrumbs.isEmpty()) {
+                                        Text(
+                                            text = "(server default)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    } else {
+                                        breadcrumbs.forEachIndexed { idx, (label, path) ->
+                                            val isLast = idx == breadcrumbs.lastIndex
+                                            Surface(
+                                                onClick = { if (!isLast) vm.browseFolder(path) },
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (isLast) colors.primaryContainer.copy(alpha = 0.6f) else Color.Transparent,
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (isLast) colors.primary else colors.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                                )
+                                            }
+                                            if (!isLast && label != "/") {
+                                                Text("/", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant.copy(alpha = 0.6f))
+                                            }
+                                        }
+                                    }
+                                }
+                                if (hiddenCount > 0) {
+                                    Surface(
+                                        onClick = { showHidden = !showHidden },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (showHidden) colors.primaryContainer else colors.surfaceVariant,
+                                    ) {
+                                        Text(
+                                            text = if (showHidden) "Hide .*" else "+$hiddenCount hidden",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (showHidden) colors.primary else colors.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                }
+                                if (parentPath.isNotBlank()) {
+                                    Surface(
+                                        onClick = { vm.browseFolder(parentPath) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = colors.surfaceVariant,
+                                    ) {
+                                        Text(
+                                            text = "↑ Up",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.onSurface,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (visibleSubdirs.isEmpty()) {
+                        item(key = "browse_empty") {
+                            Surface(
+                                color = colors.surfaceVariant.copy(alpha = 0.5f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = if (hiddenCount > 0 && !showHidden) {
+                                        "No visible subfolders here ($hiddenCount hidden). Tap Open This Folder below or show hidden."
+                                    } else {
+                                        "No subfolders here. Tap Open This Folder below to use this directory."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(14.dp),
                                 )
                             }
                         }
-                    }
-                }
-
-                // Directory browser section
-                item(key = "browse_hdr") {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
-                        HorizontalDivider(color = colors.outline)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = "Browse: ${state.folderBrowsePath.ifBlank { "(server default)" }}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (parentPath.isNotBlank()) {
-                                TextButton(onClick = { vm.browseFolder(parentPath) }) {
-                                    Text("↑ Up")
+                    } else {
+                        items(visibleSubdirs, key = { "dir_${it.path.ifBlank { it.name }}" }) { entry ->
+                            val label = entry.name.ifBlank {
+                                entry.path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { entry.path }
+                            }
+                            val sep = if (currentPath.contains("\\")) "\\" else "/"
+                            val full = when {
+                                entry.path.startsWith("/") || (entry.path.length >= 2 && entry.path[1] == ':') -> entry.path
+                                currentPath.isBlank() -> label
+                                else -> "${currentPath.trimEnd('/', '\\')}$sep$label"
+                            }
+                            Surface(
+                                onClick = { vm.browseFolder(full) },
+                                color = colors.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FolderOpen,
+                                        contentDescription = null,
+                                        tint = if (label.startsWith(".")) colors.onSurfaceVariant.copy(alpha = 0.6f) else colors.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (label.startsWith(".")) colors.onSurfaceVariant else colors.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(Icons.Rounded.ChevronRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
                     }
                 }
 
-                if (subdirs.isEmpty()) {
-                    item(key = "browse_empty") {
+                // Sticky VS Code-style "Open This Folder" bottom bar
+                HorizontalDivider(color = colors.outline)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surface)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "No subfolders in this directory.",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = currentFolderName,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = currentPath.ifBlank { "(server default)" },
+                            style = MaterialTheme.typography.labelSmall,
                             color = colors.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 8.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                } else {
-                    items(subdirs, key = { "dir_${it.path.ifBlank { it.name }}" }) { entry ->
-                        val label = entry.name.ifBlank {
-                            entry.path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { entry.path }
-                        }
-                        val sep = if (state.folderBrowsePath.contains("\\")) "\\" else "/"
-                        val full = when {
-                            entry.path.startsWith("/") || (entry.path.length >= 2 && entry.path[1] == ':') -> entry.path
-                            state.folderBrowsePath.isBlank() -> label
-                            else -> "${state.folderBrowsePath.trimEnd('/', '\\')}$sep$label"
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(colors.surfaceVariant)
-                                .clickable { vm.browseFolder(full) }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(Icons.Rounded.ChevronRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                        }
+                    Button(
+                        onClick = { vm.startNewChatInFolder(currentPath) },
+                        enabled = currentPath.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Open This Folder", maxLines = 1)
                     }
                 }
             }

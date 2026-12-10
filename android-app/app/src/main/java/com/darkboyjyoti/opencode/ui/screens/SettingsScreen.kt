@@ -518,20 +518,43 @@ fun SettingsScreen(
                                     }
                                 }
 
-                                // Compact Local Engine Controls (shown only when built-in local server is active)
+                                // Dynamic Local Engine Controls (Start / Restart / Stop reflect live state)
                                 if (activeServer?.isTermuxLocal == true) {
+                                    val isEngineConnected = state.connection == ConnectionState.CONNECTED
+                                    val isEngineStarting = state.connection == ConnectionState.CONNECTING
                                     HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
                                     Text("Built-in Local Engine (:4097)", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                         Button(
                                             onClick = { vm.startTermuxServer() },
+                                            enabled = !isEngineStarting,
                                             modifier = Modifier.weight(1f),
-                                            colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
-                                        ) { Text("Start / Restart") }
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (isEngineConnected) colors.secondaryContainer else colors.primary,
+                                                contentColor = if (isEngineConnected) colors.onSurface else colors.onPrimary,
+                                            ),
+                                        ) {
+                                            if (isEngineStarting) {
+                                                ClaudeWaveDots(
+                                                    color = colors.onSurfaceVariant,
+                                                    dotSize = 4.dp,
+                                                    spacing = 2.5.dp,
+                                                    travelDistance = 2.dp,
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("Starting")
+                                            } else {
+                                                Text(if (isEngineConnected) "Restart" else "Start")
+                                            }
+                                        }
                                         OutlinedButton(
                                             onClick = { vm.stopTermuxServer() },
+                                            enabled = isEngineConnected || isEngineStarting,
                                             modifier = Modifier.weight(1f),
-                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                contentColor = CoralError,
+                                                disabledContentColor = colors.onSurfaceVariant.copy(alpha = 0.38f),
+                                            ),
                                         ) { Text("Stop") }
                                     }
                                     ToggleRow("Auto-start local server on launch", state.settings.autoStartTermux) { vm.setAutoStart(it) }
@@ -953,206 +976,282 @@ fun SettingsScreen(
                         }
                         } // end MEMORY
 
-                        // ── Compact Debian Environment Summary Card (opens full modal) ──
+                        // ── Inline Debian Environment Controls (no nested modal indirection) ──
                         if (page == SettingsSubPage.DEBIAN) {
-                        SectionCard("Debian Environment") {
                             val env = state.standaloneEnv
                             val envReady = env.isBootstrapped && env.isOpenCodeInstalled
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(colors.background)
-                                    .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
-                                    .clickable { showLocalEnvModal = true }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            Surface(
+                                color = colors.surfaceVariant,
+                                shape = RoundedCornerShape(18.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(9.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            when {
-                                                state.standaloneBusy -> AmberWarn
-                                                envReady -> EmeraldOk
-                                                else -> colors.onSurfaceVariant.copy(alpha = 0.45f)
-                                            }
-                                        )
-                                )
                                 Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Text(
-                                        text = if (envReady) "Debian Linux • OpenCode ${env.openCodeVersion.ifBlank { "Ready" }}" else "Debian Linux (arm64)",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = colors.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = when {
-                                            state.standaloneBusy -> state.standaloneStepText.ifBlank { "Setting up..." }
-                                            envReady -> "${env.diskUsageMb} MB • /root accessible via Files app"
-                                            else -> "Tap to install Debian + official OpenCode & dev tools"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Surface(
-                                    color = colors.primaryContainer,
-                                    shape = RoundedCornerShape(10.dp),
-                                ) {
-                                    Text(
-                                        text = if (envReady) "Manage" else "Set Up",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.primary,
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                    )
-                                }
-                            }
-
-                            if (state.standaloneBusy) {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        Text(
-                                            text = "${state.standaloneStepText} (${(state.standaloneProgress * 100).toInt()}%)",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.primary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    when {
+                                                        state.standaloneBusy -> AmberWarn
+                                                        envReady -> EmeraldOk
+                                                        else -> colors.onSurfaceVariant.copy(alpha = 0.45f)
+                                                    }
+                                                )
                                         )
-                                        TextButton(
-                                            onClick = { vm.cancelStandaloneOperation() },
-                                        ) {
-                                            Text("Cancel", color = CoralError, style = MaterialTheme.typography.labelMedium)
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = if (envReady) "Debian Linux • OpenCode ${env.openCodeVersion.ifBlank { "Ready" }}" else "Debian Linux (arm64)",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = when {
+                                                    state.standaloneBusy -> state.standaloneStepText.ifBlank { "Setting up..." }
+                                                    envReady -> "${env.diskUsageMb} MB • /root accessible via Files app"
+                                                    else -> "Not installed — tap Set Up to bootstrap Debian + OpenCode"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
                                     }
-                                    LinearProgressIndicator(
-                                        progress = { state.standaloneProgress.coerceIn(0f, 1f) },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(5.dp)
-                                            .clip(RoundedCornerShape(6.dp)),
-                                    )
+
+                                    if (state.standaloneBusy) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Text(
+                                                    text = "${state.standaloneStepText} (${(state.standaloneProgress * 100).toInt()}%)",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.primary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                TextButton(onClick = { vm.cancelStandaloneOperation() }) {
+                                                    Text("Cancel", color = CoralError, style = MaterialTheme.typography.labelMedium)
+                                                }
+                                            }
+                                            LinearProgressIndicator(
+                                                progress = { state.standaloneProgress.coerceIn(0f, 1f) },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(5.dp)
+                                                    .clip(RoundedCornerShape(6.dp)),
+                                            )
+                                        }
+                                    } else if (!envReady) {
+                                        Button(
+                                            onClick = { showLocalEnvModal = true },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(14.dp),
+                                        ) {
+                                            Text("Set Up Debian Environment")
+                                        }
+                                    } else {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            FilledTonalButton(
+                                                onClick = { vm.updateStandaloneOpenCode() },
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(12.dp),
+                                            ) {
+                                                Text("Update OpenCode", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && !android.os.Environment.isExternalStorageManager()) {
+                                                        runCatching {
+                                                            val intent = android.content.Intent(
+                                                                android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                                                android.net.Uri.parse("package:${ctx.packageName}"),
+                                                            )
+                                                            ctx.startActivity(intent)
+                                                        }
+                                                    }
+                                                    vm.setupStandaloneStorage()
+                                                },
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(12.dp),
+                                            ) {
+                                                Text(
+                                                    if (env.storageLinked) "Storage Linked" else "Link Storage",
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            OutlinedButton(
+                                                onClick = { vm.installStandalonePackages(listOf("python3", "python3-pip", "nodejs", "npm")) },
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(12.dp),
+                                            ) {
+                                                Text("Install Py / Node", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { confirmRemoveEnv = true },
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
+                                            ) {
+                                                Text("Remove Env", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                        Text(
+                                            text = "Debian home (/root) is directly accessible from Android's Files app under OpenCode.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                        if (state.standaloneLog.isNotBlank()) {
+                                            Surface(
+                                                color = colors.background,
+                                                shape = RoundedCornerShape(12.dp),
+                                                border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Text(
+                                                    text = state.standaloneLog,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontFamily = MonoFontFamily,
+                                                    color = colors.onSurface,
+                                                    modifier = Modifier.padding(12.dp),
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                        }
-
                         } // end DEBIAN
 
-                        // ── AI Permissions & Global Instructions ──────────────
+                        // ── AI Permissions & Global Instructions (flat M3 list, no duplicate title card) ──
                         if (page == SettingsSubPage.AI_PERMISSIONS) {
-                        SectionCard("AI Permissions & Instructions") {
                             val activeCount = aiPolicies.values.count { it != com.darkboyjyoti.opencode.data.PermissionPolicy.DENY }
                             val sdcardEnabled = aiPolicies[com.darkboyjyoti.opencode.data.AiCapability.STORAGE_SDCARD] ==
                                 com.darkboyjyoti.opencode.data.PermissionPolicy.ALLOW_ALWAYS
 
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(colors.background)
-                                    .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
-                                    .clickable { showAiPermissions = true }
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            Surface(
+                                onClick = { showAiPermissions = true },
+                                color = colors.surfaceVariant,
+                                shape = RoundedCornerShape(16.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Box(
+                                Row(
                                     modifier = Modifier
-                                        .size(9.dp)
-                                        .clip(CircleShape)
-                                        .background(if (sdcardEnabled) AmberWarn else EmeraldOk)
-                                )
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Text(
-                                        text = "AI & Android Permissions",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = colors.onSurface,
+                                    Box(
+                                        modifier = Modifier
+                                            .size(9.dp)
+                                            .clip(CircleShape)
+                                            .background(if (sdcardEnabled) AmberWarn else EmeraldOk)
                                     )
-                                    Text(
-                                        text = "$activeCount active • /sdcard ${if (sdcardEnabled) "Mounted" else "Sandboxed"}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                }
-                                Surface(
-                                    color = colors.primaryContainer,
-                                    shape = RoundedCornerShape(10.dp),
-                                ) {
-                                    Text(
-                                        text = "Manage",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.primary,
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = "AI & Android Permissions",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.onSurface,
+                                        )
+                                        Text(
+                                            text = "$activeCount active • /sdcard ${if (sdcardEnabled) "Mounted" else "Sandboxed"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                    Surface(
+                                        color = colors.primaryContainer,
+                                        shape = RoundedCornerShape(10.dp),
+                                    ) {
+                                        Text(
+                                            text = "Manage",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.primary,
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                        )
+                                    }
                                 }
                             }
 
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(colors.background)
-                                    .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
-                                    .clickable { showAiPromptEditor = true }
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            Surface(
+                                onClick = { showAiPromptEditor = true },
+                                color = colors.surfaceVariant,
+                                shape = RoundedCornerShape(16.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Text(
-                                        text = "AI Instructions (AGENTS.md)",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = colors.onSurface,
-                                    )
-                                    Text(
-                                        text = "Edit global custom prompt loaded in every chat session",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                }
-                                Surface(
-                                    color = colors.secondaryContainer,
-                                    shape = RoundedCornerShape(10.dp),
-                                ) {
-                                    Text(
-                                        text = "Edit",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = "AI Instructions (AGENTS.md)",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.onSurface,
+                                        )
+                                        Text(
+                                            text = "Edit global custom prompt loaded in every chat session",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                    Surface(
+                                        color = colors.secondaryContainer,
+                                        shape = RoundedCornerShape(10.dp),
+                                    ) {
+                                        Text(
+                                            text = "Edit",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                        )
+                                    }
                                 }
                             }
-                        }
-
                         } // end AI_PERMISSIONS
 
                         // ── Voice & Speech (Gemini STT + Gemini/Edge TTS) ──
                         if (page == SettingsSubPage.VOICE) {
+                            var geminiRefreshSource by remember { mutableStateOf<String?>(null) }
+                            val globalFetchingGemini by com.darkboyjyoti.opencode.data.VoiceInputManager.isFetchingGeminiModels.collectAsState()
+                            LaunchedEffect(globalFetchingGemini) {
+                                if (!globalFetchingGemini) geminiRefreshSource = null
+                            }
+                            val fetchingStt = globalFetchingGemini && geminiRefreshSource != "tts"
+                            val fetchingTts = globalFetchingGemini && geminiRefreshSource != "stt"
                         SectionCard("Gemini Voice Input (STT)") {
                             LaunchedEffect(Unit) {
                                 com.darkboyjyoti.opencode.data.VoiceInputManager.init(ctx)
@@ -1163,7 +1262,6 @@ fun SettingsScreen(
                             val savedGeminiKey by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiApiKey.collectAsState()
                             val savedGeminiModel by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModel.collectAsState()
                             val geminiModels by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModels.collectAsState()
-                            val fetchingGemini by com.darkboyjyoti.opencode.data.VoiceInputManager.isFetchingGeminiModels.collectAsState()
                             val geminiErr by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiFetchError.collectAsState()
                             val savedLang by com.darkboyjyoti.opencode.data.VoiceInputManager.language.collectAsState()
 
@@ -1315,7 +1413,7 @@ fun SettingsScreen(
                                                 )
                                                 Text(
                                                     text = when {
-                                                        fetchingGemini -> "Fetching live models…"
+                                                        fetchingStt -> "Fetching live models…"
                                                         savedGeminiModel.isNotBlank() -> savedGeminiModel
                                                         savedGeminiKey.isBlank() -> "Add Gemini key to fetch models"
                                                         else -> "Tap refresh to fetch live models"
@@ -1326,12 +1424,8 @@ fun SettingsScreen(
                                                     maxLines = 1,
                                                 )
                                             }
-                                            if (fetchingGemini) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(16.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = colors.primary,
-                                                )
+                                            if (fetchingStt) {
+                                                ClaudeWaveDots(color = colors.primary, dotSize = 4.dp)
                                             } else {
                                                 Icon(
                                                     imageVector = if (geminiMenuOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -1365,6 +1459,7 @@ fun SettingsScreen(
                                 }
                                 IconButton(
                                     onClick = {
+                                        geminiRefreshSource = "stt"
                                         val k = geminiKeyDraft.trim().ifBlank { savedGeminiKey }
                                         if (k.isNotBlank() && k != savedGeminiKey) {
                                             com.darkboyjyoti.opencode.data.VoiceInputManager.setGeminiApiKey(ctx, k)
@@ -1372,10 +1467,10 @@ fun SettingsScreen(
                                             com.darkboyjyoti.opencode.data.VoiceInputManager.fetchGeminiModels(ctx, k)
                                         }
                                     },
-                                    enabled = !fetchingGemini,
+                                    enabled = !fetchingStt,
                                 ) {
-                                    if (fetchingGemini) {
-                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    if (fetchingStt) {
+                                        ClaudeWaveDots(color = colors.primary, dotSize = 4.dp)
                                     } else {
                                         Icon(Icons.Rounded.Refresh, contentDescription = "Fetch Gemini models")
                                     }
@@ -1435,7 +1530,6 @@ fun SettingsScreen(
                             val savedTtsModel by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsModel.collectAsState()
                             val geminiTtsModels by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsModels.collectAsState()
                             val savedTtsVoice by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsVoice.collectAsState()
-                            val fetchingGemini by com.darkboyjyoti.opencode.data.VoiceInputManager.isFetchingGeminiModels.collectAsState()
 
                             var ttsModelMenuOpen by remember { mutableStateOf(false) }
                             var ttsVoiceMenuOpen by remember { mutableStateOf(false) }
@@ -1518,7 +1612,7 @@ fun SettingsScreen(
                                                     )
                                                     Text(
                                                         text = when {
-                                                            fetchingGemini -> "Fetching live TTS models…"
+                                                            fetchingTts -> "Fetching live TTS models…"
                                                             savedTtsModel.isNotBlank() -> savedTtsModel
                                                             savedGeminiKey.isBlank() -> "Add Gemini key above to fetch"
                                                             else -> "Tap refresh to fetch TTS models"
@@ -1529,11 +1623,12 @@ fun SettingsScreen(
                                                         maxLines = 1,
                                                     )
                                                 }
-                                                if (fetchingGemini) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier.size(16.dp),
-                                                        strokeWidth = 2.dp,
+                                                if (fetchingTts) {
+                                                    ClaudeWaveDots(
                                                         color = colors.primary,
+                                                        dotSize = 3.8.dp,
+                                                        spacing = 2.dp,
+                                                        travelDistance = 2.dp,
                                                     )
                                                 } else {
                                                     Icon(
@@ -1567,11 +1662,19 @@ fun SettingsScreen(
                                         }
                                     }
                                     IconButton(
-                                        onClick = { com.darkboyjyoti.opencode.data.VoiceInputManager.fetchGeminiModels(ctx) },
-                                        enabled = !fetchingGemini,
+                                        onClick = {
+                                            geminiRefreshSource = "tts"
+                                            com.darkboyjyoti.opencode.data.VoiceInputManager.fetchGeminiModels(ctx)
+                                        },
+                                        enabled = !globalFetchingGemini,
                                     ) {
-                                        if (fetchingGemini) {
-                                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        if (fetchingTts) {
+                                            ClaudeWaveDots(
+                                                color = colors.primary,
+                                                dotSize = 3.8.dp,
+                                                spacing = 2.dp,
+                                                travelDistance = 2.dp,
+                                            )
                                         } else {
                                             Icon(Icons.Rounded.Refresh, contentDescription = "Fetch Gemini TTS models")
                                         }
@@ -1707,69 +1810,76 @@ fun SettingsScreen(
 
                         } // end VOICE
 
-                        // ── System & Stability (Phantom Process Killer Check) ──
+                        // ── System & Stability (flat inline Phantom Process Killer status + guide) ──
                         if (page == SettingsSubPage.SYSTEM) {
-                        SectionCard("System & Stability") {
                             val ppkOk = phantomInfo.status != com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(colors.background)
-                                    .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        phantomInfo = com.darkboyjyoti.opencode.data.PhantomProcessHelper.inspect(ctx)
-                                        if (phantomInfo.steps.isNotEmpty()) showPhantomGuide = true
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            Surface(
+                                color = colors.surfaceVariant,
+                                shape = RoundedCornerShape(18.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(9.dp)
-                                        .clip(CircleShape)
-                                        .background(if (ppkOk) EmeraldOk else AmberWarn)
-                                )
                                 Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Text(
-                                        text = "Phantom Process Killer",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = colors.onSurface,
-                                    )
-                                    Text(
-                                        text = "${phantomInfo.androidVersionLabel} • ${
-                                            when (phantomInfo.status) {
-                                                com.darkboyjyoti.opencode.data.PhantomProcessStatus.DISABLED -> "Disabled (Optimal)"
-                                                com.darkboyjyoti.opencode.data.PhantomProcessStatus.NOT_AFFECTED -> "Not affected"
-                                                com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE -> "Active (Tap to fix)"
-                                            }
-                                        }",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (ppkOk) colors.onSurfaceVariant else AmberWarn,
-                                    )
-                                }
-                                if (phantomInfo.steps.isNotEmpty()) {
-                                    Surface(
-                                        color = if (ppkOk) colors.secondaryContainer else AmberWarn.copy(alpha = 0.16f),
-                                        shape = RoundedCornerShape(10.dp),
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(if (ppkOk) EmeraldOk else AmberWarn)
+                                        )
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "Phantom Process Killer",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.onSurface,
+                                            )
+                                            Text(
+                                                text = "${phantomInfo.androidVersionLabel} • ${
+                                                    when (phantomInfo.status) {
+                                                        com.darkboyjyoti.opencode.data.PhantomProcessStatus.DISABLED -> "Disabled (Optimal)"
+                                                        com.darkboyjyoti.opencode.data.PhantomProcessStatus.NOT_AFFECTED -> "Not affected"
+                                                        com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE -> "Active (May kill background engine)"
+                                                    }
+                                                }",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (ppkOk) colors.onSurfaceVariant else AmberWarn,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                phantomInfo = com.darkboyjyoti.opencode.data.PhantomProcessHelper.inspect(ctx)
+                                                vm.showToast("Status refreshed")
+                                            },
+                                        ) {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = "Recheck", tint = colors.onSurfaceVariant)
+                                        }
+                                    }
+                                    if (phantomInfo.steps.isNotEmpty()) {
+                                        HorizontalDivider(color = colors.outline.copy(alpha = 0.5f))
                                         Text(
-                                            text = if (ppkOk) "Guide" else "Fix",
+                                            text = if (ppkOk) "Verification & Tips" else "How to Disable",
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (ppkOk) colors.onSurfaceVariant else AmberWarn,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            color = colors.onSurface,
                                         )
+                                        phantomInfo.steps.forEachIndexed { i, step ->
+                                            Text(
+                                                text = "${i + 1}. $step",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.onSurfaceVariant,
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
-
                         } // end SYSTEM
 
                         // ── Appearance & Feedback ──────────────────────────────
@@ -1816,10 +1926,13 @@ fun SettingsScreen(
                                     value = displayNameDraft,
                                     onValueChange = { displayNameDraft = it.take(24) },
                                     singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
                                     placeholder = {
                                         Text(
-                                            autoDetectedName ?: "Auto-detected from Memory / Git",
+                                            text = autoDetectedName ?: "Your name (auto)",
                                             style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     },
                                     modifier = Modifier.weight(1f),
@@ -1832,6 +1945,7 @@ fun SettingsScreen(
                                             else "Display name saved",
                                         )
                                     },
+                                    shape = RoundedCornerShape(14.dp),
                                 ) {
                                     Text("Save")
                                 }
@@ -1839,29 +1953,54 @@ fun SettingsScreen(
                         }
                         SectionCard("Engine Notification") {
                             val notifCtx = androidx.compose.ui.platform.LocalContext.current
-                            OutlinedButton(
-                                onClick = {
+                            var isChannelHidden by remember {
+                                mutableStateOf(
                                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                                        runCatching {
-                                            val intent = android.content.Intent(
-                                                android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS,
-                                            ).apply {
-                                                putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, notifCtx.packageName)
-                                                putExtra(
-                                                    android.provider.Settings.EXTRA_CHANNEL_ID,
-                                                    com.darkboyjyoti.opencode.data.StandaloneEngineService.ENGINE_CHANNEL_ID,
-                                                )
-                                                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            }
-                                            notifCtx.startActivity(intent)
-                                        }.onFailure {
-                                            vm.showToast("Open App Info → Notifications → OpenCode Local Server")
-                                        }
-                                    }
-                                },
+                                        val nm = notifCtx.getSystemService(android.app.NotificationManager::class.java)
+                                        nm?.getNotificationChannel(com.darkboyjyoti.opencode.data.StandaloneEngineService.ENGINE_CHANNEL_ID)
+                                            ?.importance == android.app.NotificationManager.IMPORTANCE_NONE
+                                    } else false
+                                )
+                            }
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text("Hide Engine Notification (Keeps Server Alive)")
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = "Hide Engine Notification",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        text = "Keeps local server alive in background",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = isChannelHidden,
+                                    onCheckedChange = {
+                                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                                            runCatching {
+                                                val intent = android.content.Intent(
+                                                    android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS,
+                                                ).apply {
+                                                    putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, notifCtx.packageName)
+                                                    putExtra(
+                                                        android.provider.Settings.EXTRA_CHANNEL_ID,
+                                                        com.darkboyjyoti.opencode.data.StandaloneEngineService.ENGINE_CHANNEL_ID,
+                                                    )
+                                                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                                notifCtx.startActivity(intent)
+                                            }.onFailure {
+                                                vm.showToast("Open App Info → Notifications → OpenCode Local Server")
+                                            }
+                                        }
+                                    },
+                                )
                             }
                         }
                         } // end APPEARANCE

@@ -200,6 +200,8 @@ class StandaloneBridgeServer(private val context: Context) {
                     pathOnly == "/notif-dismiss" -> handleNotifDismiss(s, q)
                     pathOnly == "/memory/view" -> handleMemoryView(s, q)
                     pathOnly == "/memory/save" -> handleMemorySave(s, q, bodyText)
+                    pathOnly == "/memory/patch" -> handleMemoryPatch(s, q, bodyText)
+                    pathOnly == "/memory/remove" -> handleMemoryRemove(s, q, bodyText)
                     pathOnly == "/memory/search" -> handleMemorySearch(s, q)
                     pathOnly == "/memory/delete" -> handleMemoryDelete(s, q)
                     pathOnly == "/cron/list" -> handleCronList(s)
@@ -1168,6 +1170,38 @@ class StandaloneBridgeServer(private val context: Context) {
             return
         }
         val result = MemoryManager.delete(context, target, fromAi = true)
+        writeResponse(s, 200, result)
+    }
+
+    private fun handleMemoryPatch(s: Socket, q: Map<String, String>, bodyText: String) {
+        if (!checkMemoryEnabled(s)) return
+        val target = q["target"].orEmpty().trim().ifBlank { "memory" }
+        var oldText = q["old"].orEmpty()
+        var newText = q["new"].orEmpty()
+        if (oldText.isBlank() && bodyText.isNotBlank()) {
+            runCatching {
+                val obj = JSONObject(bodyText)
+                oldText = obj.optString("old", "")
+                newText = obj.optString("new", "")
+            }
+        }
+        if (oldText.isBlank()) {
+            writeResponse(s, 400, "Missing 'old' text to patch")
+            return
+        }
+        val result = MemoryManager.patch(context, target, oldText, newText, fromAi = true)
+        writeResponse(s, 200, result)
+    }
+
+    private fun handleMemoryRemove(s: Socket, q: Map<String, String>, bodyText: String) {
+        if (!checkMemoryEnabled(s)) return
+        val target = q["target"].orEmpty().trim().ifBlank { "memory" }
+        val matchText = bodyText.ifBlank { q["match"].orEmpty() }.trim()
+        if (matchText.isBlank()) {
+            writeResponse(s, 400, "Missing match text to remove")
+            return
+        }
+        val result = MemoryManager.removeLine(context, target, matchText, fromAi = true)
         writeResponse(s, 200, result)
     }
 

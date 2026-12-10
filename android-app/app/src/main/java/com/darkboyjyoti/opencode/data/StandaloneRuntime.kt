@@ -858,7 +858,7 @@ _bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/notif-dismiss?id=${'$'}1"
             """#!/bin/sh
 CMD="${'$'}1"
 [ -z "${'$'}CMD" ] && {
-  echo "Usage: opencode-memory <view|save|append|search|delete> [target] [text]" >&2
+  echo "Usage: opencode-memory <view|save|append|patch|remove|search|delete> [target] [args...]" >&2
   echo "  Targets: user | memory | topic:<name>" >&2
   exit 1
 }
@@ -883,12 +883,23 @@ case "${'$'}CMD" in
       _bridge_req -X POST --data-binary @- "${'$'}OPENCODE_ANDROID_BRIDGE_URL/memory/save?target=${'$'}TARGET&append=${'$'}APPEND_FLAG"
     fi
     ;;
+  patch|replace)
+    TARGET="${'$'}1"; OLD="${'$'}2"; NEW="${'$'}3"
+    [ -z "${'$'}TARGET" ] || [ -z "${'$'}OLD" ] && { echo "Usage: opencode-memory patch <user|memory|topic:name> <old_text> <new_text>" >&2; exit 1; }
+    _bridge_req -G --data-urlencode "target=${'$'}TARGET" --data-urlencode "old=${'$'}OLD" --data-urlencode "new=${'$'}NEW" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/memory/patch"
+    ;;
+  remove|rm)
+    TARGET="${'$'}1"; [ -z "${'$'}TARGET" ] && { echo "Usage: opencode-memory remove <user|memory|topic:name> <match_text>" >&2; exit 1; }
+    shift 1
+    [ -z "${'$'}*" ] && { echo "Usage: opencode-memory remove <user|memory|topic:name> <match_text>" >&2; exit 1; }
+    _bridge_req -X POST --data-raw "${'$'}*" "${'$'}OPENCODE_ANDROID_BRIDGE_URL/memory/remove?target=${'$'}TARGET"
+    ;;
   delete|clear)
     [ -z "${'$'}1" ] && { echo "Usage: opencode-memory delete <user|memory|topic:name>" >&2; exit 1; }
     _bridge_req -X POST "${'$'}OPENCODE_ANDROID_BRIDGE_URL/memory/delete?target=${'$'}1"
     ;;
   *)
-    echo "Unknown subcommand: ${'$'}CMD (use view|save|append|search|delete)" >&2
+    echo "Unknown subcommand: ${'$'}CMD (use view|save|append|patch|remove|search|delete)" >&2
     exit 1
     ;;
 esac
@@ -1029,7 +1040,7 @@ esac
                 appendLine("  - **Screenshots & Screen Recordings**: ALWAYS save under `/sdcard/Pictures/OpenCode/` (run `mkdir -p /sdcard/Pictures/OpenCode` first, e.g. `screencap -p /sdcard/Pictures/OpenCode/screen_\$(date +%Y%m%d_%H%M%S).png` or `screenrecord /sdcard/Pictures/OpenCode/rec_\$(date +%Y%m%d_%H%M%S).mp4`). NEVER save screenshots or videos directly to `/sdcard/` root.")
                 appendLine("  - **Screen Control / UI Automation**: Store temporary `uiautomator dump` XML files in `/data/local/tmp/ui.xml` (not `/sdcard/`).")
             }
-            appendLine("- **Persistent Memory (`opencode-memory`)**: Use `opencode-memory view [user|memory|topic:<name>]`, `opencode-memory search <query>`, `opencode-memory append <user|memory|topic:<name>> <fact>`, or `opencode-memory save <target> <text>` ONLY for durable user preferences, recurring project facts, or when the user asks you to remember something. Keep `user` (<=800 chars) and `memory` (<=1200 chars) ultra-concise; store deep notes in `topic:<name>`. Never store passwords/secrets.")
+            appendLine("- **Persistent Memory (`opencode-memory`)**: Use `opencode-memory view [user|memory|topic:<name>]`, `opencode-memory search <query>`, `opencode-memory append <target> <fact>`, `opencode-memory patch <target> <old> <new>`, `opencode-memory remove <target> <match>`, or `opencode-memory save <target> <text>` ONLY for durable user preferences, recurring project facts, or when the user asks you to remember something. Keep `user` (<=800 chars) and `memory` (<=1200 chars) ultra-concise (compact with `patch`/`remove` when near capacity); store deep notes in `topic:<name>`. Never store passwords/secrets.")
             appendLine("- **Scheduled Tasks & Heartbeat (`opencode-cron`, `opencode-heartbeat`)**: For ANY reminder, timer, or scheduled task (e.g. 'remind me in 1 minute', 'at 01:00 PM', 'daily 09:00 AM'), ALWAYS use `opencode-cron` (`in <min> <msg>`, `at <time> <msg>`, `daily <time> <msg>`, `agent-daily <time> <prompt>`, `list`, `delete <id>`) — NEVER use `sleep` hacks. Always report times in the user's local timezone and 12-hr/24-hr clock format from `<device_clock>`.")
             append("<!-- OPENCODE-ANDROID-MANAGED-END -->")
         }

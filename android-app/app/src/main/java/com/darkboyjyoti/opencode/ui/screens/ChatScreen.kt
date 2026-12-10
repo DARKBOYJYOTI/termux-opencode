@@ -1302,8 +1302,9 @@ fun ChatScreen(
                     }
 
                     LaunchedEffect(showSkillMenu) {
-                        if (showSkillMenu && state.skills.isEmpty() && state.connection == ConnectionState.CONNECTED) {
-                            vm.refreshSkillsAndCommands()
+                        if (showSkillMenu && state.connection == ConnectionState.CONNECTED) {
+                            if (state.skills.isEmpty()) vm.refreshSkillsAndCommands()
+                            if (state.mcpServers.isEmpty()) vm.refreshMcps()
                         }
                     }
 
@@ -1312,6 +1313,15 @@ fun ChatScreen(
                         else state.skills.filter {
                             it.name.lowercase().contains(skillQuery) ||
                                 (it.description?.lowercase()?.contains(skillQuery) == true)
+                        }
+                    }
+                    val filteredConnectedMcps = remember(showSkillMenu, skillQuery, state.mcpServers) {
+                        if (!showSkillMenu) emptyList()
+                        else state.mcpServers.filter { srv ->
+                            srv.status.status.equals("connected", ignoreCase = true) && (
+                                srv.name.lowercase().contains(skillQuery) ||
+                                    (srv.title?.lowercase()?.contains(skillQuery) == true)
+                            )
                         }
                     }
 
@@ -1379,7 +1389,7 @@ fun ChatScreen(
                     }
 
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = showSkillMenu && filteredSkills.isNotEmpty(),
+                        visible = showSkillMenu && (filteredSkills.isNotEmpty() || filteredConnectedMcps.isNotEmpty()),
                         enter = fadeIn(tween(130)) + expandVertically(tween(160), expandFrom = Alignment.Bottom),
                         exit = fadeOut(tween(100)) + shrinkVertically(tween(130), shrinkTowards = Alignment.Bottom),
                         modifier = Modifier
@@ -1396,43 +1406,121 @@ fun ChatScreen(
                                 .border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
                         ) {
                             LazyColumn(
-                                modifier = Modifier.heightIn(max = 240.dp),
+                                modifier = Modifier.heightIn(max = 260.dp),
                                 contentPadding = PaddingValues(vertical = 6.dp),
                             ) {
-                                items(filteredSkills, key = { it.id }) { skill ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                val match = skillMentionMatch
-                                                if (match != null) {
-                                                    val atIdx = inputText.lastIndexOf('@')
-                                                    val prefix = if (atIdx >= 0) inputText.substring(0, atIdx) else inputText
-                                                    textFieldState.setTextAndPlaceCursorAtEnd("$prefix@${skill.name} ")
+                                if (filteredSkills.isNotEmpty()) {
+                                    item(key = "mention_hdr_skills") {
+                                        Text(
+                                            text = "SKILLS",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                    items(filteredSkills, key = { "skill_${it.id}" }) { skill ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    val match = skillMentionMatch
+                                                    if (match != null) {
+                                                        val atIdx = inputText.lastIndexOf('@')
+                                                        val prefix = if (atIdx >= 0) inputText.substring(0, atIdx) else inputText
+                                                        textFieldState.setTextAndPlaceCursorAtEnd("$prefix@${skill.name} ")
+                                                    }
+                                                }
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "@${skill.name}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = colors.primary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                                if (!skill.description.isNullOrBlank()) {
+                                                    Text(
+                                                        text = skill.description,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
                                                 }
                                             }
-                                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "@${skill.name}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = colors.primary,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                            if (!skill.description.isNullOrBlank()) {
-                                                Text(
-                                                    text = skill.description,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = colors.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
+                                            Text("Skill", style = MaterialTheme.typography.labelSmall, color = VioletSkill)
                                         }
-                                        Text("skill", style = MaterialTheme.typography.labelSmall, color = VioletSkill)
+                                    }
+                                }
+                                if (filteredConnectedMcps.isNotEmpty()) {
+                                    if (filteredSkills.isNotEmpty()) {
+                                        item(key = "mention_div_mcp") {
+                                            HorizontalDivider(
+                                                color = colors.outline.copy(alpha = 0.6f),
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
+                                    item(key = "mention_hdr_mcp") {
+                                        Text(
+                                            text = "MCP",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                    items(filteredConnectedMcps, key = { "mcp_${it.name}" }) { mcp ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    val match = skillMentionMatch
+                                                    if (match != null) {
+                                                        val atIdx = inputText.lastIndexOf('@')
+                                                        val prefix = if (atIdx >= 0) inputText.substring(0, atIdx) else inputText
+                                                        textFieldState.setTextAndPlaceCursorAtEnd("$prefix@${mcp.name} ")
+                                                    }
+                                                }
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.weight(1f),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(EmeraldOk),
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "@${mcp.name}",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = EmeraldOk,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                    if (!mcp.title.isNullOrBlank() && !mcp.title.equals(mcp.name, ignoreCase = true)) {
+                                                        Text(
+                                                            text = mcp.title,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = colors.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text("MCP", style = MaterialTheme.typography.labelSmall, color = EmeraldOk)
+                                        }
                                     }
                                 }
                             }
@@ -3714,9 +3802,11 @@ private fun MessageItem(
                 }
             }
             val isWorking = msg.isStreaming || stepsHasRunningTool
-            val rightStatusText = remember(liveActivityLabel, failedToolLabel, stepsCountLabel, isDeepInterleaved) {
+            val hasActiveInlineStep = isDeepInterleaved && stepsHasRunningTool
+            val showHeaderWave = isWorking && !hasActiveInlineStep
+            val rightStatusText = remember(liveActivityLabel, failedToolLabel, stepsCountLabel, isDeepInterleaved, hasActiveInlineStep) {
                 when {
-                    liveActivityLabel != null -> "($liveActivityLabel)"
+                    !hasActiveInlineStep && liveActivityLabel != null -> "($liveActivityLabel)"
                     !isDeepInterleaved && failedToolLabel != null -> "· $failedToolLabel"
                     !isDeepInterleaved && stepsCountLabel != null -> "· $stepsCountLabel"
                     else -> null
@@ -3798,7 +3888,7 @@ private fun MessageItem(
                             )
                         }
                     }
-                    if (isWorking) {
+                    if (showHeaderWave) {
                         Spacer(Modifier.width(3.dp))
                         ClaudeWaveDots(
                             color = colors.primary,
@@ -3885,29 +3975,8 @@ private fun MessageItem(
                     InlineErrorBanner(msg.errorText)
                 }
 
-                // Subtle pulsing streaming indicator at the bottom of an actively streaming reply
                 val speakableText = remember(textParts) {
                     textParts.joinToString("\n\n") { it.text }.trim()
-                }
-                if (msg.isStreaming && speakableText.isNotBlank()) {
-                    val pulse = rememberInfiniteTransition(label = "streamCursor")
-                    val dotAlpha by pulse.animateFloat(
-                        initialValue = 0.28f,
-                        targetValue = 1.0f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(550, easing = LinearEasing),
-                            repeatMode = RepeatMode.Reverse,
-                        ),
-                        label = "streamCursorAlpha",
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .alpha(dotAlpha)
-                            .clip(CircleShape)
-                            .background(colors.primary),
-                    )
                 }
 
                 // OpenCode-style compact turn footer with duration, tok/s, context %, 1-tap Copy, Regenerate, Info, and Speak
