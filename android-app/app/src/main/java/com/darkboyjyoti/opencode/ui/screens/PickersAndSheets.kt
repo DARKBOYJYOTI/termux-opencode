@@ -219,7 +219,7 @@ fun SessionDrawerContent(
                         placeholder = { Text("Search", color = colors.onSurfaceVariant, maxLines = 1) },
                         leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.onSurfaceVariant) },
                         singleLine = true,
-                        shape = RoundedCornerShape(28.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
                             .focusRequester(searchFocusRequester),
@@ -1793,12 +1793,26 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                         .horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    state.projects.take(6).forEach { proj ->
-                                        val dir = proj.canonical?.takeIf { it.isNotBlank() }
-                                            ?: proj.worktree?.takeIf { it.isNotBlank() }
-                                            ?: return@forEach
-                                        val pName = proj.name?.ifBlank { dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\') }
-                                            ?: dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+                                    val uniqueRecents = remember(state.projects) {
+                                        val raw = state.projects.mapNotNull { proj ->
+                                            val dir = (proj.canonical?.takeIf { it.isNotBlank() }
+                                                ?: proj.worktree?.takeIf { it.isNotBlank() })?.trim()
+                                                ?: return@mapNotNull null
+                                            val base = proj.name?.trim()?.takeIf { it.isNotBlank() }
+                                                ?: dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+                                                    .ifBlank { if (dir.startsWith("/")) "/" else dir }
+                                            Triple(dir, base, dir.trimEnd('/', '\\').lowercase())
+                                        }.distinctBy { it.third }.take(6)
+                                        val baseCounts = raw.groupingBy { it.second.lowercase() }.eachCount()
+                                        raw.map { (dir, base, _) ->
+                                            val display = if ((baseCounts[base.lowercase()] ?: 0) > 1) {
+                                                val segs = dir.trimEnd('/', '\\').split('/', '\\').filter { it.isNotBlank() }
+                                                if (segs.size >= 2) "${segs[segs.size - 2]}/${segs.last()}" else base
+                                            } else base
+                                            dir to display
+                                        }
+                                    }
+                                    uniqueRecents.forEach { (dir, pName) ->
                                         val isActive = dir.trimEnd('/', '\\').equals(state.activeWorkingDir.trimEnd('/', '\\'), ignoreCase = true)
                                         Surface(
                                             onClick = { vm.startNewChatInFolder(dir) },
@@ -1867,18 +1881,23 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                             Surface(
                                                 onClick = { if (!isLast) vm.browseFolder(path) },
                                                 shape = RoundedCornerShape(8.dp),
-                                                color = if (isLast) colors.primaryContainer.copy(alpha = 0.6f) else Color.Transparent,
+                                                color = if (isLast) colors.primaryContainer.copy(alpha = 0.75f) else colors.surfaceVariant.copy(alpha = 0.85f),
+                                                modifier = Modifier.border(
+                                                    width = 1.dp,
+                                                    color = if (isLast) colors.primary.copy(alpha = 0.55f) else colors.outline.copy(alpha = 0.55f),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                ),
                                             ) {
                                                 Text(
                                                     text = label,
                                                     style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
-                                                    color = if (isLast) colors.primary else colors.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                                    fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (isLast) colors.primary else colors.onSurface,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                                 )
                                             }
                                             if (!isLast && label != "/") {
-                                                Text("/", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant.copy(alpha = 0.6f))
+                                                Text("/", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant.copy(alpha = 0.7f))
                                             }
                                         }
                                     }

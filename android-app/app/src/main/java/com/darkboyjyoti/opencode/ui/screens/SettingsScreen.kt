@@ -74,6 +74,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -1233,8 +1234,8 @@ fun SettingsScreen(
                             HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
 
                             Text(
-                                text = "Gemini API Key (Google AI Studio — Used for STT & TTS)",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = "Gemini API",
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.onSurface,
                             )
@@ -1246,8 +1247,7 @@ fun SettingsScreen(
                                 OutlinedTextField(
                                     value = geminiKeyDraft,
                                     onValueChange = { geminiKeyDraft = it },
-                                    label = { Text("Gemini API Key") },
-                                    placeholder = { Text("AIza...") },
+                                    placeholder = { Text("Gemini API Key", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                     singleLine = true,
                                     visualTransformation = if (showGeminiKey) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
                                     trailingIcon = {
@@ -1255,7 +1255,7 @@ fun SettingsScreen(
                                             Text(if (showGeminiKey) "Hide" else "Show", style = MaterialTheme.typography.labelSmall)
                                         }
                                     },
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.weight(1f),
                                 )
                                 Button(
@@ -1267,7 +1267,8 @@ fun SettingsScreen(
                                             android.widget.Toast.LENGTH_SHORT,
                                         ).show()
                                     },
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.height(56.dp),
                                 ) { Text("Save") }
                             }
 
@@ -1736,20 +1737,41 @@ fun SettingsScreen(
                                 HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     phantomInfo.steps.forEachIndexed { idx, step ->
+                                        val cleanedStep = step.trim().replaceFirst(Regex("^\\d+\\.\\s*"), "")
                                         Text(
-                                            text = "${idx + 1}. $step",
+                                            text = "${idx + 1}. $cleanedStep",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.onSurfaceVariant,
                                         )
                                     }
                                 }
-                                if (phantomInfo.status == com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE) {
-                                    FilledTonalButton(
-                                        onClick = { showPhantomGuide = true },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text("Open Fix Commands")
-                                    }
+                            }
+                            if (phantomInfo.adbCommands.isNotBlank()) {
+                                Surface(
+                                    color = colors.background,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, colors.outline, RoundedCornerShape(12.dp)),
+                                ) {
+                                    Text(
+                                        text = phantomInfo.adbCommands,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = MonoFontFamily,
+                                        color = colors.onSurface,
+                                        modifier = Modifier.padding(12.dp),
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = {
+                                        val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("ADB Commands", phantomInfo.adbCommands))
+                                        vm.showToast("ADB commands copied")
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Copy ADB Commands")
                                 }
                             }
                         }
@@ -1828,14 +1850,79 @@ fun SettingsScreen(
 
                         // ── Providers & Collapsible Advanced ───────────────────
                         if (page == SettingsSubPage.PROVIDERS) {
-                        SectionCard("Providers & Advanced") {
+                        SectionCard("Providers & Connectors") {
+                            val connectedProviders = remember(state.integrations) {
+                                state.integrations.filter { it.connected }
+                            }
                             if (state.integrations.isNotEmpty()) {
-                                val connected = state.integrations.count { it.connected }
-                                Text("$connected / ${state.integrations.size} providers connected · ${state.models.size} models", style = MaterialTheme.typography.bodySmall, color = EmeraldOk)
+                                Text(
+                                    text = "${connectedProviders.size} / ${state.integrations.size} providers connected · ${state.models.size} models",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = EmeraldOk,
+                                )
                             }
-                            FilledTonalButton(onClick = { vm.navigate(AppScreen.CONNECT) }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Connect Providers (/connect)")
+                            if (connectedProviders.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    connectedProviders.take(6).forEach { integ ->
+                                        Surface(
+                                            onClick = { vm.navigate(AppScreen.CONNECT) },
+                                            color = colors.background,
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(EmeraldOk),
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = integ.name,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = colors.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        text = "Connected",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = EmeraldOk,
+                                                    )
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ChevronRight,
+                                                    contentDescription = null,
+                                                    tint = colors.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
+                            FilledTonalButton(
+                                onClick = { vm.navigate(AppScreen.CONNECT) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(if (connectedProviders.isNotEmpty()) "Manage All Providers" else "Connect Providers (/connect)")
+                            }
+                            val advChevDeg by androidx.compose.animation.core.animateFloatAsState(
+                                targetValue = if (showAdvanced) 180f else 0f,
+                                animationSpec = androidx.compose.animation.core.tween(200),
+                                label = "adv_chev",
+                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1845,7 +1932,12 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text("Advanced Server Options", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
-                                Icon(if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = colors.onSurfaceVariant)
+                                Icon(
+                                    imageVector = Icons.Rounded.ExpandMore,
+                                    contentDescription = null,
+                                    tint = colors.onSurfaceVariant,
+                                    modifier = Modifier.rotate(advChevDeg),
+                                )
                             }
                             AnimatedVisibility(visible = showAdvanced) {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1985,6 +2077,7 @@ fun SettingsScreen(
                             )
                         },
                         supportingText = { Text("${editingCoreDraft.length} / $maxLen chars") },
+                        shape = RoundedCornerShape(14.dp),
                     )
                 }
             },
@@ -2028,6 +2121,7 @@ fun SettingsScreen(
                             singleLine = true,
                             label = { Text("Topic name") },
                             placeholder = { Text("e.g., android_build, server_urls") },
+                            shape = RoundedCornerShape(14.dp),
                         )
                     }
                     OutlinedTextField(
@@ -2044,6 +2138,7 @@ fun SettingsScreen(
                         supportingText = {
                             Text("${editingTopicContentDraft.length} / ${com.darkboyjyoti.opencode.data.MemoryManager.TOPIC_MAX_CHARS} chars")
                         },
+                        shape = RoundedCornerShape(14.dp),
                     )
                 }
             },
@@ -2122,6 +2217,7 @@ fun SettingsScreen(
                         singleLine = true,
                         label = { Text("Task name (optional)") },
                         placeholder = { Text("e.g. Morning Brief") },
+                        shape = RoundedCornerShape(14.dp),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("daily" to "Daily", "once" to "Once", "interval" to "Every N min").forEach { (k, lbl) ->
@@ -2177,6 +2273,7 @@ fun SettingsScreen(
                         singleLine = true,
                         label = { Text(if (taskKindDraft == "interval") "Interval (minutes)" else "Local time") },
                         placeholder = { Text(if (taskKindDraft == "interval") "e.g. 30" else timePlaceholder) },
+                        shape = RoundedCornerShape(14.dp),
                     )
                     OutlinedTextField(
                         value = taskPromptDraft,
@@ -2186,6 +2283,7 @@ fun SettingsScreen(
                         maxLines = 6,
                         label = { Text(if (taskModeDraft == "agent") "AI Prompt" else "Reminder message") },
                         placeholder = { Text(if (taskModeDraft == "agent") "Check server status and notify if errors..." else "e.g. Time to drink water!") },
+                        shape = RoundedCornerShape(14.dp),
                     )
                 }
             },
@@ -2250,6 +2348,7 @@ fun SettingsScreen(
                     maxLines = 10,
                     placeholder = { Text("- Check if any background job failed\n- Check pending urgent notifications") },
                     supportingText = { Text("${heartbeatChecklistDraft.length} / 2000 chars") },
+                    shape = RoundedCornerShape(14.dp),
                 )
             },
             confirmButton = {

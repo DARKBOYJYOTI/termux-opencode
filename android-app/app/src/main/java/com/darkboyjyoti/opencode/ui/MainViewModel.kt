@@ -559,6 +559,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun navigateBack() {
+        val target = _state.value.previousScreen.takeIf { it != _state.value.screen } ?: AppScreen.CHAT
+        navigate(target)
+    }
+
     fun navigate(screen: AppScreen) {
         _state.update {
             it.copy(
@@ -2222,11 +2227,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshMcps() {
         viewModelScope.launch {
+            val startedAt = System.currentTimeMillis()
             _state.update { it.copy(isRefreshingMcps = true) }
             try {
                 val dir = effectiveDir()
                 val list = runCatching { api.listMcpServers(dir) }.getOrDefault(emptyList())
                 val res = runCatching { api.listMcpResources(dir) }.getOrDefault(emptyList())
+                val remaining = 1_000L - (System.currentTimeMillis() - startedAt)
+                if (remaining > 0L) delay(remaining)
                 _state.update { it.copy(mcpServers = list, mcpResources = res) }
             } finally {
                 _state.update { it.copy(isRefreshingMcps = false) }
@@ -2281,11 +2289,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshSkillsAndCommands() {
         viewModelScope.launch {
+            val startedAt = System.currentTimeMillis()
             _state.update { it.copy(isRefreshingSkills = true) }
             try {
                 val dir = effectiveDir()
                 val skills = runCatching { api.listSkills(dir) }.getOrDefault(emptyList())
                 val cmds = runCatching { api.listCommands(dir) }.getOrDefault(emptyList())
+                val remaining = 1_000L - (System.currentTimeMillis() - startedAt)
+                if (remaining > 0L) delay(remaining)
                 _state.update { it.copy(skills = skills, serverCommands = cmds) }
             } finally {
                 _state.update { it.copy(isRefreshingSkills = false) }
@@ -2295,12 +2306,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshOpenCodeSettings() {
         viewModelScope.launch {
+            val startedAt = System.currentTimeMillis()
             _state.update { it.copy(isRefreshingSettings = true) }
             try {
                 val dir = effectiveDir()
                 val raw = runCatching { api.getConfigRaw(dir) }.getOrDefault("Server offline")
                 val integrations = runCatching { api.listIntegrations(dir) }.getOrDefault(emptyList())
                 val savedPerms = runCatching { api.listSavedPermissions() }.getOrDefault(emptyList())
+                val remaining = 1_000L - (System.currentTimeMillis() - startedAt)
+                if (remaining > 0L) delay(remaining)
                 _state.update {
                     it.copy(
                         rawConfigJson = raw,

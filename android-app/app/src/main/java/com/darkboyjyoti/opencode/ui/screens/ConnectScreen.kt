@@ -118,6 +118,10 @@ fun ConnectScreen(
         }
     }
 
+    androidx.activity.compose.BackHandler {
+        vm.navigateBack()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -132,13 +136,14 @@ fun ConnectScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            CircularChromeButton(onClick = { vm.navigate(AppScreen.CHAT) }) {
+            CircularChromeButton(onClick = { vm.navigateBack() }) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = colors.onSurface, modifier = Modifier.size(20.dp))
             }
             Text("Connect Providers", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
-            CircularChromeButton(onClick = { vm.refreshOpenCodeSettings() }) {
-                Icon(Icons.Rounded.Refresh, "Refresh", tint = colors.onSurface, modifier = Modifier.size(20.dp))
-            }
+            com.darkboyjyoti.opencode.ui.components.RefreshingChromeButton(
+                isRefreshing = state.isRefreshingSettings,
+                onClick = { vm.refreshOpenCodeSettings() },
+            )
         }
 
         // Main Surface
@@ -163,13 +168,18 @@ fun ConnectScreen(
                     placeholder = { Text("Search providers...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.onSurfaceVariant) },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
 
                 Spacer(Modifier.height(12.dp))
 
-                if (state.integrations.isEmpty()) {
+                if (state.isRefreshingSettings) {
+                    com.darkboyjyoti.opencode.ui.components.SkeletonCardList(
+                        count = 5,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else if (state.integrations.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .weight(1f)

@@ -30,7 +30,7 @@ object TermuxBridge {
 
     private const val BASH_PATH = "/data/data/com.termux/files/usr/bin/bash"
     const val ALLOW_EXTERNAL_CMD =
-        "mkdir -p ~/.termux && grep -q '^allow-external-apps=true' ~/.termux/termux.properties 2>/dev/null || echo 'allow-external-apps=true' >> ~/.termux/termux.properties && termux-reload-settings"
+        "mkdir -p ~/.termux && { grep -qE '^allow-external-apps[[:space:]]*=[[:space:]]*true' ~/.termux/termux.properties 2>/dev/null || echo 'allow-external-apps=true' >> ~/.termux/termux.properties; } && termux-reload-settings && am start --user 0 -n com.darkboyjyoti.opencode/.MainActivity >/dev/null 2>&1"
 
     fun isTermuxInstalled(context: Context): Boolean {
         return try {

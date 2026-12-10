@@ -168,7 +168,7 @@ fun SessionsScreen(
                     placeholder = { Text("Search sessions or folders...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.onSurfaceVariant) },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
 
@@ -289,13 +289,18 @@ fun SessionsScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
+                                        val chevronDeg by androidx.compose.animation.core.animateFloatAsState(
+                                            targetValue = if (isCollapsed) 0f else 90f,
+                                            animationSpec = androidx.compose.animation.core.tween(200),
+                                            label = "folder_chev_$folderKey",
+                                        )
                                         Icon(
                                             imageVector = Icons.Rounded.ChevronRight,
                                             contentDescription = null,
                                             tint = colors.onSurfaceVariant,
                                             modifier = Modifier
                                                 .size(18.dp)
-                                                .rotate(if (isCollapsed) 0f else 90f),
+                                                .rotate(chevronDeg),
                                         )
                                         Icon(
                                             imageVector = Icons.Rounded.FolderOpen,
@@ -345,40 +350,60 @@ fun SessionsScreen(
                                 }
                             }
 
-                            if (!isCollapsed) {
-                                items(folderSessions, key = { "all_${it.id}" }) { session ->
-                                    Surface(
-                                        color = colors.surfaceVariant,
-                                        shape = RoundedCornerShape(14.dp),
+                            item(key = "folder_body_$folderKey") {
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = !isCollapsed,
+                                    enter = androidx.compose.animation.expandVertically(
+                                        animationSpec = androidx.compose.animation.core.tween(220),
+                                    ) + androidx.compose.animation.fadeIn(
+                                        animationSpec = androidx.compose.animation.core.tween(180),
+                                    ),
+                                    exit = androidx.compose.animation.shrinkVertically(
+                                        animationSpec = androidx.compose.animation.core.tween(180),
+                                    ) + androidx.compose.animation.fadeOut(
+                                        animationSpec = androidx.compose.animation.core.tween(140),
+                                    ),
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(start = 8.dp)
-                                            .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
+                                            .padding(start = 8.dp),
                                     ) {
-                                        SessionDrawerRow(
-                                            session = session,
-                                            selected = session.id == state.currentSession?.id,
-                                            active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
-                                            pinned = false,
-                                            showChatIcon = true,
-                                        showRelativeTime = true,
-                                        menuExpanded = menuSessionId == session.id,
-                                            onSelect = { vm.selectSession(session, fromAllSessions = true) },
-                                            onLongClick = { menuSessionId = session.id },
-                                            onDismissMenu = { menuSessionId = null },
-                                            onTogglePin = {
-                                                menuSessionId = null
-                                                vm.togglePinSession(session.id)
-                                            },
-                                            onRename = {
-                                                menuSessionId = null
-                                                renameTarget = session
-                                            },
-                                            onDelete = {
-                                                menuSessionId = null
-                                                vm.deleteSession(session.id)
-                                            },
-                                        )
+                                        folderSessions.forEach { session ->
+                                            Surface(
+                                                color = colors.surfaceVariant,
+                                                shape = RoundedCornerShape(14.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
+                                            ) {
+                                                SessionDrawerRow(
+                                                    session = session,
+                                                    selected = session.id == state.currentSession?.id,
+                                                    active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
+                                                    pinned = false,
+                                                    showChatIcon = true,
+                                                    showRelativeTime = true,
+                                                    menuExpanded = menuSessionId == session.id,
+                                                    onSelect = { vm.selectSession(session, fromAllSessions = true) },
+                                                    onLongClick = { menuSessionId = session.id },
+                                                    onDismissMenu = { menuSessionId = null },
+                                                    onTogglePin = {
+                                                        menuSessionId = null
+                                                        vm.togglePinSession(session.id)
+                                                    },
+                                                    onRename = {
+                                                        menuSessionId = null
+                                                        renameTarget = session
+                                                    },
+                                                    onDelete = {
+                                                        menuSessionId = null
+                                                        vm.deleteSession(session.id)
+                                                    },
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
