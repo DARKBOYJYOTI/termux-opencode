@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.speech.RecognizerIntent
 import android.util.Base64
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -72,6 +73,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -142,6 +144,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -180,6 +183,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -217,6 +221,7 @@ private val CHAT_LIST_TOP_PADDING = 16.dp
 private val CHAT_LIST_ITEM_SPACING = 20.dp
 private val CHAT_LIST_BASE_BOTTOM_PADDING = 14.dp
 private val CHAT_BOTTOM_SNAP_THRESHOLD = 84.dp
+private val SKILL_MENTION_REGEX = Regex("(?:^|\\s)@([^\\s@]*)$")
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -251,10 +256,12 @@ fun ChatScreen(
         }
         hydratedDraftKey = draftKey
     }
-    LaunchedEffect(inputText, draftKey, hydratedDraftKey) {
-        if (hydratedDraftKey == draftKey) {
-            vm.updateDraftText(draftKey, inputText)
-        }
+    LaunchedEffect(draftKey, hydratedDraftKey) {
+        if (hydratedDraftKey != draftKey) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow { textFieldState.text.toString() }
+            .collect { currentText ->
+                vm.updateDraftText(draftKey, currentText)
+            }
     }
     var showAttachMenu by remember { mutableStateOf(false) }
     var showCameraOnboarding by remember { mutableStateOf(false) }
@@ -702,16 +709,16 @@ fun ChatScreen(
     val nestedScrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                // Positive Y drag = user scrolling UP toward older messages -> immediately yield!
+                // Positive Y drag = user scrolling UP toward older messages -> immediately yield & release anchor spacer!
                 if (source == NestedScrollSource.UserInput && available.y > 10f) {
                     userPinnedToBottom = false
+                    anchoredUserMsgId = null
                 }
                 return Offset.Zero
             }
         }
     }
 
-    val savedSessionScrollPositions = remember { mutableMapOf<String, Pair<Int, Int>>() }
     val transitionOffsetX = remember { androidx.compose.animation.core.Animatable(0f) }
     val transitionAlpha = remember { androidx.compose.animation.core.Animatable(1f) }
     var prevSessionNav by remember { mutableStateOf<Pair<String?, Boolean>?>(null) }
@@ -743,14 +750,28 @@ fun ChatScreen(
         }
     }
 
-    // Initial jump to bottom when opening an existing historical session (or restore saved scroll position when returning from subagent)
+    // Persist scroll position across tab switches / subagent navigation / config changes
+    DisposableEffect(state.currentSession?.id) {
+        val sid = state.currentSession?.id
+        onDispose {
+            if (!sid.isNullOrBlank() && listState.layoutInfo.totalItemsCount > 0) {
+                vm.saveSessionScrollPosition(
+                    sid,
+                    listState.firstVisibleItemIndex,
+                    listState.firstVisibleItemScrollOffset,
+                )
+            }
+        }
+    }
+
+    // Initial jump to bottom when opening an existing historical session (or restore saved scroll position)
     LaunchedEffect(state.currentSession?.id, state.isLoadingMessages) {
         if (!state.isLoadingMessages) {
             if (!initialHistorySynced) {
                 initialHistorySynced = true
                 lastKnownUserMsgId = state.messages.lastOrNull { it.type == "user" }?.id
                 val sid = state.currentSession?.id
-                val savedPos = sid?.let { savedSessionScrollPositions.remove(it) }
+                val savedPos = sid?.let { vm.consumeSessionScrollPosition(it) }
                 if (savedPos != null && state.messages.isNotEmpty()) {
                     val safeIdx = savedPos.first.coerceIn(0, state.messages.lastIndex)
                     userPinnedToBottom = false
@@ -762,12 +783,13 @@ fun ChatScreen(
         }
     }
 
-    // Keep latest message visible when soft keyboard opens (only when no anchored turn is pinned at top)
-    LaunchedEffect(isKeyboardOpen) {
-        if (isKeyboardOpen && userPinnedToBottom && anchoredUserMsgId == null && state.messages.isNotEmpty()) {
-            delay(80)
-            if (userPinnedToBottom && !listState.isScrollInProgress) {
-                scrollToAbsoluteBottom(animate = false)
+    // Release anchor spacer once streaming completes & user isn't actively waiting on a short stub,
+    // so opening the keyboard later never collapses a hidden spacer and snaps the viewport up.
+    LaunchedEffect(state.isCurrentSessionBusy) {
+        if (!state.isCurrentSessionBusy && anchoredUserMsgId != null) {
+            withFrameNanos { }
+            if (!isAtBottom) {
+                anchoredUserMsgId = null
             }
         }
     }
@@ -1030,27 +1052,37 @@ fun ChatScreen(
                                 displayMessages.indexOfLast { it.type == "user" }
                             }
                             val latestUserId = if (latestUserIdx >= 0) displayMessages[latestUserIdx].id else null
+                            val userSubmitNonce by vm.userSubmitNonce.collectAsState()
+                            var lastHandledSubmitNonce by remember(state.currentSession?.id) { mutableIntStateOf(userSubmitNonce) }
                             var anchoredUserOrdinal by remember(state.currentSession?.id) { mutableIntStateOf(-1) }
-                            LaunchedEffect(latestUserId, state.isLoadingMessages) {
-                                if (!state.isLoadingMessages && initialHistorySynced && latestUserId != null && latestUserId != lastKnownUserMsgId) {
-                                    // If server just replaced our optimistic "local_..." user message with the real "msg_..." ID,
-                                    // keep the exact same anchor ordinal without re-scrolling!
-                                    val prevAnchored = anchoredUserMsgId
-                                    if (
-                                        prevAnchored != null &&
-                                        prevAnchored.startsWith("local_") &&
-                                        !latestUserId.startsWith("local_") &&
-                                        displayMessages.none { it.id == prevAnchored }
-                                    ) {
-                                        anchoredUserMsgId = latestUserId
-                                        lastKnownUserMsgId = latestUserId
-                                        return@LaunchedEffect
-                                    }
-                                    lastKnownUserMsgId = latestUserId
-                                    anchoredUserMsgId = latestUserId
-                                    anchoredUserOrdinal = displayMessages.count { it.type == "user" } - 1
+                            // Explicit Send-only prompt-pin trigger (background sync / SSE polling NEVER hijacks scroll!)
+                            LaunchedEffect(userSubmitNonce) {
+                                if (userSubmitNonce <= lastHandledSubmitNonce) return@LaunchedEffect
+                                lastHandledSubmitNonce = userSubmitNonce
+                                // Wait 1 frame for optimistic user message to land in displayMessages
+                                withFrameNanos { }
+                                val msgs = displayMessagesState.value
+                                val uIdx = msgs.indexOfLast { it.type == "user" }
+                                if (uIdx >= 0) {
+                                    lastKnownUserMsgId = msgs[uIdx].id
+                                    anchoredUserMsgId = msgs[uIdx].id
+                                    anchoredUserOrdinal = msgs.count { it.type == "user" } - 1
                                     userPinnedToBottom = true
                                     pendingScrollToTopToken++
+                                }
+                            }
+                            // Silently keep anchoredUserMsgId synced if server swaps "local_..." -> "msg_..." without re-scrolling
+                            LaunchedEffect(latestUserId) {
+                                val prevAnchored = anchoredUserMsgId
+                                if (
+                                    prevAnchored != null &&
+                                    latestUserId != null &&
+                                    prevAnchored.startsWith("local_") &&
+                                    !latestUserId.startsWith("local_") &&
+                                    displayMessages.none { it.id == prevAnchored }
+                                ) {
+                                    anchoredUserMsgId = latestUserId
+                                    lastKnownUserMsgId = latestUserId
                                 }
                             }
 
@@ -1131,6 +1163,23 @@ fun ChatScreen(
                                                 }
                                             ),
                                     ) {
+                                        val lastUserPromptForTurn = remember(displayMessages, index) {
+                                            if (msg.type == "assistant" && index == displayMessages.lastIndex) {
+                                                displayMessages.subList(0, index)
+                                                    .lastOrNull { it.type == "user" }
+                                                    ?.text
+                                                    ?.let { com.darkboyjyoti.opencode.data.MemoryManager.stripInjectedMemoryPrefix(it) }
+                                                    ?.takeIf { it.isNotBlank() }
+                                            } else if (msg.type == "error") {
+                                                displayMessages.subList(0, index)
+                                                    .lastOrNull { it.type == "user" }
+                                                    ?.text
+                                                    ?.let { com.darkboyjyoti.opencode.data.MemoryManager.stripInjectedMemoryPrefix(it) }
+                                                    ?.takeIf { it.isNotBlank() }
+                                            } else {
+                                                null
+                                            }
+                                        }
                                         MessageItem(
                                             msg = msg,
                                             showReasoning = state.settings.showReasoning,
@@ -1139,20 +1188,29 @@ fun ChatScreen(
                                             childSubagents = childSubagents,
                                             onOpenSubagent = { sub ->
                                                 state.currentSession?.id?.let { curId ->
-                                                    savedSessionScrollPositions[curId] =
-                                                        listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+                                                    vm.saveSessionScrollPosition(
+                                                        curId,
+                                                        listState.firstVisibleItemIndex,
+                                                        listState.firstVisibleItemScrollOffset,
+                                                    )
                                                 }
                                                 vm.selectSession(sub)
                                             },
-                                            onHeaderCollapsed = if (isAnchoredReply && msg.type == "assistant") {
-                                                {
-                                                    scope.launch {
-                                                        withFrameNanos { }
-                                                        if (anchoredUserIdx >= 0 && anchoredUserIdx < listState.layoutInfo.totalItemsCount) {
-                                                            listState.animateScrollToItem(anchoredUserIdx)
-                                                        }
-                                                    }
-                                                }
+                                            onHeaderCollapsed = null,
+                                            onRegenerate = if (
+                                                msg.type == "assistant" &&
+                                                index == displayMessages.lastIndex &&
+                                                !state.isCurrentSessionBusy &&
+                                                lastUserPromptForTurn != null
+                                            ) {
+                                                { vm.submitInput(lastUserPromptForTurn) }
+                                            } else null,
+                                            onRetryError = if (
+                                                msg.type == "error" &&
+                                                !state.isCurrentSessionBusy &&
+                                                lastUserPromptForTurn != null
+                                            ) {
+                                                { vm.submitInput(lastUserPromptForTurn) }
                                             } else null,
                                         )
                                     }
@@ -1178,7 +1236,7 @@ fun ChatScreen(
 
                             // Claude-style Floating Scroll-to-Bottom Button (↓)
                             val showSlashCheck = inputText.startsWith("/") && !inputText.contains(" ")
-                            val showSkillCheck = Regex("(?:^|\\s)@([^\\s@]*)$").containsMatchIn(inputText)
+                            val showSkillCheck = SKILL_MENTION_REGEX.containsMatchIn(inputText)
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = showScrollDownArrow && state.messages.isNotEmpty() && !showSlashCheck && !showSkillCheck,
                                 enter = fadeIn() + scaleIn(initialScale = 0.85f),
@@ -1192,11 +1250,13 @@ fun ChatScreen(
                                     shape = CircleShape,
                                     shadowElevation = 4.dp,
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .size(42.dp)
                                         .border(1.dp, colors.outline, CircleShape)
                                         .clip(CircleShape)
                                         .clickable {
                                             userPinnedToBottom = true
+                                            anchoredUserMsgId = null
                                             scope.launch {
                                                 scrollToAbsoluteBottom(animate = true)
                                             }
@@ -1229,10 +1289,18 @@ fun ChatScreen(
                     // Floating @ Skill Mention Autocomplete Overlay (just like / commands!)
                     val skillMentionMatch = remember(inputText, showSlashMenu) {
                         if (showSlashMenu) null
-                        else Regex("(?:^|\\s)@([^\\s@]*)$").find(inputText)
+                        else SKILL_MENTION_REGEX.find(inputText)
                     }
                     val showSkillMenu = skillMentionMatch != null
                     val skillQuery = skillMentionMatch?.groupValues?.getOrNull(1)?.lowercase().orEmpty()
+                    BackHandler(enabled = (showSlashMenu && filteredCommands.isNotEmpty()) || showSkillMenu) {
+                        if (showSlashMenu) {
+                            textFieldState.setTextAndPlaceCursorAtEnd("")
+                        } else if (skillMentionMatch != null) {
+                            val start = skillMentionMatch.range.first
+                            textFieldState.setTextAndPlaceCursorAtEnd(inputText.substring(0, start))
+                        }
+                    }
 
                     LaunchedEffect(showSkillMenu) {
                         if (showSkillMenu && state.skills.isEmpty() && state.connection == ConnectionState.CONNECTED) {
@@ -1720,8 +1788,11 @@ fun ChatScreen(
                             activeIds = state.activeSessionIds,
                             onOpenSubagent = { sub ->
                                 state.currentSession?.id?.let { curId ->
-                                    savedSessionScrollPositions[curId] =
-                                        listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+                                    vm.saveSessionScrollPosition(
+                                        curId,
+                                        listState.firstVisibleItemIndex,
+                                        listState.firstVisibleItemScrollOffset,
+                                    )
                                 }
                                 vm.selectSession(sub)
                             },
@@ -1988,6 +2059,10 @@ fun ChatScreen(
                             state = textFieldState,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                             cursorBrush = SolidColor(colors.primary),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                autoCorrectEnabled = true,
+                            ),
                             lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2018,6 +2093,7 @@ fun ChatScreen(
                                     color = colors.secondaryContainer,
                                     shape = CircleShape,
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .size(38.dp)
                                         .clip(CircleShape)
                                         .clickable { showAttachMenu = true },
@@ -2724,7 +2800,10 @@ private fun AttachmentPreviewTile(
 }
 
 @Composable
-private fun InlineErrorBanner(text: String) {
+private fun InlineErrorBanner(
+    text: String,
+    onRetry: (() -> Unit)? = null,
+) {
     Surface(
         color = CoralError.copy(alpha = 0.13f),
         shape = RoundedCornerShape(14.dp),
@@ -2734,16 +2813,44 @@ private fun InlineErrorBanner(text: String) {
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.Top,
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(Icons.Rounded.Error, null, tint = CoralError, modifier = Modifier.size(18.dp).padding(top = 1.dp))
+            Icon(Icons.Rounded.Error, null, tint = CoralError, modifier = Modifier.size(18.dp))
             Text(
                 text = text,
                 style = MaterialTheme.typography.bodySmall,
                 color = CoralError,
                 modifier = Modifier.weight(1f),
             )
+            if (onRetry != null) {
+                Surface(
+                    color = CoralError.copy(alpha = 0.18f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onRetry),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Retry",
+                            tint = CoralError,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Retry",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CoralError,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -3070,11 +3177,16 @@ private fun MessageItem(
     childSubagents: List<com.darkboyjyoti.opencode.data.SessionInfo> = emptyList(),
     onOpenSubagent: (com.darkboyjyoti.opencode.data.SessionInfo) -> Unit = {},
     onHeaderCollapsed: (() -> Unit)? = null,
+    onRegenerate: (() -> Unit)? = null,
+    onRetryError: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     when (msg.type) {
         "error" -> {
-            InlineErrorBanner(msg.errorText ?: msg.text.ifBlank { "OpenCode error" })
+            InlineErrorBanner(
+                text = msg.errorText ?: msg.text.ifBlank { "OpenCode error" },
+                onRetry = onRetryError,
+            )
         }
         "warning" -> {
             InlineWarningBanner(msg.warningText ?: msg.text.ifBlank { "OpenCode warning" })
@@ -3702,13 +3814,44 @@ private fun MessageItem(
                     InlineErrorBanner(msg.errorText)
                 }
 
-                // OpenCode-style compact turn footer with duration, tok/s, context %, Info (i), and Speak (🔊) button
+                // Subtle pulsing streaming indicator at the bottom of an actively streaming reply
                 val speakableText = remember(textParts) {
                     textParts.joinToString("\n\n") { it.text }.trim()
                 }
+                if (msg.isStreaming && speakableText.isNotBlank()) {
+                    val pulse = rememberInfiniteTransition(label = "streamCursor")
+                    val dotAlpha by pulse.animateFloat(
+                        initialValue = 0.28f,
+                        targetValue = 1.0f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(550, easing = LinearEasing),
+                            repeatMode = RepeatMode.Reverse,
+                        ),
+                        label = "streamCursorAlpha",
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .alpha(dotAlpha)
+                            .clip(CircleShape)
+                            .background(colors.primary),
+                    )
+                }
+
+                // OpenCode-style compact turn footer with duration, tok/s, context %, 1-tap Copy, Regenerate, Info, and Speak
                 if (!msg.isStreaming && (speakableText.isNotBlank() || msg.totalTokens > 0 || msg.durationSec != null || msg.parts.any { it !is ChatPart.Text })) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     val ctx = LocalContext.current
+                    val footerClipboard = LocalClipboardManager.current
+                    val footerHaptic = LocalHapticFeedback.current
+                    var copiedReply by remember(msg.id) { mutableStateOf(false) }
+                    LaunchedEffect(copiedReply) {
+                        if (copiedReply) {
+                            delay(1500)
+                            copiedReply = false
+                        }
+                    }
                     val speakingMsgId by com.darkboyjyoti.opencode.data.EdgeTtsManager.speakingId.collectAsState()
                     val ttsLoading by com.darkboyjyoti.opencode.data.EdgeTtsManager.isLoading.collectAsState()
                     val isThisSpeaking = speakingMsgId == msg.id
@@ -3731,7 +3874,7 @@ private fun MessageItem(
                             .fillMaxWidth()
                             .padding(top = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         if (statsText.isNotBlank()) {
                             Text(
@@ -3740,15 +3883,56 @@ private fun MessageItem(
                                 color = colors.onSurfaceVariant.copy(alpha = 0.85f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .padding(end = 4.dp),
                             )
+                        }
+                        if (speakableText.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        footerClipboard.setText(AnnotatedString(speakableText))
+                                        footerHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        copiedReply = true
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (copiedReply) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = if (copiedReply) "Copied" else "Copy reply",
+                                    tint = if (copiedReply) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.82f),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        if (onRegenerate != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        footerHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRegenerate()
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Regenerate reply",
+                                    tint = colors.onSurfaceVariant.copy(alpha = 0.82f),
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
                         }
                         if (msg.totalTokens > 0 || msg.durationSec != null || msg.parts.any { it !is ChatPart.Text }) {
                             Box(
                                 modifier = Modifier
+                                    .size(34.dp)
                                     .clip(CircleShape)
-                                    .clickable { showTurnInfo = true }
-                                    .padding(4.dp),
+                                    .clickable { showTurnInfo = true },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
@@ -3762,6 +3946,7 @@ private fun MessageItem(
                         if (speakableText.isNotBlank()) {
                             Box(
                                 modifier = Modifier
+                                    .size(34.dp)
                                     .clip(CircleShape)
                                     .clickable {
                                         com.darkboyjyoti.opencode.data.EdgeTtsManager.toggleSpeakMessage(
@@ -3769,8 +3954,7 @@ private fun MessageItem(
                                             msg.id,
                                             speakableText,
                                         )
-                                    }
-                                    .padding(4.dp),
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 when {

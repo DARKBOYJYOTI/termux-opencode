@@ -2,6 +2,7 @@ package com.darkboyjyoti.opencode.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,30 +20,41 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
+import kotlinx.coroutines.delay
 
 @Immutable
 private sealed class MdBlock {
@@ -269,13 +281,62 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                     val closeParen = text.indexOf(')', closeBracket + 2)
                     if (closeParen > closeBracket + 2) {
                         val label = text.substring(i + 1, closeBracket)
-                        withStyle(SpanStyle(color = codeColor, fontWeight = FontWeight.Medium)) {
-                            append(label)
+                        val url = text.substring(closeBracket + 2, closeParen).trim()
+                        val isHttpUrl = url.startsWith("https://", ignoreCase = true) ||
+                            url.startsWith("http://", ignoreCase = true)
+                        if (isHttpUrl) {
+                            withLink(
+                                LinkAnnotation.Url(
+                                    url = url,
+                                    styles = TextLinkStyles(
+                                        style = SpanStyle(
+                                            color = codeColor,
+                                            fontWeight = FontWeight.Medium,
+                                            textDecoration = TextDecoration.Underline,
+                                        ),
+                                    ),
+                                ),
+                            ) {
+                                append(label)
+                            }
+                        } else {
+                            withStyle(SpanStyle(color = codeColor, fontWeight = FontWeight.Medium)) {
+                                append(label)
+                            }
                         }
                         i = closeParen + 1
                     } else {
                         append(text[i++])
                     }
+                } else {
+                    append(text[i++])
+                }
+            }
+            text.startsWith("https://", i) || text.startsWith("http://", i) -> {
+                var end = i
+                while (end < text.length && !text[end].isWhitespace() && text[end] !in "<>\"'") {
+                    end++
+                }
+                while (end > i && text[end - 1] in ".,;:!?)") {
+                    end--
+                }
+                val url = text.substring(i, end)
+                if (url.length > 10) {
+                    withLink(
+                        LinkAnnotation.Url(
+                            url = url,
+                            styles = TextLinkStyles(
+                                style = SpanStyle(
+                                    color = codeColor,
+                                    fontWeight = FontWeight.Medium,
+                                    textDecoration = TextDecoration.Underline,
+                                ),
+                            ),
+                        ),
+                    ) {
+                        append(url)
+                    }
+                    i = end
                 } else {
                     append(text[i++])
                 }
@@ -479,12 +540,37 @@ private fun MarkdownBlockItem(block: MdBlock) {
                         MarkdownTable(headers = block.headers, rows = block.rows)
                     }
                     is MdBlock.CodeBlock -> {
+                        val haptic = LocalHapticFeedback.current
+                        var copied by remember(block.code) { mutableStateOf(false) }
+                        LaunchedEffect(copied) {
+                            if (copied) {
+                                delay(1600)
+                                copied = false
+                            }
+                        }
+                        val codeLines = remember(block.code) { block.code.lines() }
+                        val isCollapsible = codeLines.size > 26
+                        var expanded by remember(block.code) { mutableStateOf(false) }
+                        val displayedCode = remember(block.code, isCollapsible, expanded) {
+                            if (isCollapsible && !expanded) codeLines.take(22).joinToString("\n")
+                            else block.code
+                        }
                         val isVisualChart = remember(block.code) {
                             block.code.any { it in "█▓▒░─│┌┐└┘├┤┬┴┼" } ||
-                                block.code.lines().any { it.length > 48 }
+                                codeLines.any { it.length > 48 }
                         }
                         val codeFontSize = if (isVisualChart) 11.5.sp else 13.5.sp
                         val codeLineHeight = if (isVisualChart) 17.sp else 20.sp
+                        val highlighted = remember(displayedCode, block.lang, isVisualChart, colors.onSurface, colors.primary, colors.tertiary, colors.onSurfaceVariant) {
+                            if (isVisualChart) AnnotatedString(displayedCode)
+                            else highlightCodeLightweight(
+                                code = displayedCode,
+                                textColor = colors.onSurface,
+                                keywordColor = colors.primary,
+                                stringColor = colors.tertiary,
+                                commentColor = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                            )
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -496,7 +582,7 @@ private fun MarkdownBlockItem(block: MdBlock) {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(colors.secondaryContainer)
-                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -505,20 +591,33 @@ private fun MarkdownBlockItem(block: MdBlock) {
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.onSurfaceVariant,
                                 )
-                                IconButton(
-                                    onClick = { clipboard.setText(AnnotatedString(block.code)) },
-                                    modifier = Modifier.size(26.dp),
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            clipboard.setText(AnnotatedString(block.code))
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            copied = true
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.ContentCopy,
-                                        contentDescription = "Copy code",
-                                        tint = colors.onSurfaceVariant,
-                                        modifier = Modifier.size(15.dp),
+                                        imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                        contentDescription = if (copied) "Copied" else "Copy code",
+                                        tint = if (copied) colors.primary else colors.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = if (copied) "Copied" else "Copy",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (copied) colors.primary else colors.onSurfaceVariant,
                                     )
                                 }
                             }
                             Text(
-                                text = block.code,
+                                text = highlighted,
                                 softWrap = false,
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     fontFamily = MonoFontFamily,
@@ -531,6 +630,23 @@ private fun MarkdownBlockItem(block: MdBlock) {
                                     .horizontalScroll(rememberScrollState())
                                     .padding(if (isVisualChart) 10.dp else 13.dp),
                             )
+                            if (isCollapsible) {
+                                HorizontalDivider(color = colors.outline.copy(alpha = 0.5f), thickness = 1.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { expanded = !expanded }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (expanded) "Collapse code" else "Show all ${codeLines.size} lines",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.primary,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -646,6 +762,83 @@ private fun MarkdownTable(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+private val CODE_KEYWORDS = setOf(
+    "fun", "val", "var", "class", "object", "interface", "data", "sealed", "enum",
+    "private", "public", "internal", "override", "suspend", "return", "if", "else",
+    "when", "for", "while", "do", "try", "catch", "finally", "throw", "import",
+    "package", "def", "async", "await", "const", "let", "function", "export",
+    "from", "as", "in", "is", "true", "false", "null", "None", "True", "False",
+    "struct", "impl", "fn", "pub", "match", "use", "type", "new", "this", "super",
+)
+
+private fun highlightCodeLightweight(
+    code: String,
+    textColor: Color,
+    keywordColor: Color,
+    stringColor: Color,
+    commentColor: Color,
+): AnnotatedString {
+    if (code.length > 6000) return AnnotatedString(code)
+    return buildAnnotatedString {
+        var i = 0
+        val len = code.length
+        while (i < len) {
+            val ch = code[i]
+            when {
+                // Line comments: // or #
+                (ch == '/' && i + 1 < len && code[i + 1] == '/') ||
+                    (ch == '#' && (i == 0 || code[i - 1].isWhitespace())) -> {
+                    val end = code.indexOf('\n', i).let { if (it == -1) len else it }
+                    withStyle(SpanStyle(color = commentColor, fontStyle = FontStyle.Italic)) {
+                        append(code.substring(i, end))
+                    }
+                    i = end
+                }
+                // Block comments: /* ... */
+                ch == '/' && i + 1 < len && code[i + 1] == '*' -> {
+                    val end = code.indexOf("*/", i + 2).let { if (it == -1) len else it + 2 }
+                    withStyle(SpanStyle(color = commentColor, fontStyle = FontStyle.Italic)) {
+                        append(code.substring(i, end))
+                    }
+                    i = end
+                }
+                // Strings: "..." or '...'
+                ch == '"' || ch == '\'' -> {
+                    var j = i + 1
+                    while (j < len && code[j] != ch && code[j] != '\n') {
+                        if (code[j] == '\\' && j + 1 < len) j += 2 else j++
+                    }
+                    val end = if (j < len && code[j] == ch) j + 1 else j
+                    withStyle(SpanStyle(color = stringColor)) {
+                        append(code.substring(i, end))
+                    }
+                    i = end
+                }
+                // Identifiers / keywords
+                ch.isLetter() || ch == '_' -> {
+                    var j = i + 1
+                    while (j < len && (code[j].isLetterOrDigit() || code[j] == '_')) j++
+                    val word = code.substring(i, j)
+                    if (word in CODE_KEYWORDS) {
+                        withStyle(SpanStyle(color = keywordColor, fontWeight = FontWeight.Medium)) {
+                            append(word)
+                        }
+                    } else {
+                        withStyle(SpanStyle(color = textColor)) {
+                            append(word)
+                        }
+                    }
+                    i = j
+                }
+                else -> {
+                    append(ch)
+                    i++
                 }
             }
         }
