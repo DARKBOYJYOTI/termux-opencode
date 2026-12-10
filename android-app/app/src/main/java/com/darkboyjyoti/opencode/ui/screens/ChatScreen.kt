@@ -116,7 +116,6 @@ import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
@@ -1610,10 +1609,11 @@ fun ChatScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (groqTranscribing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 1.8.dp,
+                                ClaudeWaveDots(
                                     color = colors.primary,
+                                    dotSize = 4.dp,
+                                    spacing = 2.5.dp,
+                                    travelDistance = 2.dp,
                                 )
                                 Text(
                                     text = "Transcribing with Gemini...",
@@ -1819,27 +1819,28 @@ fun ChatScreen(
                         ) {
                         orderedAgents.forEach { agent ->
                             val isSelected = agent.id == activeAgentId
+                            val agentPillShape = RoundedCornerShape(16.dp)
+                            val agentHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
                             Surface(
                                 color = if (isSelected) colors.primaryContainer else colors.surfaceVariant,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .border(
-                                        width = if (isSelected) 1.2.dp else 1.dp,
-                                        color = if (isSelected) colors.primary else colors.outline.copy(alpha = 0.7f),
-                                        shape = RoundedCornerShape(16.dp),
-                                    )
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .combinedClickable(
-                                        onClick = {
-                                            if (!isSelected) vm.selectAgent(agent)
-                                        },
-                                        onLongClick = {
-                                            inspectedAgent = agent
-                                        },
-                                    ),
+                                shape = agentPillShape,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    width = if (isSelected) 1.2.dp else 1.dp,
+                                    color = if (isSelected) colors.primary else colors.outline.copy(alpha = 0.7f),
+                                ),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                    modifier = Modifier
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (!isSelected) vm.selectAgent(agent)
+                                            },
+                                            onLongClick = {
+                                                agentHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                inspectedAgent = agent
+                                            },
+                                        )
+                                        .padding(horizontal = 11.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
@@ -2364,10 +2365,11 @@ fun ChatScreen(
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         if (groqTranscribing) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 1.8.dp,
+                                            ClaudeWaveDots(
                                                 color = colors.primary,
+                                                dotSize = 3.5.dp,
+                                                spacing = 2.dp,
+                                                travelDistance = 2.dp,
                                             )
                                         } else {
                                             Icon(
@@ -2383,26 +2385,27 @@ fun ChatScreen(
 
                             val canSend = (inputText.isNotBlank() || state.pendingAttachments.isNotEmpty()) &&
                                 state.connection == ConnectionState.CONNECTED
+                            val sendHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
                             if (state.isCurrentSessionBusy) {
                                 AnimatedStopButton(onClick = { vm.interruptCurrentSession() })
                             } else {
                                 Surface(
+                                    onClick = {
+                                        if (isVoiceListening) voiceController.stop()
+                                        sendHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val toSend = textFieldState.text.toString()
+                                        textFieldState.setTextAndPlaceCursorAtEnd("")
+                                        voiceBaseText = ""
+                                        keyboardController?.hide()
+                                        focusManager.clearFocus()
+                                        userPinnedToBottom = true
+                                        vm.submitInput(toSend)
+                                    },
+                                    enabled = canSend,
                                     color = if (canSend) colors.secondary else colors.secondaryContainer,
                                     shape = CircleShape,
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .clickable(enabled = canSend) {
-                                            if (isVoiceListening) voiceController.stop()
-                                            val toSend = textFieldState.text.toString()
-                                            textFieldState.setTextAndPlaceCursorAtEnd("")
-                                            voiceBaseText = ""
-                                            keyboardController?.hide()
-                                            focusManager.clearFocus()
-                                            userPinnedToBottom = true
-                                            vm.submitInput(toSend)
-                                        },
+                                    modifier = Modifier.size(40.dp),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
@@ -2546,15 +2549,65 @@ fun ChatScreen(
 }
 
 @Composable
+fun ClaudeWaveDots(
+    color: Color = MaterialTheme.colorScheme.primary,
+    dotSize: Dp = 4.5.dp,
+    spacing: Dp = 3.dp,
+    travelDistance: Dp = 3.dp,
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "claude_wave_dots")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1050, easing = androidx.compose.animation.core.LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "claude_wave_phase",
+    )
+    val travelPx = with(LocalDensity.current) { travelDistance.toPx() }
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing),
+    ) {
+        for (i in 0 until 3) {
+            Box(
+                modifier = Modifier
+                    .size(dotSize)
+                    .graphicsLayer {
+                        val offset = i * 0.18f
+                        var t = phase - offset
+                        if (t < 0f) t += 1f
+                        // Active wave pulse occupies the first 58% of each cycle for a crisp Claude-like ripple
+                        val wave = if (t < 0.58f) {
+                            kotlin.math.sin((t / 0.58f) * kotlin.math.PI).toFloat()
+                        } else {
+                            0f
+                        }
+                        translationY = -travelPx * wave
+                        val s = 0.86f + 0.18f * wave
+                        scaleX = s
+                        scaleY = s
+                        alpha = 0.38f + 0.62f * wave
+                    }
+                    .clip(CircleShape)
+                    .background(color),
+            )
+        }
+    }
+}
+
+@Composable
 private fun AnimatedStopButton(onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(
+        onClick = onClick,
         color = colors.secondaryContainer,
         shape = CircleShape,
-        modifier = Modifier
-            .size(38.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
+        modifier = Modifier.size(38.dp),
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -2610,10 +2663,11 @@ private fun TypingIndicatorRow(
             maxLines = 1,
         )
         Spacer(Modifier.width(2.dp))
-        CircularProgressIndicator(
-            modifier = Modifier.size(13.dp),
-            strokeWidth = 1.6.dp,
+        ClaudeWaveDots(
             color = colors.primary,
+            dotSize = 4.dp,
+            spacing = 2.5.dp,
+            travelDistance = 2.5.dp,
         )
     }
 }
@@ -2626,14 +2680,13 @@ fun CircularChromeButton(
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
+        onClick = onClick,
+        enabled = enabled,
         color = colors.surfaceVariant,
         shape = CircleShape,
         shadowElevation = 1.dp,
-        modifier = Modifier
-            .size(42.dp)
-            .border(1.dp, colors.outline, CircleShape)
-            .clip(CircleShape)
-            .clickable(enabled = enabled, onClick = onClick),
+        border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
+        modifier = Modifier.size(42.dp),
     ) {
         Box(contentAlignment = Alignment.Center) { content() }
     }
@@ -3066,10 +3119,11 @@ private fun InlineStepGroupRow(
         ) {
             when {
                 isRunning -> {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 1.7.dp,
+                    ClaudeWaveDots(
                         color = colors.primary,
+                        dotSize = 4.dp,
+                        spacing = 2.5.dp,
+                        travelDistance = 2.5.dp,
                     )
                 }
                 hasError -> {
@@ -3401,20 +3455,34 @@ private fun MessageItem(
                     }
                 }
                 Box {
+                    val userBubbleShape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp)
+                    val bubbleHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+                    val bubbleArrowDeg by animateFloatAsState(
+                        targetValue = if (expanded) 180f else 0f,
+                        animationSpec = tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                        label = "user_bubble_expand_chev",
+                    )
                     Surface(
                         color = colors.secondaryContainer,
-                        shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
-                        modifier = Modifier
-                            .widthIn(max = 310.dp)
-                            .animateContentSize()
-                            .clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
-                            .combinedClickable(
-                                onClick = { if (isLong) expanded = !expanded },
-                                onLongClick = { showContextMenu = true },
-                            ),
+                        shape = userBubbleShape,
+                        modifier = Modifier.widthIn(max = 310.dp),
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .animateContentSize(
+                                    animationSpec = androidx.compose.animation.core.spring(
+                                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                                    ),
+                                )
+                                .combinedClickable(
+                                    onClick = { if (isLong) expanded = !expanded },
+                                    onLongClick = {
+                                        bubbleHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        showContextMenu = true
+                                    },
+                                )
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
@@ -3430,10 +3498,12 @@ private fun MessageItem(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Icon(
-                                        imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
                                         contentDescription = if (expanded) "Collapse" else "Expand",
                                         tint = colors.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp),
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .rotate(bubbleArrowDeg),
                                     )
                                 }
                             }
@@ -3729,11 +3799,12 @@ private fun MessageItem(
                         }
                     }
                     if (isWorking) {
-                        Spacer(Modifier.width(2.dp))
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(13.dp),
-                            strokeWidth = 1.7.dp,
+                        Spacer(Modifier.width(3.dp))
+                        ClaudeWaveDots(
                             color = colors.primary,
+                            dotSize = 4.dp,
+                            spacing = 2.5.dp,
+                            travelDistance = 2.5.dp,
                         )
                     }
                     if (hasHeaderSteps) {
@@ -3959,10 +4030,11 @@ private fun MessageItem(
                             ) {
                                 when {
                                     isThisSpeaking && ttsLoading -> {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(15.dp),
-                                            strokeWidth = 1.6.dp,
+                                        ClaudeWaveDots(
                                             color = colors.primary,
+                                            dotSize = 3.5.dp,
+                                            spacing = 2.dp,
+                                            travelDistance = 2.dp,
                                         )
                                     }
                                     isThisSpeaking -> {
@@ -4244,7 +4316,12 @@ private fun SubagentsStrip(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (running) {
-                    CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = EmeraldOk)
+                    ClaudeWaveDots(
+                        color = EmeraldOk,
+                        dotSize = 3.8.dp,
+                        spacing = 2.2.dp,
+                        travelDistance = 2.dp,
+                    )
                 } else {
                     Box(
                         modifier = Modifier
@@ -4299,10 +4376,11 @@ private fun ToolCallCard(tool: ChatPart.ToolCall) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (isRunning) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(15.dp),
-                    strokeWidth = 2.dp,
+                ClaudeWaveDots(
                     color = AmberWarn,
+                    dotSize = 3.8.dp,
+                    spacing = 2.2.dp,
+                    travelDistance = 2.dp,
                 )
             } else {
                 Icon(
