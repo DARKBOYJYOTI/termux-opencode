@@ -1133,6 +1133,13 @@ fun SettingsScreen(
 
                         // ── Voice & Speech (Gemini STT + Gemini/Edge TTS) ──
                         if (page == SettingsSubPage.VOICE) {
+                        var geminiRefreshSource by remember { mutableStateOf<String?>(null) }
+                        val globalFetchingGemini by com.darkboyjyoti.opencode.data.VoiceInputManager.isFetchingGeminiModels.collectAsState()
+                        LaunchedEffect(globalFetchingGemini) {
+                            if (!globalFetchingGemini) geminiRefreshSource = null
+                        }
+                        val fetchingStt = globalFetchingGemini && geminiRefreshSource != "tts"
+                        val fetchingTts = globalFetchingGemini && geminiRefreshSource != "stt"
                         SectionCard("Gemini Voice Input (STT)") {
                             LaunchedEffect(Unit) {
                                 com.darkboyjyoti.opencode.data.VoiceInputManager.init(ctx)
@@ -1143,7 +1150,6 @@ fun SettingsScreen(
                             val savedGeminiKey by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiApiKey.collectAsState()
                             val savedGeminiModel by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModel.collectAsState()
                             val geminiModels by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModels.collectAsState()
-                            val fetchingGemini by com.darkboyjyoti.opencode.data.VoiceInputManager.isFetchingGeminiModels.collectAsState()
                             val geminiErr by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiFetchError.collectAsState()
                             val savedLang by com.darkboyjyoti.opencode.data.VoiceInputManager.language.collectAsState()
 
@@ -1295,7 +1301,7 @@ fun SettingsScreen(
                                                 )
                                                 Text(
                                                     text = when {
-                                                        fetchingGemini -> "Fetching live models…"
+                                                        fetchingStt -> "Fetching live models…"
                                                         savedGeminiModel.isNotBlank() -> savedGeminiModel
                                                         savedGeminiKey.isBlank() -> "Add Gemini key to fetch models"
                                                         else -> "Tap refresh to fetch live models"
@@ -1306,12 +1312,8 @@ fun SettingsScreen(
                                                     maxLines = 1,
                                                 )
                                             }
-                                            if (fetchingGemini) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(16.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = colors.primary,
-                                                )
+                                            if (fetchingStt) {
+                                                ClaudeWaveDots(color = colors.primary, dotSize = 4.dp)
                                             } else {
                                                 Icon(
                                                     imageVector = if (geminiMenuOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -1345,6 +1347,7 @@ fun SettingsScreen(
                                 }
                                 IconButton(
                                     onClick = {
+                                        geminiRefreshSource = "stt"
                                         val k = geminiKeyDraft.trim().ifBlank { savedGeminiKey }
                                         if (k.isNotBlank() && k != savedGeminiKey) {
                                             com.darkboyjyoti.opencode.data.VoiceInputManager.setGeminiApiKey(ctx, k)
@@ -1352,10 +1355,10 @@ fun SettingsScreen(
                                             com.darkboyjyoti.opencode.data.VoiceInputManager.fetchGeminiModels(ctx, k)
                                         }
                                     },
-                                    enabled = !fetchingGemini,
+                                    enabled = !fetchingStt,
                                 ) {
-                                    if (fetchingGemini) {
-                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    if (fetchingStt) {
+                                        ClaudeWaveDots(color = colors.primary, dotSize = 4.dp)
                                     } else {
                                         Icon(Icons.Rounded.Refresh, contentDescription = "Fetch Gemini models")
                                     }
@@ -1415,7 +1418,6 @@ fun SettingsScreen(
                             val savedTtsModel by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsModel.collectAsState()
                             val geminiTtsModels by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsModels.collectAsState()
                             val savedTtsVoice by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsVoice.collectAsState()
-                            val fetchingGemini by com.darkboyjyoti.opencode.data.VoiceInputManager.isFetchingGeminiModels.collectAsState()
 
                             var ttsModelMenuOpen by remember { mutableStateOf(false) }
                             var ttsVoiceMenuOpen by remember { mutableStateOf(false) }
@@ -1498,7 +1500,7 @@ fun SettingsScreen(
                                                     )
                                                     Text(
                                                         text = when {
-                                                            fetchingGemini -> "Fetching live TTS models…"
+                                                            fetchingTts -> "Fetching live TTS models…"
                                                             savedTtsModel.isNotBlank() -> savedTtsModel
                                                             savedGeminiKey.isBlank() -> "Add Gemini key above to fetch"
                                                             else -> "Tap refresh to fetch TTS models"
@@ -1509,12 +1511,8 @@ fun SettingsScreen(
                                                         maxLines = 1,
                                                     )
                                                 }
-                                                if (fetchingGemini) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier.size(16.dp),
-                                                        strokeWidth = 2.dp,
-                                                        color = colors.primary,
-                                                    )
+                                                if (fetchingTts) {
+                                                    ClaudeWaveDots(color = colors.primary, dotSize = 4.dp)
                                                 } else {
                                                     Icon(
                                                         imageVector = if (ttsModelMenuOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -1547,11 +1545,14 @@ fun SettingsScreen(
                                         }
                                     }
                                     IconButton(
-                                        onClick = { com.darkboyjyoti.opencode.data.VoiceInputManager.fetchGeminiModels(ctx) },
-                                        enabled = !fetchingGemini,
+                                        onClick = {
+                                            geminiRefreshSource = "tts"
+                                            com.darkboyjyoti.opencode.data.VoiceInputManager.fetchGeminiModels(ctx)
+                                        },
+                                        enabled = !fetchingTts,
                                     ) {
-                                        if (fetchingGemini) {
-                                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        if (fetchingTts) {
+                                            ClaudeWaveDots(color = colors.primary, dotSize = 4.dp)
                                         } else {
                                             Icon(Icons.Rounded.Refresh, contentDescription = "Fetch Gemini TTS models")
                                         }
@@ -1689,25 +1690,16 @@ fun SettingsScreen(
 
                         // ── System & Stability (Phantom Process Killer Check) ──
                         if (page == SettingsSubPage.SYSTEM) {
-                        SectionCard("System & Stability") {
+                        SectionCard("Phantom Process Killer") {
                             val ppkOk = phantomInfo.status != com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(colors.background)
-                                    .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        phantomInfo = com.darkboyjyoti.opencode.data.PhantomProcessHelper.inspect(ctx)
-                                        if (phantomInfo.steps.isNotEmpty()) showPhantomGuide = true
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(9.dp)
+                                        .size(10.dp)
                                         .clip(CircleShape)
                                         .background(if (ppkOk) EmeraldOk else AmberWarn)
                                 )
@@ -1716,35 +1708,47 @@ fun SettingsScreen(
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Text(
-                                        text = "Phantom Process Killer",
+                                        text = when (phantomInfo.status) {
+                                            com.darkboyjyoti.opencode.data.PhantomProcessStatus.DISABLED -> "Disabled (Optimal)"
+                                            com.darkboyjyoti.opencode.data.PhantomProcessStatus.NOT_AFFECTED -> "Not affected"
+                                            com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE -> "Active (Action recommended)"
+                                        },
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
-                                        color = colors.onSurface,
+                                        color = if (ppkOk) colors.onSurface else AmberWarn,
                                     )
                                     Text(
-                                        text = "${phantomInfo.androidVersionLabel} • ${
-                                            when (phantomInfo.status) {
-                                                com.darkboyjyoti.opencode.data.PhantomProcessStatus.DISABLED -> "Disabled (Optimal)"
-                                                com.darkboyjyoti.opencode.data.PhantomProcessStatus.NOT_AFFECTED -> "Not affected"
-                                                com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE -> "Active (Tap to fix)"
-                                            }
-                                        }",
+                                        text = phantomInfo.androidVersionLabel,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (ppkOk) colors.onSurfaceVariant else AmberWarn,
+                                        color = colors.onSurfaceVariant,
                                     )
                                 }
-                                if (phantomInfo.steps.isNotEmpty()) {
-                                    Surface(
-                                        color = if (ppkOk) colors.secondaryContainer else AmberWarn.copy(alpha = 0.16f),
-                                        shape = RoundedCornerShape(10.dp),
-                                    ) {
+                                IconButton(
+                                    onClick = {
+                                        phantomInfo = com.darkboyjyoti.opencode.data.PhantomProcessHelper.inspect(ctx)
+                                        vm.showToast("Refreshed system status")
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh status")
+                                }
+                            }
+                            if (phantomInfo.steps.isNotEmpty()) {
+                                HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    phantomInfo.steps.forEachIndexed { idx, step ->
                                         Text(
-                                            text = if (ppkOk) "Guide" else "Fix",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (ppkOk) colors.onSurfaceVariant else AmberWarn,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            text = "${idx + 1}. $step",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant,
                                         )
+                                    }
+                                }
+                                if (phantomInfo.status == com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE) {
+                                    FilledTonalButton(
+                                        onClick = { showPhantomGuide = true },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("Open Fix Commands")
                                     }
                                 }
                             }
@@ -1796,10 +1800,13 @@ fun SettingsScreen(
                                     value = displayNameDraft,
                                     onValueChange = { displayNameDraft = it.take(24) },
                                     singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
                                     placeholder = {
                                         Text(
-                                            autoDetectedName ?: "Auto-detected from Memory / Git",
+                                            autoDetectedName ?: "Auto-detected",
                                             style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     },
                                     modifier = Modifier.weight(1f),

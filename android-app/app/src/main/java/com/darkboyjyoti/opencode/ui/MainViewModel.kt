@@ -1438,17 +1438,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pendingStreamClear = false
         pendingMarkIdleSessionId = null
         _liveStream.value = "" to ""
+        val sessionDir = session.directory?.trim().orEmpty()
+        val prevDir = effectiveDir().trim()
         _state.update {
             it.copy(
                 currentSession = session,
                 screen = AppScreen.CHAT,
                 openedChatFromAllSessions = fromAllSessions,
+                activeWorkingDir = if (sessionDir.isNotBlank()) sessionDir else it.activeWorkingDir,
+                folderBrowsePath = if (sessionDir.isNotBlank()) sessionDir else it.folderBrowsePath,
                 messages = emptyList(),
                 isLoadingMessages = true,
                 streamingText = "",
                 streamingReasoning = "",
                 pendingAttachments = getDraftAttachments(session.id),
             )
+        }
+        if (sessionDir.isNotBlank() && !sessionDir.trimEnd('/', '\\').equals(prevDir.trimEnd('/', '\\'), ignoreCase = false)) {
+            viewModelScope.launch { prefs.setWorkingDirectory(sessionDir) }
+            syncTerminalToWorkingDir(sessionDir)
         }
         loadMessagesJob = viewModelScope.launch {
             try {
@@ -2353,6 +2361,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 screen = AppScreen.CHAT,
                 toastMessage = "Folder -> $folderName",
             )
+        }
+        syncTerminalToWorkingDir(clean)
+    }
+
+    private fun syncTerminalToWorkingDir(targetDir: String) {
+        val clean = targetDir.trim()
+        if (clean.isBlank()) return
+        val activeId = _state.value.activePtyId ?: _state.value.ptySessions.firstOrNull()?.id ?: return
+        val folderTitle = clean.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { clean }
+        if (activeId.startsWith("shell_")) {
+            val curDir = shellTabCwds[activeId]?.trimEnd('/', '\\').orEmpty()
+            if (curDir == clean.trimEnd('/', '\\')) return
+            shellTabCwds[activeId] = clean
+            _state.update { st ->
+                st.copy(
+                    ptySessions = st.ptySessions.map { p ->
+                        if (p.id == activeId) p.copy(cwd = clean, title = folderTitle) else p
+                    },
+                )
+            }
+            if (activeShellRunIds[activeId] == null) {
+                appendPtyChunk(activeId, "\r\n${shellPromptFor(activeId)}")
+            }
+        } else {
+            val activePty = _state.value.ptySessions.firstOrNull { it.id == activeId }
+            val curDir = activePty?.cwd?.trimEnd('/', '\\').orEmpty()
+            if (curDir == clean.trimEnd('/', '\\')) return
+            val escaped = clean.replace("'", "'\\''")
+            val sent = ptySockets[activeId]?.send("cd '$escaped'\n") == true
+            if (sent) {
+                _state.update { st ->
+                    st.copy(
+                        ptySessions = st.ptySessions.map { p ->
+                            if (p.id == activeId) p.copy(cwd = clean, title = folderTitle) else p
+                        },
+                    )
+                }
+            }
         }
     }
 
