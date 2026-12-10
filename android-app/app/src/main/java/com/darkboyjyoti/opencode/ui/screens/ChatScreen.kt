@@ -651,11 +651,18 @@ fun ChatScreen(
         }
     }
 
-    val showScrollDownArrow by remember {
-        derivedStateOf {
-            !isAtBottom
+    var scrollArrowVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(isAtBottom, listState.isScrollInProgress) {
+        if (isAtBottom || listState.isScrollInProgress) {
+            scrollArrowVisible = false
+        } else {
+            delay(1_500L)
+            if (!isAtBottom && !listState.isScrollInProgress) {
+                scrollArrowVisible = true
+            }
         }
     }
+    val showScrollDownArrow = scrollArrowVisible && !isAtBottom
 
     suspend fun scrollToAbsoluteBottom(animate: Boolean = false) {
         var info = listState.layoutInfo
@@ -2604,6 +2611,7 @@ fun ChatScreen(
                         label = { Text("Relative or absolute path") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
                     )
                     if (state.fileSearchResults.isNotEmpty()) {
                         LazyColumn(modifier = Modifier.heightIn(max = 180.dp)) {
