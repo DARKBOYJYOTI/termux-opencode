@@ -309,7 +309,7 @@ fun ChatScreen(
                 androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> ignoreImeScrollForResume = true
                 androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
                     scope.launch {
-                        delay(380)
+                        delay(180)
                         ignoreImeScrollForResume = false
                     }
                 }
@@ -1122,31 +1122,33 @@ fun ChatScreen(
                             // - On IME close: never pulls back if already at bottom (Compose keeps bottom pinned naturally)
                             // - Ignores minimize/resume transitions so reopening app never shifts scroll
                             var listViewportHeightPx by remember { mutableIntStateOf(0) }
-                            var prevViewportHeightForIme by remember { mutableIntStateOf(0) }
-                            LaunchedEffect(listViewportHeightPx) {
-                                val curH = listViewportHeightPx
-                                val prevH = prevViewportHeightForIme
-                                prevViewportHeightForIme = curH
-                                if (prevH <= 0 || curH <= 0 || curH == prevH) return@LaunchedEffect
-                                if (isWaitingImeCloseForSend || ignoreImeScrollForResume) return@LaunchedEffect
-                                val shrinkPx = prevH - curH
-                                if (shrinkPx > 0) {
-                                    if (imeBottomPx > 0 && canvasTailSpacerPx <= 0 && listState.canScrollForward) {
-                                        val scrolled = listState.scrollBy(shrinkPx.toFloat()).toInt()
-                                        if (scrolled > 0) imePushedUpPx += scrolled
-                                    }
-                                } else {
-                                    val growPx = -shrinkPx
-                                    if (imePushedUpPx > 0 && canvasTailSpacerPx <= 0 && listState.canScrollForward) {
-                                        val pullBack = minOf(growPx, imePushedUpPx)
-                                        if (pullBack > 0) {
-                                            listState.scrollBy(-pullBack.toFloat())
-                                            imePushedUpPx = (imePushedUpPx - pullBack).coerceAtLeast(0)
+                            LaunchedEffect(state.currentSession?.id) {
+                                var prevH = listViewportHeightPx
+                                androidx.compose.runtime.snapshotFlow { listViewportHeightPx }
+                                    .collect { curH ->
+                                        val oldH = prevH
+                                        prevH = curH
+                                        if (oldH <= 0 || curH <= 0 || curH == oldH) return@collect
+                                        if (isWaitingImeCloseForSend || ignoreImeScrollForResume) return@collect
+                                        val shrinkPx = oldH - curH
+                                        if (shrinkPx > 0) {
+                                            if (imeBottomPx > 0 && canvasTailSpacerPx <= 0 && listState.canScrollForward) {
+                                                val scrolled = listState.scrollBy(shrinkPx.toFloat()).toInt()
+                                                if (scrolled > 0) imePushedUpPx += scrolled
+                                            }
+                                        } else {
+                                            val growPx = -shrinkPx
+                                            if (imePushedUpPx > 0 && canvasTailSpacerPx <= 0 && listState.canScrollForward) {
+                                                val pullBack = minOf(growPx, imePushedUpPx)
+                                                if (pullBack > 0) {
+                                                    listState.scrollBy(-pullBack.toFloat())
+                                                    imePushedUpPx = (imePushedUpPx - pullBack).coerceAtLeast(0)
+                                                }
+                                            } else if (imeBottomPx == 0) {
+                                                imePushedUpPx = 0
+                                            }
                                         }
-                                    } else if (imeBottomPx == 0) {
-                                        imePushedUpPx = 0
                                     }
-                                }
                             }
 
                             LazyColumn(
