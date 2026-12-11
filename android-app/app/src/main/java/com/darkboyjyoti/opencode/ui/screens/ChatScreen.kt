@@ -1060,6 +1060,7 @@ fun ChatScreen(
                             // Waits for any closing IME animation so the full-screen canvas spacer is active,
                             // then smoothly glides the new prompt to the exact TOP (scrollOffset = 0).
                             // Streaming NEVER auto-scrolls afterwards -> 100% reader control.
+                            val imeInsetsForSend = WindowInsets.ime
                             LaunchedEffect(userSubmitNonce) {
                                 if (userSubmitNonce <= lastHandledSubmitNonce) return@LaunchedEffect
                                 lastHandledSubmitNonce = userSubmitNonce
@@ -1075,7 +1076,7 @@ fun ChatScreen(
                                     activeTurnUserOrdinal = targetOrdinal
                                     if (imeBottomPx > 0) {
                                         withTimeoutOrNull(360) {
-                                            androidx.compose.runtime.snapshotFlow { WindowInsets.ime.getBottom(density) }
+                                            androidx.compose.runtime.snapshotFlow { imeInsetsForSend.getBottom(density) }
                                                 .first { it == 0 }
                                         }
                                     }
