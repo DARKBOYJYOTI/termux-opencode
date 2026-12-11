@@ -37,9 +37,16 @@ data class SessionLocation(
 
 @Immutable
 @Serializable
+data class SessionFork(
+    val sessionID: String? = null,
+)
+
+@Immutable
+@Serializable
 data class SessionInfo(
     val id: String,
     val parentID: String? = null,
+    val fork: SessionFork? = null,
     val projectID: String? = null,
     val agent: String? = null,
     val model: ModelRef? = null,

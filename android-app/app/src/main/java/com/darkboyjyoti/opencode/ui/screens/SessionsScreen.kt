@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -109,7 +110,7 @@ fun SessionsScreen(
                 (fDir?.contains(effectiveSearchQuery, ignoreCase = true) == true)
         }
     }
-    val pinnedList = remember(filtered, pinnedIds) { filtered.filter { it.id in pinnedIds } }
+    val pinnedList = remember(filtered, pinnedIds) { buildSessionTree(filtered.filter { it.id in pinnedIds }) }
     val groupedFolders = remember(filtered, pinnedIds, projectById) {
         filtered.filter { it.id !in pinnedIds }
             .groupBy { folderLabelFor(it) }
@@ -217,38 +218,55 @@ fun SessionsScreen(
                                     modifier = Modifier.padding(top = 6.dp, bottom = 2.dp, start = 4.dp),
                                 )
                             }
-                            items(pinnedList, key = { "all_pin_${it.id}" }) { session ->
-                                Surface(
-                                    color = colors.surfaceVariant,
-                                    shape = RoundedCornerShape(14.dp),
+                            items(pinnedList, key = { "all_pin_${it.session.id}" }) { node ->
+                                val session = node.session
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
+                                        .height(IntrinsicSize.Min),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    SessionDrawerRow(
-                                        session = session,
-                                        selected = session.id == state.currentSession?.id,
-                                        active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
-                                        pinned = true,
-                                        showChatIcon = true,
-                                        showRelativeTime = true,
-                                        menuExpanded = menuSessionId == session.id,
-                                        onSelect = { vm.selectSession(session, fromAllSessions = true) },
-                                        onLongClick = { menuSessionId = session.id },
-                                        onDismissMenu = { menuSessionId = null },
-                                        onTogglePin = {
-                                            menuSessionId = null
-                                            vm.togglePinSession(session.id)
-                                        },
-                                        onRename = {
-                                            menuSessionId = null
-                                            renameTarget = session
-                                        },
-                                        onDelete = {
-                                            menuSessionId = null
-                                            vm.deleteSession(session.id)
-                                        },
-                                    )
+                                    if (node.depth > 0) {
+                                        TreeConnectorCanvas(
+                                            depth = node.depth,
+                                            isLastSibling = node.isLastSibling,
+                                            ancestorHasNext = node.ancestorHasNext,
+                                            lineColor = colors.onSurfaceVariant.copy(alpha = 0.35f),
+                                        )
+                                    }
+                                    Surface(
+                                        color = colors.surfaceVariant,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
+                                    ) {
+                                        SessionDrawerRow(
+                                            session = session,
+                                            selected = session.id == state.currentSession?.id,
+                                            active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
+                                            pinned = true,
+                                            showChatIcon = true,
+                                            showRelativeTime = true,
+                                            showTreeLinesInsideRow = false,
+                                            menuExpanded = menuSessionId == session.id,
+                                            onSelect = { vm.selectSession(session, fromAllSessions = true) },
+                                            onLongClick = { menuSessionId = session.id },
+                                            onDismissMenu = { menuSessionId = null },
+                                            onTogglePin = {
+                                                menuSessionId = null
+                                                vm.togglePinSession(session.id)
+                                            },
+                                            onRename = {
+                                                menuSessionId = null
+                                                renameTarget = session
+                                            },
+                                            onDelete = {
+                                                menuSessionId = null
+                                                vm.deleteSession(session.id)
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -367,44 +385,62 @@ fun SessionsScreen(
                                         animationSpec = androidx.compose.animation.core.tween(140),
                                     ),
                                 ) {
+                                    val folderTree = remember(folderSessions) { buildSessionTree(folderSessions) }
                                     Column(
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(start = 8.dp),
                                     ) {
-                                        folderSessions.forEach { session ->
-                                            Surface(
-                                                color = colors.surfaceVariant,
-                                                shape = RoundedCornerShape(14.dp),
+                                        folderTree.forEach { node ->
+                                            val session = node.session
+                                            Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
+                                                    .height(IntrinsicSize.Min),
+                                                verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                SessionDrawerRow(
-                                                    session = session,
-                                                    selected = session.id == state.currentSession?.id,
-                                                    active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
-                                                    pinned = false,
-                                                    showChatIcon = true,
-                                                    showRelativeTime = true,
-                                                    menuExpanded = menuSessionId == session.id,
-                                                    onSelect = { vm.selectSession(session, fromAllSessions = true) },
-                                                    onLongClick = { menuSessionId = session.id },
-                                                    onDismissMenu = { menuSessionId = null },
-                                                    onTogglePin = {
-                                                        menuSessionId = null
-                                                        vm.togglePinSession(session.id)
-                                                    },
-                                                    onRename = {
-                                                        menuSessionId = null
-                                                        renameTarget = session
-                                                    },
-                                                    onDelete = {
-                                                        menuSessionId = null
-                                                        vm.deleteSession(session.id)
-                                                    },
-                                                )
+                                                if (node.depth > 0) {
+                                                    TreeConnectorCanvas(
+                                                        depth = node.depth,
+                                                        isLastSibling = node.isLastSibling,
+                                                        ancestorHasNext = node.ancestorHasNext,
+                                                        lineColor = colors.onSurfaceVariant.copy(alpha = 0.35f),
+                                                    )
+                                                }
+                                                Surface(
+                                                    color = colors.surfaceVariant,
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
+                                                ) {
+                                                    SessionDrawerRow(
+                                                        session = session,
+                                                        selected = session.id == state.currentSession?.id,
+                                                        active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
+                                                        pinned = false,
+                                                        showChatIcon = true,
+                                                        showRelativeTime = true,
+                                                        showTreeLinesInsideRow = false,
+                                                        menuExpanded = menuSessionId == session.id,
+                                                        onSelect = { vm.selectSession(session, fromAllSessions = true) },
+                                                        onLongClick = { menuSessionId = session.id },
+                                                        onDismissMenu = { menuSessionId = null },
+                                                        onTogglePin = {
+                                                            menuSessionId = null
+                                                            vm.togglePinSession(session.id)
+                                                        },
+                                                        onRename = {
+                                                            menuSessionId = null
+                                                            renameTarget = session
+                                                        },
+                                                        onDelete = {
+                                                            menuSessionId = null
+                                                            vm.deleteSession(session.id)
+                                                        },
+                                                    )
+                                                }
                                             }
                                         }
                                     }
