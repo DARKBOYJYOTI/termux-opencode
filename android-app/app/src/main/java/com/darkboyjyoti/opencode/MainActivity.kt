@@ -292,7 +292,7 @@ class MainActivity : ComponentActivity() {
                         drawerState = drawerState,
                         gesturesEnabled = (state.screen == AppScreen.CHAT) || drawerState.isOpen,
                         drawerContent = {
-                            if (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open) {
+                            if (state.screen == AppScreen.CHAT || drawerState.isOpen || drawerState.targetValue == DrawerValue.Open || drawerState.isAnimationRunning) {
                                 SessionDrawerContent(
                                     state = state,
                                     vm = vm,
