@@ -57,7 +57,7 @@ import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
 import kotlinx.coroutines.delay
 
 @Immutable
-private sealed class MdBlock {
+internal sealed class MdBlock {
     @Immutable data class Paragraph(val text: String) : MdBlock()
     @Immutable data class Heading(val level: Int, val text: String) : MdBlock()
     @Immutable data class BulletItem(val text: String, val indent: Int = 0) : MdBlock()
@@ -363,6 +363,50 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     }
 }
 
+private data class InlineMarkdownCacheKey(
+    val text: String,
+    val primary: ULong,
+    val codeBg: ULong,
+    val codeColor: ULong,
+    val codeFontSize: Float,
+)
+
+private val parsedBlocksCache = android.util.LruCache<String, List<MdBlock>>(256)
+private val inlineMarkdownCache = android.util.LruCache<InlineMarkdownCacheKey, AnnotatedString>(2048)
+
+internal fun parseMarkdownBlocksCached(input: String, cacheWhole: Boolean = true): List<MdBlock> {
+    if (input.isEmpty()) return emptyList()
+    if (cacheWhole) {
+        parsedBlocksCache.get(input)?.let { return it }
+    }
+    val (stablePrefix, activeTail) = splitStableMarkdownPrefix(input)
+    val stableBlocks = if (stablePrefix.isEmpty()) {
+        emptyList()
+    } else {
+        parsedBlocksCache.get(stablePrefix) ?: parseMarkdownBlocks(stablePrefix).also {
+            parsedBlocksCache.put(stablePrefix, it)
+        }
+    }
+    val tailBlocks = if (activeTail.isEmpty()) {
+        emptyList()
+    } else if (cacheWhole) {
+        parsedBlocksCache.get(activeTail) ?: parseMarkdownBlocks(activeTail).also {
+            parsedBlocksCache.put(activeTail, it)
+        }
+    } else {
+        parseMarkdownBlocks(activeTail)
+    }
+    val result = when {
+        stableBlocks.isEmpty() -> tailBlocks
+        tailBlocks.isEmpty() -> stableBlocks
+        else -> stableBlocks + tailBlocks
+    }
+    if (cacheWhole && input.length <= 65_536) {
+        parsedBlocksCache.put(input, result)
+    }
+    return result
+}
+
 private fun formatInlineMarkdown(
     text: String,
     primaryColor: Color,
@@ -370,8 +414,39 @@ private fun formatInlineMarkdown(
     codeColor: Color,
     codeFontSize: Float = 15.0f,
 ): AnnotatedString {
-    return buildAnnotatedString {
+    val key = InlineMarkdownCacheKey(
+        text = text,
+        primary = primaryColor.value,
+        codeBg = codeBg.value,
+        codeColor = codeColor.value,
+        codeFontSize = codeFontSize,
+    )
+    inlineMarkdownCache.get(key)?.let { return it }
+    val built = buildAnnotatedString {
         appendInlineMarkdown(text, primaryColor, codeBg, codeColor, codeFontSize)
+    }
+    if (text.length <= 8_192) {
+        inlineMarkdownCache.put(key, built)
+    }
+    return built
+}
+
+@Composable
+internal fun MarkdownLazyBlock(
+    block: MdBlock,
+    modifier: Modifier = Modifier,
+) {
+    when (block) {
+        is MdBlock.Divider, is MdBlock.CodeBlock, is MdBlock.Table -> {
+            Box(modifier = modifier.fillMaxWidth()) {
+                MarkdownBlockItem(block = block)
+            }
+        }
+        else -> {
+            SelectionContainer(modifier = modifier.fillMaxWidth()) {
+                MarkdownBlockItem(block = block)
+            }
+        }
     }
 }
 
@@ -380,18 +455,7 @@ fun MarkdownText(
     markdown: String,
     modifier: Modifier = Modifier,
 ) {
-    val (stablePrefix, activeTail) = remember(markdown) { splitStableMarkdownPrefix(markdown) }
-    val stableBlocks = remember(stablePrefix) {
-        if (stablePrefix.isEmpty()) emptyList() else parseMarkdownBlocks(stablePrefix)
-    }
-    val tailBlocks = remember(activeTail) {
-        if (activeTail.isEmpty()) emptyList() else parseMarkdownBlocks(activeTail)
-    }
-    val blocks = remember(stableBlocks, tailBlocks) {
-        if (stableBlocks.isEmpty()) tailBlocks
-        else if (tailBlocks.isEmpty()) stableBlocks
-        else stableBlocks + tailBlocks
-    }
+    val blocks = remember(markdown) { parseMarkdownBlocksCached(markdown, cacheWhole = true) }
 
     SelectionContainer {
         Column(
