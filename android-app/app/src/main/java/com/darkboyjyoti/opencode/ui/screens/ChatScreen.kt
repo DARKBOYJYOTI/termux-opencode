@@ -285,15 +285,39 @@ fun ChatScreen(
     }
     val isKeyboardOpenState = androidx.compose.runtime.rememberUpdatedState(isKeyboardOpen)
 
-    // Auto-open keyboard smoothly when entering a fresh New Blank Chat (Claude/Gemini UX)
-    LaunchedEffect(state.isBlankChat, state.currentSession?.id, state.connection) {
-        if (state.isBlankChat && state.connection == ConnectionState.CONNECTED && !state.isLoadingMessages) {
-            delay(180)
+    // Claude-style keyboard UX: NEVER force keyboard open on cold app start;
+    // open keyboard smoothly ONLY when user explicitly triggers New Chat.
+    val newChatFocusNonce by vm.newChatFocusNonce.collectAsState()
+    var lastHandledNewChatFocusNonce by remember { mutableIntStateOf(newChatFocusNonce) }
+    LaunchedEffect(newChatFocusNonce) {
+        if (newChatFocusNonce > lastHandledNewChatFocusNonce) {
+            lastHandledNewChatFocusNonce = newChatFocusNonce
+            delay(140)
             runCatching {
                 composerFocusRequester.requestFocus()
                 keyboardController?.show()
             }
         }
+    }
+
+    // Track window pause/resume so minimizing & reopening with keyboard open never triggers spurious scrollBy
+    val chatLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var ignoreImeScrollForResume by remember { mutableStateOf(false) }
+    DisposableEffect(chatLifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+            when (ev) {
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> ignoreImeScrollForResume = true
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    scope.launch {
+                        delay(380)
+                        ignoreImeScrollForResume = false
+                    }
+                }
+                else -> Unit
+            }
+        }
+        chatLifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { chatLifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
     // Consume @skill inserts triggered from the Skills screen
@@ -1087,21 +1111,29 @@ fun ChatScreen(
                                 }
                             }
 
-                            // 1:1 frame-synced IME scroll compensation when no blank canvas spacer is absorbing the keyboard:
-                            // Prevents bottom messages from getting hidden behind the composer when keyboard opens.
-                            var prevImeForScroll by remember { mutableIntStateOf(imeBottomPx) }
-                            LaunchedEffect(imeBottomPx) {
-                                val delta = imeBottomPx - prevImeForScroll
-                                prevImeForScroll = imeBottomPx
-                                if (delta == 0 || isWaitingImeCloseForSend) return@LaunchedEffect
-                                if (delta > 0) {
-                                    if (canvasTailSpacerPx <= 0) {
-                                        val scrolled = listState.scrollBy(delta.toFloat()).toInt()
+                            // Exact LazyColumn viewport-height IME scroll compensation:
+                            // - Uses actual LazyColumn height delta (excludes bottom nav bar height, 0 over-scroll)
+                            // - On IME open: scrolls down 1:1 so bottom messages never hide behind composer
+                            // - On IME close: never pulls back if already at bottom (Compose keeps bottom pinned naturally)
+                            // - Ignores minimize/resume transitions so reopening app never shifts scroll
+                            var listViewportHeightPx by remember { mutableIntStateOf(0) }
+                            var prevViewportHeightForIme by remember { mutableIntStateOf(0) }
+                            LaunchedEffect(listViewportHeightPx) {
+                                val curH = listViewportHeightPx
+                                val prevH = prevViewportHeightForIme
+                                prevViewportHeightForIme = curH
+                                if (prevH <= 0 || curH <= 0 || curH == prevH) return@LaunchedEffect
+                                if (isWaitingImeCloseForSend || ignoreImeScrollForResume) return@LaunchedEffect
+                                val shrinkPx = prevH - curH
+                                if (shrinkPx > 0) {
+                                    if (imeBottomPx > 0 && canvasTailSpacerPx <= 0 && listState.canScrollForward) {
+                                        val scrolled = listState.scrollBy(shrinkPx.toFloat()).toInt()
                                         if (scrolled > 0) imePushedUpPx += scrolled
                                     }
                                 } else {
-                                    if (imePushedUpPx > 0 && canvasTailSpacerPx <= 0) {
-                                        val pullBack = minOf(-delta, imePushedUpPx)
+                                    val growPx = -shrinkPx
+                                    if (imePushedUpPx > 0 && canvasTailSpacerPx <= 0 && listState.canScrollForward) {
+                                        val pullBack = minOf(growPx, imePushedUpPx)
                                         if (pullBack > 0) {
                                             listState.scrollBy(-pullBack.toFloat())
                                             imePushedUpPx = (imePushedUpPx - pullBack).coerceAtLeast(0)
@@ -1124,6 +1156,9 @@ fun ChatScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .onSizeChanged { sz ->
+                                        if (listViewportHeightPx != sz.height) {
+                                            listViewportHeightPx = sz.height
+                                        }
                                         val fullHeight = sz.height + imeBottomPx
                                         if (fullHeight > baseCanvasHeightPx) {
                                             baseCanvasHeightPx = fullHeight

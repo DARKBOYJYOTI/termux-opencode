@@ -256,6 +256,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _userSubmitNonce = MutableStateFlow(0)
     val userSubmitNonce: StateFlow<Int> = _userSubmitNonce.asStateFlow()
 
+    private val _newChatFocusNonce = MutableStateFlow(0)
+    val newChatFocusNonce: StateFlow<Int> = _newChatFocusNonce.asStateFlow()
+
     fun saveSessionScrollPosition(sessionId: String, firstVisibleIndex: Int, firstVisibleOffset: Int) {
         if (sessionId.isBlank()) return
         synchronized(scrollPositionsLock) {
@@ -1509,6 +1512,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshJob?.cancel()
         loadMessagesJob?.cancel()
         _liveStream.value = "" to ""
+        _newChatFocusNonce.value = _newChatFocusNonce.value + 1
         feedback.hapticTick(_state.value.settings.hapticFeedback)
         _state.update {
             it.copy(
