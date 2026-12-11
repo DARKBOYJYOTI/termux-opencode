@@ -614,7 +614,7 @@ fun ChatScreen(
     val configuration = LocalConfiguration.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val userSubmitNonce by vm.userSubmitNonce.collectAsState()
-    var lastHandledSubmitNonce by remember(state.currentSession?.id) { mutableIntStateOf(userSubmitNonce) }
+    var lastHandledSubmitNonce by remember { mutableIntStateOf(userSubmitNonce) }
     var initialHistorySynced by remember(state.currentSession?.id) { mutableStateOf(false) }
     var bottomDockHeightPx by remember { mutableIntStateOf(0) }
     val bottomDockHeightDp = with(density) { bottomDockHeightPx.toDp() }
@@ -790,7 +790,7 @@ fun ChatScreen(
                 if (savedPos != null && state.messages.isNotEmpty()) {
                     val safeIdx = savedPos.first.coerceIn(0, state.messages.lastIndex)
                     listState.scrollToItem(safeIdx, savedPos.second.coerceAtLeast(0))
-                } else if (state.messages.isNotEmpty() || hasLiveItem) {
+                } else if (activeTurnUserOrdinal < 0 && (state.messages.isNotEmpty() || hasLiveItem)) {
                     scrollToAbsoluteBottom(animate = false)
                 }
             }
@@ -1104,8 +1104,13 @@ fun ChatScreen(
                                                 .first { it == 0 }
                                         }
                                     }
+                                    // Allow two frames so activeTurnUserOrdinal -> canvasTailSpacerDp is measured
+                                    withFrameNanos { }
                                     withFrameNanos { }
                                     listState.animateScrollToItem(targetUserIdx, scrollOffset = 0)
+                                    if (listState.firstVisibleItemIndex != targetUserIdx || listState.firstVisibleItemScrollOffset != 0) {
+                                        listState.scrollToItem(targetUserIdx, scrollOffset = 0)
+                                    }
                                 } finally {
                                     isWaitingImeCloseForSend = false
                                 }

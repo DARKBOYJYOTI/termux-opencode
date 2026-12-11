@@ -1850,7 +1850,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _liveStream.value = "" to ""
             feedback.hapticTick(_state.value.settings.hapticFeedback)
             feedback.playSendPop(_state.value.settings.soundFeedback)
-            _userSubmitNonce.value = _userSubmitNonce.value + 1
             val promptText = text.ifBlank { "Please inspect the attached file(s)." }
             val payloadText = if (memoryPrefix != null) memoryPrefix + promptText else promptText
             val optimistic = ChatMessage(
@@ -1869,6 +1868,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     messages = it.messages + optimistic,
                 )
             }
+            _userSubmitNonce.value = _userSubmitNonce.value + 1
             runCatching { api.sendPrompt(session.id, payloadText, attachments) }
                 .onSuccess {
                     if (memoryPrefix != null) {

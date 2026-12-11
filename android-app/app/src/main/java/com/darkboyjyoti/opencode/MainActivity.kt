@@ -239,7 +239,7 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(state.toastMessage) {
                 state.toastMessage?.let {
-                    snackbarHostState.showSnackbar(it)
+                    android.widget.Toast.makeText(this@MainActivity, it, android.widget.Toast.LENGTH_SHORT).show()
                     vm.dismissToast()
                 }
             }

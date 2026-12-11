@@ -868,10 +868,12 @@ internal fun ConfigureEdgeToEdgeDialogWindow() {
     androidx.compose.runtime.SideEffect {
         val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window ?: return@SideEffect
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
         window.setLayout(
             android.view.ViewGroup.LayoutParams.MATCH_PARENT,
             android.view.ViewGroup.LayoutParams.MATCH_PARENT,
         )
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
         window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         window.setDimAmount(0f)
         @Suppress("DEPRECATION")
@@ -882,12 +884,22 @@ internal fun ConfigureEdgeToEdgeDialogWindow() {
             window.isNavigationBarContrastEnforced = false
             window.isStatusBarContrastEnforced = false
         }
+        val attrs = window.attributes
+        var attrsChanged = false
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-            val attrs = window.attributes
             if (attrs.layoutInDisplayCutoutMode != android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
                 attrs.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                window.attributes = attrs
+                attrsChanged = true
             }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            if (attrs.fitInsetsTypes != 0) {
+                attrs.fitInsetsTypes = 0
+                attrsChanged = true
+            }
+        }
+        if (attrsChanged) {
+            window.attributes = attrs
         }
         val controller = androidx.core.view.WindowCompat.getInsetsController(window, view)
         controller.isAppearanceLightStatusBars = false
