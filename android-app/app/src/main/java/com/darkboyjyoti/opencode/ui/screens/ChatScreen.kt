@@ -160,7 +160,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -175,7 +174,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -285,6 +283,25 @@ fun ChatScreen(
         derivedStateOf { imeInsets.getBottom(density) > imeThresholdPx }
     }
     val isKeyboardOpenState = androidx.compose.runtime.rememberUpdatedState(isKeyboardOpen)
+
+    // Clear composer focus when the user explicitly dismisses the keyboard while the app is
+    // foreground & window-focused, so minimizing with keyboard closed never re-opens it on resume.
+    // Leaving the app while keyboard is open skips clearFocus() so resume restores it (Claude UX).
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
+    var wasKeyboardOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(isKeyboardOpen) {
+        if (isKeyboardOpen) {
+            wasKeyboardOpen = true
+        } else if (wasKeyboardOpen) {
+            wasKeyboardOpen = false
+            delay(120)
+            val isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+            if (isResumed && windowInfo.isWindowFocused && !isKeyboardOpenState.value) {
+                focusManager.clearFocus()
+            }
+        }
+    }
 
     // Claude-style keyboard UX: NEVER force keyboard open on cold app start;
     // open keyboard smoothly ONLY when user explicitly triggers New Chat.
@@ -592,14 +609,12 @@ fun ChatScreen(
     // - ZERO auto-scroll during streaming: reader has 100% control at all times
     // - Keyboard-absorbing canvas spacer (maxViewport - activeTurn - ime) -> 0px jump on IME open/close or reply finish
     // - Opening historical sessions starts with 0 canvas spacer and jumps straight to the bottom
-    val configuration = LocalConfiguration.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val userSubmitNonce by vm.userSubmitNonce.collectAsState()
     var lastHandledSubmitNonce by remember { mutableIntStateOf(userSubmitNonce) }
     var initialHistorySynced by remember(state.currentSession?.id) { mutableStateOf(false) }
     var bottomDockHeightPx by remember { mutableIntStateOf(0) }
     val bottomDockHeightDp = with(density) { bottomDockHeightPx.toDp() }
-    var baseCanvasHeightPx by remember(configuration.orientation) { mutableIntStateOf(0) }
     var activeTurnSessionId by remember { mutableStateOf(state.currentSession?.id) }
     var activeTurnUserOrdinal by remember { mutableIntStateOf(-1) }
     val activeTurnItemHeights = remember { mutableStateMapOf<Int, Int>() }
@@ -1032,32 +1047,47 @@ fun ChatScreen(
                                 if (activeTurnUserOrdinal >= 0) userOrdinals.indexOf(activeTurnUserOrdinal) else -1
                             }
 
-                            // Keyboard-absorbing canvas spacer:
-                            // Reserves space below the active turn so the prompt can sit cleanly at scrollOffset = 0,
-                            // absorbs IME height (0px jump on keyboard open/close), shrinks 1:1 as AI reply grows,
-                            // and NEVER collapses abruptly when streaming finishes.
+                            // Exact live-viewport canvas tail spacer (Claude / ChatGPT architecture):
+                            // Computes the exact remaining pixels needed so the active user turn lands at
+                            // scrollOffset = 0 (top of viewport) at LazyColumn's native scroll end — never
+                            // allowing blank-screen overscroll and never needing a NestedScroll clamp hack.
+                            var listViewportHeightPx by remember { mutableIntStateOf(0) }
                             val itemSpacingPx = with(density) { CHAT_LIST_ITEM_SPACING.roundToPx() }
                             val topPaddingPx = with(density) { CHAT_LIST_TOP_PADDING.roundToPx() }
                             val baseBottomPaddingPx = with(density) { CHAT_LIST_BASE_BOTTOM_PADDING.roundToPx() }
-                            val activeTurnRealHeightPx = if (activeTurnUserIndex >= 0) {
-                                var sum = 0
-                                var count = 0
-                                for (i in activeTurnUserIndex..displayMessages.lastIndex) {
-                                    val h = activeTurnItemHeights[i] ?: 0
-                                    if (h > 0) {
-                                        sum += h
-                                        count++
+                            val anchorHeightPx = with(density) { 1.dp.roundToPx() }
+                            val displayMsgCount = displayMessages.size
+                            val activeTurnRealHeightPx by remember(
+                                activeTurnUserIndex,
+                                displayMsgCount,
+                                showTypingIndicator,
+                                itemSpacingPx,
+                            ) {
+                                derivedStateOf {
+                                    if (activeTurnUserIndex < 0) return@derivedStateOf 0
+                                    val visibleSizes = listState.layoutInfo.visibleItemsInfo.associate { it.index to it.size }
+                                    var sum = 0
+                                    var count = 0
+                                    for (i in activeTurnUserIndex until displayMsgCount) {
+                                        val h = visibleSizes[i] ?: activeTurnItemHeights[i] ?: 0
+                                        if (h > 0) {
+                                            sum += h
+                                            count++
+                                        }
                                     }
+                                    if (showTypingIndicator) {
+                                        val th = visibleSizes[displayMsgCount] ?: activeTurnTypingHeightPx
+                                        if (th > 0) {
+                                            sum += th
+                                            count++
+                                        }
+                                    }
+                                    sum + (count - 1).coerceAtLeast(0) * itemSpacingPx
                                 }
-                                if (showTypingIndicator && activeTurnTypingHeightPx > 0) {
-                                    sum += activeTurnTypingHeightPx
-                                    count++
-                                }
-                                sum + (count - 1).coerceAtLeast(0) * itemSpacingPx
-                            } else 0
-                            val canvasTailSpacerPx = if (activeTurnUserIndex >= 0 && baseCanvasHeightPx > 0) {
-                                val targetCanvasPx = baseCanvasHeightPx - topPaddingPx - baseBottomPaddingPx - bottomDockHeightPx
-                                (targetCanvasPx - activeTurnRealHeightPx - itemSpacingPx * 2 - imeBottomPx).coerceAtLeast(0)
+                            }
+                            val innerViewportPx = (listViewportHeightPx - topPaddingPx - baseBottomPaddingPx - bottomDockHeightPx).coerceAtLeast(0)
+                            val canvasTailSpacerPx = if (activeTurnUserIndex >= 0 && innerViewportPx > 0) {
+                                (innerViewportPx - activeTurnRealHeightPx - itemSpacingPx * 2 - anchorHeightPx).coerceAtLeast(0)
                             } else 0
                             val canvasTailSpacerDp = with(density) { canvasTailSpacerPx.toDp() }
 
@@ -1098,14 +1128,20 @@ fun ChatScreen(
                             }
 
                             // Exact LazyColumn viewport-height IME scroll compensation:
-                            // - Uses actual LazyColumn height delta (excludes bottom nav bar height, 0 over-scroll)
-                            // - On IME open: scrolls down 1:1 so bottom messages never hide behind composer
-                            // - On IME close: never pulls back if already at bottom (Compose keeps bottom pinned naturally)
-                            // - Ignores minimize/resume transitions so reopening app never shifts scroll
-                            var listViewportHeightPx by remember { mutableIntStateOf(0) }
+                            // - On IME open: scrolls down 1:1 so active/bottom messages never hide behind keyboard,
+                            //   while clamping so a short active turn already at offset=0 never gets pushed off-top.
+                            // - On IME close: pulls back the exact amount pushed up (unless user manually dragged).
                             val imeInsetsForScroll = WindowInsets.ime
-                            val latestCanvasTailSpacerPx by androidx.compose.runtime.rememberUpdatedState(canvasTailSpacerPx)
+                            var isImeCompensating by remember { mutableStateOf(false) }
+                            val latestActiveTurnUserIdx by androidx.compose.runtime.rememberUpdatedState(activeTurnUserIndex)
+                            val latestActiveTurnRealHeightPx by androidx.compose.runtime.rememberUpdatedState(activeTurnRealHeightPx)
+                            val latestInnerViewportPx by androidx.compose.runtime.rememberUpdatedState(innerViewportPx)
                             val latestWaitingImeClose by androidx.compose.runtime.rememberUpdatedState(isWaitingImeCloseForSend)
+                            LaunchedEffect(listState.isScrollInProgress) {
+                                if (listState.isScrollInProgress && !isImeCompensating) {
+                                    imePushedUpPx = 0
+                                }
+                            }
                             LaunchedEffect(state.currentSession?.id) {
                                 var prevH = listViewportHeightPx
                                 androidx.compose.runtime.snapshotFlow { listViewportHeightPx }
@@ -1115,83 +1151,45 @@ fun ChatScreen(
                                         if (oldH <= 0 || curH <= 0 || curH == oldH) return@collect
                                         if (latestWaitingImeClose) return@collect
                                         val curImePx = imeInsetsForScroll.getBottom(density)
-                                        val curSpacerPx = latestCanvasTailSpacerPx
                                         val shrinkPx = oldH - curH
                                         if (shrinkPx > 0) {
-                                            if (curImePx > 0 && curSpacerPx <= 0 && listState.canScrollForward) {
-                                                val scrolled = listState.scrollBy(shrinkPx.toFloat()).toInt()
-                                                if (scrolled > 0) imePushedUpPx += scrolled
+                                            if (curImePx > 0) {
+                                                var allowedScroll = shrinkPx
+                                                val turnIdx = latestActiveTurnUserIdx
+                                                if (turnIdx >= 0 && latestActiveTurnRealHeightPx < latestInnerViewportPx) {
+                                                    val turnItem = listState.layoutInfo.visibleItemsInfo.find { it.index == turnIdx }
+                                                    if (turnItem != null) {
+                                                        allowedScroll = minOf(allowedScroll, turnItem.offset.coerceAtLeast(0))
+                                                    }
+                                                }
+                                                if (allowedScroll > 0) {
+                                                    isImeCompensating = true
+                                                    try {
+                                                        val scrolled = listState.scrollBy(allowedScroll.toFloat()).toInt()
+                                                        if (scrolled > 0) imePushedUpPx += scrolled
+                                                    } finally {
+                                                        isImeCompensating = false
+                                                    }
+                                                }
                                             }
                                         } else {
                                             val growPx = -shrinkPx
-                                            if (imePushedUpPx > 0 && curSpacerPx <= 0 && listState.canScrollForward) {
+                                            if (imePushedUpPx > 0) {
                                                 val pullBack = minOf(growPx, imePushedUpPx)
                                                 if (pullBack > 0) {
-                                                    listState.scrollBy(-pullBack.toFloat())
-                                                    imePushedUpPx = (imePushedUpPx - pullBack).coerceAtLeast(0)
+                                                    isImeCompensating = true
+                                                    try {
+                                                        listState.scrollBy(-pullBack.toFloat())
+                                                        imePushedUpPx = (imePushedUpPx - pullBack).coerceAtLeast(0)
+                                                    } finally {
+                                                        isImeCompensating = false
+                                                    }
                                                 }
                                             } else if (curImePx == 0) {
                                                 imePushedUpPx = 0
                                             }
                                         }
                                     }
-                            }
-
-                            // Prevent user drag/fling from scrolling past real message content (chat_bottom_anchor)
-                            // into the blank canvasTailSpacerDp while AI is streaming or prompt-to-top is active.
-                            val bottomClampNestedScroll = remember(listState) {
-                                object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
-                                    override fun onPreScroll(
-                                        available: androidx.compose.ui.geometry.Offset,
-                                        source: androidx.compose.ui.input.nestedscroll.NestedScrollSource,
-                                    ): androidx.compose.ui.geometry.Offset {
-                                        if (available.y >= 0f) return androidx.compose.ui.geometry.Offset.Zero
-                                        val info = listState.layoutInfo
-                                        val total = info.totalItemsCount
-                                        if (total <= 1) return androidx.compose.ui.geometry.Offset.Zero
-                                        val sentinelIdx = (total - 2).coerceAtLeast(0)
-                                        val contentEnd = info.viewportEndOffset - info.afterContentPadding
-                                        val sentinelVisible = info.visibleItemsInfo.find { it.index == sentinelIdx }
-                                        if (sentinelVisible != null) {
-                                            val remainingPx = (sentinelVisible.offset + sentinelVisible.size) - contentEnd
-                                            if (remainingPx <= 0) {
-                                                return androidx.compose.ui.geometry.Offset(0f, available.y)
-                                            }
-                                            if (available.y < -remainingPx) {
-                                                return androidx.compose.ui.geometry.Offset(0f, available.y + remainingPx)
-                                            }
-                                            return androidx.compose.ui.geometry.Offset.Zero
-                                        }
-                                        val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return androidx.compose.ui.geometry.Offset.Zero
-                                        return if (lastVisible.index >= sentinelIdx) {
-                                            androidx.compose.ui.geometry.Offset(0f, available.y)
-                                        } else {
-                                            androidx.compose.ui.geometry.Offset.Zero
-                                        }
-                                    }
-
-                                    override suspend fun onPreFling(
-                                        available: androidx.compose.ui.unit.Velocity,
-                                    ): androidx.compose.ui.unit.Velocity {
-                                        if (available.y >= 0f) return androidx.compose.ui.unit.Velocity.Zero
-                                        val info = listState.layoutInfo
-                                        val total = info.totalItemsCount
-                                        if (total <= 1) return androidx.compose.ui.unit.Velocity.Zero
-                                        val sentinelIdx = (total - 2).coerceAtLeast(0)
-                                        val contentEnd = info.viewportEndOffset - info.afterContentPadding
-                                        val sentinelVisible = info.visibleItemsInfo.find { it.index == sentinelIdx }
-                                        val atOrPastBottom = if (sentinelVisible != null) {
-                                            (sentinelVisible.offset + sentinelVisible.size) - contentEnd <= 0
-                                        } else {
-                                            (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= sentinelIdx
-                                        }
-                                        return if (atOrPastBottom) {
-                                            androidx.compose.ui.unit.Velocity(0f, available.y)
-                                        } else {
-                                            androidx.compose.ui.unit.Velocity.Zero
-                                        }
-                                    }
-                                }
                             }
 
                             LazyColumn(
@@ -1205,14 +1203,9 @@ fun ChatScreen(
                                 verticalArrangement = Arrangement.spacedBy(CHAT_LIST_ITEM_SPACING),
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .nestedScroll(bottomClampNestedScroll)
                                     .onSizeChanged { sz ->
                                         if (listViewportHeightPx != sz.height) {
                                             listViewportHeightPx = sz.height
-                                        }
-                                        val fullHeight = sz.height + imeBottomPx
-                                        if (fullHeight > baseCanvasHeightPx) {
-                                            baseCanvasHeightPx = fullHeight
                                         }
                                     },
                             ) {
