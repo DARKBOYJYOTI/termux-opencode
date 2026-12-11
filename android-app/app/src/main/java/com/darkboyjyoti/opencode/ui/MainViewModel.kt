@@ -83,6 +83,11 @@ data class AppUiState(
     val settings: UserSettings = UserSettings(),
     val termuxInstalled: Boolean = false,
     val hasTermuxPermission: Boolean = false,
+    val termuxOpenCodeInstalled: Boolean? = null,
+    val installedOpenCodeVersion: String = "",
+    val latestOpenCodeVersion: String = "",
+    val hasOpenCodeUpgrade: Boolean = false,
+    val isCheckingOpenCodeUpdate: Boolean = false,
     val sessions: List<SessionInfo> = emptyList(),
     val activeSessionIds: Set<String> = emptySet(),
     val currentSession: SessionInfo? = null,
@@ -946,6 +951,104 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         TermuxBridge.installOrUpgradeOpenCode(ctx, reinstall)
             .onSuccess { _state.update { it.copy(toastMessage = "Opened Termux installer...") } }
             .onFailure { e -> _state.update { it.copy(errorMessage = "Termux launch failed: ${e.message}") } }
+    }
+
+    private fun isSemverNewer(latest: String, installed: String): Boolean {
+        fun parseParts(raw: String): List<Int> {
+            val cleaned = raw.trim().removePrefix("opencode-").removePrefix("v")
+                .substringBefore("-").substringBefore("+")
+            return cleaned.split(".").mapNotNull { it.toIntOrNull() }
+        }
+        val a = parseParts(latest)
+        val b = parseParts(installed)
+        if (a.isEmpty() || b.isEmpty()) return false
+        val maxLen = maxOf(a.size, b.size)
+        for (i in 0 until maxLen) {
+            val av = a.getOrElse(i) { 0 }
+            val bv = b.getOrElse(i) { 0 }
+            if (av != bv) return av > bv
+        }
+        return false
+    }
+
+    fun checkTermuxOpenCodeUpdate(force: Boolean = false) {
+        val st = _state.value
+        if (st.isCheckingOpenCodeUpdate) return
+        if (!force && st.latestOpenCodeVersion.isNotBlank() && st.termuxOpenCodeInstalled != null) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.update { it.copy(isCheckingOpenCodeUpdate = true) }
+            val ctx = getApplication<Application>()
+            val cur = _state.value
+            val isTermuxLocalConnected = cur.connection == ConnectionState.CONNECTED &&
+                cur.settings.activeServer?.isTermuxLocal == true
+
+            var installedFlag: Boolean? = if (isTermuxLocalConnected) true else cur.termuxOpenCodeInstalled
+            var installedVer = if (isTermuxLocalConnected) cur.serverInfo?.version.orEmpty() else cur.installedOpenCodeVersion
+
+            if (TermuxBridge.isTermuxInstalled(ctx) && TermuxBridge.hasRunCommandPermission(ctx)) {
+                val info = runCatching { TermuxBridge.checkOpenCodeStatus(ctx) }.getOrNull()
+                when (info?.status) {
+                    TermuxCheckResult.INSTALLED -> {
+                        installedFlag = true
+                        if (info.installedVersion.isNotBlank()) installedVer = info.installedVersion
+                    }
+                    TermuxCheckResult.NOT_INSTALLED -> {
+                        if (!isTermuxLocalConnected) {
+                            installedFlag = false
+                            installedVer = ""
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+
+            var latestVer = _state.value.latestOpenCodeVersion
+            runCatching {
+                val client = okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                val req = okhttp3.Request.Builder()
+                    .url("https://api.github.com/repos/DARKBOYJYOTI/termux-opencode/releases?per_page=15")
+                    .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "OpenCode-Android")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        val arr = org.json.JSONArray(body)
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            if (obj.optBoolean("draft", false) || obj.optBoolean("prerelease", false)) continue
+                            val tag = obj.optString("tag_name", "")
+                            if (tag.startsWith("opencode-")) {
+                                val ver = tag.removePrefix("opencode-").trim()
+                                if (ver.isNotBlank()) {
+                                    latestVer = ver
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val upgradeAvailable = (installedFlag == true) &&
+                latestVer.isNotBlank() &&
+                installedVer.isNotBlank() &&
+                isSemverNewer(latestVer, installedVer)
+
+            _state.update {
+                it.copy(
+                    termuxOpenCodeInstalled = installedFlag,
+                    installedOpenCodeVersion = installedVer,
+                    latestOpenCodeVersion = latestVer,
+                    hasOpenCodeUpgrade = upgradeAvailable,
+                    isCheckingOpenCodeUpdate = false,
+                )
+            }
+        }
     }
 
     private suspend fun onServerConnected(info: ServerInfo) {

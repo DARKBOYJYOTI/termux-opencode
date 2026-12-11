@@ -540,6 +540,9 @@ fun SettingsScreen(
 
                                 // Compact Termux Local Server Controls (shown only when Termux local server is active)
                                 if (activeServer?.isTermuxLocal == true) {
+                                    LaunchedEffect(activeServer?.id, state.connection, state.hasTermuxPermission) {
+                                        vm.checkTermuxOpenCodeUpdate()
+                                    }
                                     HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
                                     val isEngineConnected = state.connection == ConnectionState.CONNECTED
                                     val isEngineStarting = state.connection == ConnectionState.CONNECTING
@@ -578,8 +581,31 @@ fun SettingsScreen(
                                         ) { Text("Stop") }
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        FilledTonalButton(onClick = { vm.installOrUpgradeOpenCode(reinstall = false) }, modifier = Modifier.weight(1f)) {
-                                            Text("Install / Upgrade")
+                                        val isDarkTheme = colors.background.luminance() < 0.5f
+                                        val isInstalled = state.termuxOpenCodeInstalled == true || isEngineConnected
+                                        val notInstalled = state.termuxOpenCodeInstalled == false && !isEngineConnected
+                                        val canInstallOrUpgrade = notInstalled ||
+                                            (isInstalled && state.hasOpenCodeUpgrade) ||
+                                            (!isInstalled && state.termuxOpenCodeInstalled == null && !state.isCheckingOpenCodeUpdate)
+                                        val installBtnLabel = when {
+                                            state.isCheckingOpenCodeUpdate && state.termuxOpenCodeInstalled == null -> "Checking..."
+                                            notInstalled -> "Install"
+                                            isInstalled && state.hasOpenCodeUpgrade -> "Upgrade"
+                                            isInstalled -> if (state.isCheckingOpenCodeUpdate) "Checking..." else "Up to date"
+                                            else -> "Install / Upgrade"
+                                        }
+                                        Button(
+                                            onClick = { vm.installOrUpgradeOpenCode(reinstall = false) },
+                                            enabled = canInstallOrUpgrade,
+                                            modifier = Modifier.weight(1f),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (isDarkTheme) Color.White else Color.Black,
+                                                contentColor = if (isDarkTheme) Color.Black else Color.White,
+                                                disabledContainerColor = colors.onSurface.copy(alpha = 0.12f),
+                                                disabledContentColor = colors.onSurface.copy(alpha = 0.38f),
+                                            ),
+                                        ) {
+                                            Text(installBtnLabel)
                                         }
                                         OutlinedButton(
                                             onClick = {

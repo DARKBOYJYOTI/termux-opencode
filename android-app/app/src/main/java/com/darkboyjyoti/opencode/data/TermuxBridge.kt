@@ -14,6 +14,11 @@ import kotlin.coroutines.resume
 
 enum class TermuxCheckResult { INSTALLED, NOT_INSTALLED, EXTERNAL_APPS_DISABLED }
 
+data class TermuxCheckInfo(
+    val status: TermuxCheckResult,
+    val installedVersion: String = "",
+)
+
 object TermuxBridge {
     const val TERMUX_PACKAGE = "com.termux"
     const val RUN_COMMAND_PERMISSION = "com.termux.permission.RUN_COMMAND"
@@ -66,23 +71,27 @@ object TermuxBridge {
     /**
      * Checks inside Termux whether `opencode` is installed using Termux's PendingIntent result callback.
      */
-    suspend fun checkOpenCodeInstalled(context: Context): TermuxCheckResult {
+    suspend fun checkOpenCodeInstalled(context: Context): TermuxCheckResult =
+        checkOpenCodeStatus(context).status
+
+    suspend fun checkOpenCodeStatus(context: Context): TermuxCheckInfo {
         val action = "com.darkboyjyoti.opencode.TERMUX_CHECK_${System.currentTimeMillis()}"
         val appCtx = context.applicationContext
         val result = withTimeoutOrNull(4500L) {
-            suspendCancellableCoroutine<TermuxCheckResult> { cont ->
+            suspendCancellableCoroutine<TermuxCheckInfo> { cont ->
                 val receiver = object : BroadcastReceiver() {
                     override fun onReceive(c: Context?, intent: Intent?) {
                         runCatching { appCtx.unregisterReceiver(this) }
                         val bundle = intent?.getBundleExtra("result")
                         val stdout = bundle?.getString("stdout").orEmpty()
                         val exitCode = bundle?.getInt("exitCode", -1) ?: -1
-                        val status = if (stdout.contains("OPENCODE_OK") || exitCode == 0) {
-                            TermuxCheckResult.INSTALLED
+                        val ver = Regex("OPENCODE_OK:([^\\s\\r\\n]*)").find(stdout)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                        val info = if (stdout.contains("OPENCODE_OK") || exitCode == 0) {
+                            TermuxCheckInfo(TermuxCheckResult.INSTALLED, ver)
                         } else {
-                            TermuxCheckResult.NOT_INSTALLED
+                            TermuxCheckInfo(TermuxCheckResult.NOT_INSTALLED)
                         }
-                        if (cont.isActive) cont.resume(status)
+                        if (cont.isActive) cont.resume(info)
                     }
                 }
                 val filter = IntentFilter(action)
@@ -101,7 +110,7 @@ object TermuxBridge {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
                 val pendingIntent = PendingIntent.getBroadcast(appCtx, (System.currentTimeMillis() % 100000).toInt(), callbackIntent, flags)
 
-                val script = "export PATH=/data/data/com.termux/files/usr/bin:\$PATH; if command -v opencode >/dev/null 2>&1 || [ -x /data/data/com.termux/files/usr/bin/opencode ]; then echo OPENCODE_OK; exit 0; else echo OPENCODE_MISSING; exit 1; fi"
+                val script = "export PATH=/data/data/com.termux/files/usr/bin:\$PATH; if command -v opencode >/dev/null 2>&1 || [ -x /data/data/com.termux/files/usr/bin/opencode ]; then VER=\$(opencode --version 2>/dev/null | head -n 1 | grep -oE '[0-9]+(\\.[0-9]+)+' | head -n 1); echo \"OPENCODE_OK:\${VER}\"; exit 0; else echo OPENCODE_MISSING; exit 1; fi"
                 val launched = runCommand(
                     context = appCtx,
                     script = script,
@@ -112,11 +121,11 @@ object TermuxBridge {
                 )
                 if (launched.isFailure) {
                     runCatching { appCtx.unregisterReceiver(receiver) }
-                    if (cont.isActive) cont.resume(TermuxCheckResult.EXTERNAL_APPS_DISABLED)
+                    if (cont.isActive) cont.resume(TermuxCheckInfo(TermuxCheckResult.EXTERNAL_APPS_DISABLED))
                 }
             }
         }
-        return result ?: TermuxCheckResult.EXTERNAL_APPS_DISABLED
+        return result ?: TermuxCheckInfo(TermuxCheckResult.EXTERNAL_APPS_DISABLED)
     }
 
     /**
