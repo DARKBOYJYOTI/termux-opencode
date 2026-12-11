@@ -617,7 +617,7 @@ fun ChatScreen(
     val bottomDockHeightDp = with(density) { bottomDockHeightPx.toDp() }
     var activeTurnSessionId by remember { mutableStateOf(state.currentSession?.id) }
     var activeTurnUserOrdinal by remember { mutableIntStateOf(-1) }
-    val activeTurnItemHeights = remember { mutableStateMapOf<Int, Int>() }
+    val activeTurnItemHeights = remember { mutableStateMapOf<String, Int>() }
     var activeTurnTypingHeightPx by remember { mutableIntStateOf(0) }
     var activeExpandedGroupKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
     var activeExpandedStepItemKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
@@ -1049,45 +1049,58 @@ fun ChatScreen(
                                 if (activeTurnUserOrdinal >= 0) chatRows.indexOfFirst { it.userOrdinal == activeTurnUserOrdinal } else -1
                             }
 
-                            // Exact live-viewport canvas tail spacer (Claude / ChatGPT architecture):
-                            // Computes the exact remaining pixels needed so the active user turn lands at
-                            // scrollOffset = 0 (top of viewport) at LazyColumn's native scroll end.
-                            var listViewportHeightPx by remember { mutableIntStateOf(0) }
+                            // Synchronous BoxWithConstraints viewport measurement (zero 1-frame onSizeChanged lag)
+                            // + full resting-viewport canvas tail spacer (Claude / ChatGPT architecture):
+                            // Computing canvasTailSpacer from the resting (keyboard-closed) viewport height guarantees
+                            // that while the keyboard closes on Send, LazyColumn NEVER runs out of tail space and NEVER
+                            // clamps backward or pulls previous messages down onto the screen.
+                            androidx.compose.foundation.layout.BoxWithConstraints(
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                            val currentListViewportPx = constraints.maxHeight
+                            val imeBottomNowPx = WindowInsets.ime.getBottom(density)
+                            var restingListViewportPx by remember { mutableIntStateOf(0) }
+                            if (imeBottomNowPx == 0 && currentListViewportPx > 0 && restingListViewportPx != currentListViewportPx) {
+                                restingListViewportPx = currentListViewportPx
+                            }
+                            val fullListViewportPx = maxOf(currentListViewportPx, restingListViewportPx)
                             val topPaddingPx = with(density) { CHAT_LIST_TOP_PADDING.roundToPx() }
                             val baseBottomPaddingPx = with(density) { CHAT_LIST_BASE_BOTTOM_PADDING.roundToPx() }
                             val anchorHeightPx = with(density) { 1.dp.roundToPx() }
-                            val chatRowCount = chatRows.size
                             val activeTurnRealHeightPx by remember(
                                 activeTurnUserIndex,
-                                chatRowCount,
+                                chatRows,
                                 showTypingIndicator,
                             ) {
                                 derivedStateOf {
-                                    if (activeTurnUserIndex < 0) return@derivedStateOf 0
-                                    val visibleSizes = listState.layoutInfo.visibleItemsInfo.associate { it.index to it.size }
+                                    if (activeTurnUserIndex < 0 || activeTurnUserIndex >= chatRows.size) return@derivedStateOf 0
+                                    val visibleSizesByKey = listState.layoutInfo.visibleItemsInfo.associate { it.key to it.size }
                                     var sum = 0
-                                    for (i in activeTurnUserIndex until chatRowCount) {
-                                        val h = visibleSizes[i] ?: activeTurnItemHeights[i] ?: 0
+                                    for (i in activeTurnUserIndex until chatRows.size) {
+                                        val key = chatRows[i].key
+                                        val h = visibleSizesByKey[key] ?: activeTurnItemHeights[key] ?: 0
                                         if (h > 0) sum += h
                                     }
                                     if (showTypingIndicator) {
-                                        val th = visibleSizes[chatRowCount] ?: activeTurnTypingHeightPx
+                                        val th = visibleSizesByKey["typing_indicator"] ?: activeTurnTypingHeightPx
                                         if (th > 0) sum += th
                                     }
                                     sum
                                 }
                             }
-                            val innerViewportPx = (listViewportHeightPx - topPaddingPx - baseBottomPaddingPx - bottomDockHeightPx).coerceAtLeast(0)
-                            val canvasTailSpacerPx = if (activeTurnUserIndex >= 0 && innerViewportPx > 0) {
-                                (innerViewportPx - activeTurnRealHeightPx - anchorHeightPx).coerceAtLeast(0)
+                            val liveInnerViewportPx = (currentListViewportPx - topPaddingPx - baseBottomPaddingPx - bottomDockHeightPx).coerceAtLeast(0)
+                            val fullInnerViewportPx = (fullListViewportPx - topPaddingPx - baseBottomPaddingPx - bottomDockHeightPx).coerceAtLeast(0)
+                            val canvasTailSpacerPx = if (activeTurnUserIndex >= 0 && fullInnerViewportPx > 0) {
+                                (fullInnerViewportPx - activeTurnRealHeightPx - anchorHeightPx).coerceAtLeast(0)
                             } else 0
                             val canvasTailSpacerDp = with(density) { canvasTailSpacerPx.toDp() }
 
-                            // Synchronized Prompt-to-Top on Send:
-                            // Starts gliding the new prompt upward immediately in sync with the closing
-                            // keyboard (no 2-stage freeze/teleport), then gently settles at exact top
-                            // once the full viewport height is restored.
+                            // Synchronized single-motion Prompt-to-Top on Send:
+                            // Because canvasTailSpacerPx is already sized for the full resting viewport on frame 0,
+                            // animateScrollToItem glides the new user prompt to exact top (scrollOffset = 0) in one
+                            // continuous motion while the keyboard closes—zero 2-stage freeze, zero downward pull.
                             val imeInsetsForSend = WindowInsets.ime
+                            val latestChatRows by androidx.compose.runtime.rememberUpdatedState(chatRows)
                             LaunchedEffect(userSubmitNonce) {
                                 if (userSubmitNonce <= lastHandledSubmitNonce) return@LaunchedEffect
                                 lastHandledSubmitNonce = userSubmitNonce
@@ -1095,9 +1108,10 @@ fun ChatScreen(
                                 imePushedUpPx = 0
                                 try {
                                     withFrameNanos { }
-                                    val targetRowIdx = chatRows.indexOfLast { it.userOrdinal >= 0 }
+                                    val rowsNow = latestChatRows
+                                    val targetRowIdx = rowsNow.indexOfLast { it.userOrdinal >= 0 }
                                     if (targetRowIdx < 0) return@LaunchedEffect
-                                    val targetOrdinal = chatRows[targetRowIdx].userOrdinal
+                                    val targetOrdinal = rowsNow[targetRowIdx].userOrdinal
                                     activeTurnItemHeights.clear()
                                     activeTurnTypingHeightPx = 0
                                     activeTurnUserOrdinal = targetOrdinal
@@ -1105,14 +1119,14 @@ fun ChatScreen(
                                     val hadImeOpen = imeInsetsForSend.getBottom(density) > 0
                                     listState.animateScrollToItem(targetRowIdx, scrollOffset = 0)
                                     if (hadImeOpen) {
-                                        withTimeoutOrNull(420) {
+                                        withTimeoutOrNull(450) {
                                             androidx.compose.runtime.snapshotFlow { imeInsetsForSend.getBottom(density) }
                                                 .first { it == 0 }
                                         }
                                         withFrameNanos { }
-                                        withFrameNanos { }
-                                        if (listState.firstVisibleItemIndex != targetRowIdx || listState.firstVisibleItemScrollOffset > 2) {
-                                            listState.animateScrollToItem(targetRowIdx, scrollOffset = 0)
+                                        val settledIdx = latestChatRows.indexOfFirst { it.userOrdinal == targetOrdinal }
+                                        if (settledIdx >= 0 && (listState.firstVisibleItemIndex != settledIdx || listState.firstVisibleItemScrollOffset > 2)) {
+                                            listState.animateScrollToItem(settledIdx, scrollOffset = 0)
                                         }
                                     }
                                 } finally {
@@ -1120,7 +1134,7 @@ fun ChatScreen(
                                 }
                             }
 
-                            // Exact LazyColumn viewport-height IME scroll compensation:
+                            // Exact LazyColumn viewport-height IME scroll compensation (non-send keyboard open/close):
                             // - On IME open: scrolls down 1:1 so active/bottom messages never hide behind keyboard,
                             //   while clamping so a short active turn already at offset=0 never gets pushed off-top.
                             // - On IME close: pulls back the exact amount pushed up (unless user manually dragged).
@@ -1128,16 +1142,17 @@ fun ChatScreen(
                             var isImeCompensating by remember { mutableStateOf(false) }
                             val latestActiveTurnUserIdx by androidx.compose.runtime.rememberUpdatedState(activeTurnUserIndex)
                             val latestActiveTurnRealHeightPx by androidx.compose.runtime.rememberUpdatedState(activeTurnRealHeightPx)
-                            val latestInnerViewportPx by androidx.compose.runtime.rememberUpdatedState(innerViewportPx)
+                            val latestLiveInnerViewportPx by androidx.compose.runtime.rememberUpdatedState(liveInnerViewportPx)
                             val latestWaitingImeClose by androidx.compose.runtime.rememberUpdatedState(isWaitingImeCloseForSend)
+                            val latestCurrentViewportPx by androidx.compose.runtime.rememberUpdatedState(currentListViewportPx)
                             LaunchedEffect(listState.isScrollInProgress) {
                                 if (listState.isScrollInProgress && !isImeCompensating) {
                                     imePushedUpPx = 0
                                 }
                             }
                             LaunchedEffect(state.currentSession?.id) {
-                                var prevH = listViewportHeightPx
-                                androidx.compose.runtime.snapshotFlow { listViewportHeightPx }
+                                var prevH = latestCurrentViewportPx
+                                androidx.compose.runtime.snapshotFlow { latestCurrentViewportPx }
                                     .collect { curH ->
                                         val oldH = prevH
                                         prevH = curH
@@ -1149,7 +1164,7 @@ fun ChatScreen(
                                             if (curImePx > 0) {
                                                 var allowedScroll = shrinkPx
                                                 val turnIdx = latestActiveTurnUserIdx
-                                                if (turnIdx >= 0 && latestActiveTurnRealHeightPx < latestInnerViewportPx) {
+                                                if (turnIdx >= 0 && latestActiveTurnRealHeightPx < latestLiveInnerViewportPx) {
                                                     val turnItem = listState.layoutInfo.visibleItemsInfo.find { it.index == turnIdx }
                                                     if (turnItem != null) {
                                                         allowedScroll = minOf(allowedScroll, turnItem.offset.coerceAtLeast(0))
@@ -1194,13 +1209,7 @@ fun ChatScreen(
                                     bottom = CHAT_LIST_BASE_BOTTOM_PADDING + bottomDockHeightDp,
                                 ),
                                 verticalArrangement = Arrangement.Top,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .onSizeChanged { sz ->
-                                        if (listViewportHeightPx != sz.height) {
-                                            listViewportHeightPx = sz.height
-                                        }
-                                    },
+                                modifier = Modifier.fillMaxSize(),
                             ) {
                                 items(
                                     count = chatRows.size,
@@ -1214,8 +1223,8 @@ fun ChatScreen(
                                             .padding(top = row.topSpacingDp)
                                             .onSizeChanged { sz ->
                                                 if (activeTurnUserIndex >= 0 && rowIdx >= activeTurnUserIndex) {
-                                                    if (activeTurnItemHeights[rowIdx] != sz.height) {
-                                                        activeTurnItemHeights[rowIdx] = sz.height
+                                                    if (activeTurnItemHeights[row.key] != sz.height) {
+                                                        activeTurnItemHeights[row.key] = sz.height
                                                     }
                                                 }
                                             },
@@ -1359,6 +1368,7 @@ fun ChatScreen(
                                     Spacer(Modifier.height(canvasTailSpacerDp))
                                 }
                             }
+                            } // end BoxWithConstraints
 
                             // Claude-style Floating Scroll-to-Bottom Button (↓)
                             val showSlashCheck = inputText.startsWith("/") && !inputText.contains(" ")
