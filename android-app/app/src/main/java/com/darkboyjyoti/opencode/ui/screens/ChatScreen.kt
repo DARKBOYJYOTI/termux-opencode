@@ -784,7 +784,8 @@ fun ChatScreen(
                 val sid = state.currentSession?.id
                 val savedPos = sid?.let { vm.consumeSessionScrollPosition(it) }
                 if (savedPos != null && state.messages.isNotEmpty()) {
-                    val safeIdx = savedPos.first.coerceIn(0, state.messages.lastIndex)
+                    val maxIdx = (listState.layoutInfo.totalItemsCount - 1).takeIf { it > 0 } ?: Int.MAX_VALUE
+                    val safeIdx = savedPos.first.coerceIn(0, maxIdx)
                     listState.scrollToItem(safeIdx, savedPos.second.coerceAtLeast(0))
                 } else if (activeTurnUserOrdinal < 0 && (state.messages.isNotEmpty() || hasLiveItem)) {
                     scrollToAbsoluteBottom(animate = false)
@@ -1038,63 +1039,54 @@ fun ChatScreen(
                             }
                             val showTypingIndicator = hasLiveItem && !liveMergedIntoLast && pacedStreamingText.isEmpty() && pacedStreamingReasoning.isEmpty()
 
-                            // Stable per-turn user ordinals so local_... -> server msg_... ID swap NEVER resets LazyColumn scroll anchor
-                            val userOrdinals = remember(displayMessages) {
-                                var ordinal = 0
-                                displayMessages.map { if (it.type == "user") ordinal++ else -1 }
+                            // Flatten assistant messages into block-level LazyColumn rows so huge
+                            // multi-paragraph Markdown replies compose/measure 1-2 blocks per frame
+                            // instead of all 40+ blocks at once (eliminating boundary scroll stutter).
+                            val chatRows = remember(displayMessages, state.settings.showReasoning) {
+                                buildChatListRows(displayMessages, state.settings.showReasoning)
                             }
-                            val activeTurnUserIndex = remember(userOrdinals, activeTurnUserOrdinal) {
-                                if (activeTurnUserOrdinal >= 0) userOrdinals.indexOf(activeTurnUserOrdinal) else -1
+                            val activeTurnUserIndex = remember(chatRows, activeTurnUserOrdinal) {
+                                if (activeTurnUserOrdinal >= 0) chatRows.indexOfFirst { it.userOrdinal == activeTurnUserOrdinal } else -1
                             }
 
                             // Exact live-viewport canvas tail spacer (Claude / ChatGPT architecture):
                             // Computes the exact remaining pixels needed so the active user turn lands at
-                            // scrollOffset = 0 (top of viewport) at LazyColumn's native scroll end — never
-                            // allowing blank-screen overscroll and never needing a NestedScroll clamp hack.
+                            // scrollOffset = 0 (top of viewport) at LazyColumn's native scroll end.
                             var listViewportHeightPx by remember { mutableIntStateOf(0) }
-                            val itemSpacingPx = with(density) { CHAT_LIST_ITEM_SPACING.roundToPx() }
                             val topPaddingPx = with(density) { CHAT_LIST_TOP_PADDING.roundToPx() }
                             val baseBottomPaddingPx = with(density) { CHAT_LIST_BASE_BOTTOM_PADDING.roundToPx() }
                             val anchorHeightPx = with(density) { 1.dp.roundToPx() }
-                            val displayMsgCount = displayMessages.size
+                            val chatRowCount = chatRows.size
                             val activeTurnRealHeightPx by remember(
                                 activeTurnUserIndex,
-                                displayMsgCount,
+                                chatRowCount,
                                 showTypingIndicator,
-                                itemSpacingPx,
                             ) {
                                 derivedStateOf {
                                     if (activeTurnUserIndex < 0) return@derivedStateOf 0
                                     val visibleSizes = listState.layoutInfo.visibleItemsInfo.associate { it.index to it.size }
                                     var sum = 0
-                                    var count = 0
-                                    for (i in activeTurnUserIndex until displayMsgCount) {
+                                    for (i in activeTurnUserIndex until chatRowCount) {
                                         val h = visibleSizes[i] ?: activeTurnItemHeights[i] ?: 0
-                                        if (h > 0) {
-                                            sum += h
-                                            count++
-                                        }
+                                        if (h > 0) sum += h
                                     }
                                     if (showTypingIndicator) {
-                                        val th = visibleSizes[displayMsgCount] ?: activeTurnTypingHeightPx
-                                        if (th > 0) {
-                                            sum += th
-                                            count++
-                                        }
+                                        val th = visibleSizes[chatRowCount] ?: activeTurnTypingHeightPx
+                                        if (th > 0) sum += th
                                     }
-                                    sum + (count - 1).coerceAtLeast(0) * itemSpacingPx
+                                    sum
                                 }
                             }
                             val innerViewportPx = (listViewportHeightPx - topPaddingPx - baseBottomPaddingPx - bottomDockHeightPx).coerceAtLeast(0)
                             val canvasTailSpacerPx = if (activeTurnUserIndex >= 0 && innerViewportPx > 0) {
-                                (innerViewportPx - activeTurnRealHeightPx - itemSpacingPx * 2 - anchorHeightPx).coerceAtLeast(0)
+                                (innerViewportPx - activeTurnRealHeightPx - anchorHeightPx).coerceAtLeast(0)
                             } else 0
                             val canvasTailSpacerDp = with(density) { canvasTailSpacerPx.toDp() }
 
-                            // Claude-style Prompt-to-Top on Send:
-                            // Waits for any closing IME animation so the full-screen canvas spacer is active,
-                            // then smoothly glides the new prompt to the exact TOP (scrollOffset = 0).
-                            // Streaming NEVER auto-scrolls afterwards -> 100% reader control.
+                            // Synchronized Prompt-to-Top on Send:
+                            // Starts gliding the new prompt upward immediately in sync with the closing
+                            // keyboard (no 2-stage freeze/teleport), then gently settles at exact top
+                            // once the full viewport height is restored.
                             val imeInsetsForSend = WindowInsets.ime
                             LaunchedEffect(userSubmitNonce) {
                                 if (userSubmitNonce <= lastHandledSubmitNonce) return@LaunchedEffect
@@ -1103,24 +1095,25 @@ fun ChatScreen(
                                 imePushedUpPx = 0
                                 try {
                                     withFrameNanos { }
-                                    val targetUserIdx = displayMessages.indexOfLast { it.type == "user" }
-                                    if (targetUserIdx < 0) return@LaunchedEffect
-                                    val targetOrdinal = userOrdinals.getOrNull(targetUserIdx) ?: -1
+                                    val targetRowIdx = chatRows.indexOfLast { it.userOrdinal >= 0 }
+                                    if (targetRowIdx < 0) return@LaunchedEffect
+                                    val targetOrdinal = chatRows[targetRowIdx].userOrdinal
                                     activeTurnItemHeights.clear()
                                     activeTurnTypingHeightPx = 0
                                     activeTurnUserOrdinal = targetOrdinal
-                                    if (imeBottomPx > 0) {
-                                        withTimeoutOrNull(360) {
+                                    withFrameNanos { }
+                                    val hadImeOpen = imeInsetsForSend.getBottom(density) > 0
+                                    listState.animateScrollToItem(targetRowIdx, scrollOffset = 0)
+                                    if (hadImeOpen) {
+                                        withTimeoutOrNull(420) {
                                             androidx.compose.runtime.snapshotFlow { imeInsetsForSend.getBottom(density) }
                                                 .first { it == 0 }
                                         }
-                                    }
-                                    // Allow two frames so activeTurnUserOrdinal -> canvasTailSpacerDp is measured
-                                    withFrameNanos { }
-                                    withFrameNanos { }
-                                    listState.animateScrollToItem(targetUserIdx, scrollOffset = 0)
-                                    if (listState.firstVisibleItemIndex != targetUserIdx || listState.firstVisibleItemScrollOffset != 0) {
-                                        listState.scrollToItem(targetUserIdx, scrollOffset = 0)
+                                        withFrameNanos { }
+                                        withFrameNanos { }
+                                        if (listState.firstVisibleItemIndex != targetRowIdx || listState.firstVisibleItemScrollOffset > 2) {
+                                            listState.animateScrollToItem(targetRowIdx, scrollOffset = 0)
+                                        }
                                     }
                                 } finally {
                                     isWaitingImeCloseForSend = false
@@ -1200,7 +1193,7 @@ fun ChatScreen(
                                     top = CHAT_LIST_TOP_PADDING,
                                     bottom = CHAT_LIST_BASE_BOTTOM_PADDING + bottomDockHeightDp,
                                 ),
-                                verticalArrangement = Arrangement.spacedBy(CHAT_LIST_ITEM_SPACING),
+                                verticalArrangement = Arrangement.Top,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .onSizeChanged { sz ->
@@ -1210,84 +1203,137 @@ fun ChatScreen(
                                     },
                             ) {
                                 items(
-                                    count = displayMessages.size,
-                                    key = { idx ->
-                                        val m = displayMessages[idx]
-                                        if (m.type == "user") "user_turn_${userOrdinals[idx]}" else m.id
-                                    },
-                                    contentType = { displayMessages[it].type },
-                                ) { index ->
-                                    val msg = displayMessages[index]
+                                    count = chatRows.size,
+                                    key = { chatRows[it].key },
+                                    contentType = { chatRows[it].contentType },
+                                ) { rowIdx ->
+                                    val row = chatRows[rowIdx]
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .padding(top = row.topSpacingDp)
                                             .onSizeChanged { sz ->
-                                                if (activeTurnUserIndex >= 0 && index >= activeTurnUserIndex) {
-                                                    if (activeTurnItemHeights[index] != sz.height) {
-                                                        activeTurnItemHeights[index] = sz.height
+                                                if (activeTurnUserIndex >= 0 && rowIdx >= activeTurnUserIndex) {
+                                                    if (activeTurnItemHeights[rowIdx] != sz.height) {
+                                                        activeTurnItemHeights[rowIdx] = sz.height
                                                     }
                                                 }
                                             },
                                     ) {
-                                        val lastUserPromptForTurn = remember(displayMessages, index) {
-                                            if (msg.type == "assistant" && index == displayMessages.lastIndex) {
-                                                displayMessages.subList(0, index)
-                                                    .lastOrNull { it.type == "user" }
-                                                    ?.text
-                                                    ?.let { com.darkboyjyoti.opencode.data.MemoryManager.stripMemoryBlock(it) }
-                                                    ?.takeIf { it.isNotBlank() }
-                                            } else if (msg.type == "error") {
-                                                displayMessages.subList(0, index)
-                                                    .lastOrNull { it.type == "user" }
-                                                    ?.text
-                                                    ?.let { com.darkboyjyoti.opencode.data.MemoryManager.stripMemoryBlock(it) }
-                                                    ?.takeIf { it.isNotBlank() }
-                                            } else {
-                                                null
+                                        when (row) {
+                                            is ChatListRow.FullMessage -> {
+                                                val msg = row.msg
+                                                val lastUserPromptForTurn = remember(displayMessages, row.msgIndex) {
+                                                    if (msg.type == "error") {
+                                                        displayMessages.subList(0, row.msgIndex)
+                                                            .lastOrNull { it.type == "user" }
+                                                            ?.text
+                                                            ?.let { com.darkboyjyoti.opencode.data.MemoryManager.stripMemoryBlock(it) }
+                                                            ?.takeIf { it.isNotBlank() }
+                                                    } else null
+                                                }
+                                                MessageItem(
+                                                    msg = msg,
+                                                    showReasoning = state.settings.showReasoning,
+                                                    contextLimit = state.activeContextLimit,
+                                                    models = state.models,
+                                                    childSubagents = childSubagents,
+                                                    onOpenSubagent = { sub ->
+                                                        state.currentSession?.id?.let { curId ->
+                                                            vm.saveSessionScrollPosition(
+                                                                curId,
+                                                                listState.firstVisibleItemIndex,
+                                                                listState.firstVisibleItemScrollOffset,
+                                                            )
+                                                        }
+                                                        vm.selectSession(sub)
+                                                    },
+                                                    onHeaderCollapsed = null,
+                                                    expandedGroupKey = activeExpandedGroupKey,
+                                                    onToggleGroup = { gKey ->
+                                                        activeExpandedGroupKey = if (activeExpandedGroupKey == gKey) null else gKey
+                                                        activeExpandedStepItemKey = null
+                                                    },
+                                                    expandedStepItemKey = activeExpandedStepItemKey,
+                                                    onToggleStepItem = { iKey ->
+                                                        activeExpandedStepItemKey = if (activeExpandedStepItemKey == iKey) null else iKey
+                                                    },
+                                                    onRegenerate = null,
+                                                    onRetryError = if (
+                                                        msg.type == "error" &&
+                                                        !state.isCurrentSessionBusy &&
+                                                        lastUserPromptForTurn != null
+                                                    ) {
+                                                        { vm.submitInput(lastUserPromptForTurn) }
+                                                    } else null,
+                                                )
                                             }
-                                        }
-                                        MessageItem(
-                                            msg = msg,
-                                            showReasoning = state.settings.showReasoning,
-                                            contextLimit = state.activeContextLimit,
-                                            models = state.models,
-                                            childSubagents = childSubagents,
-                                            onOpenSubagent = { sub ->
-                                                state.currentSession?.id?.let { curId ->
-                                                    vm.saveSessionScrollPosition(
-                                                        curId,
-                                                        listState.firstVisibleItemIndex,
-                                                        listState.firstVisibleItemScrollOffset,
+                                            is ChatListRow.AssistantHeader -> {
+                                                AssistantMessageHeader(
+                                                    msg = row.msg,
+                                                    showReasoning = state.settings.showReasoning,
+                                                    models = state.models,
+                                                    isDeepInterleaved = row.isDeepInterleaved,
+                                                    allSteps = row.allSteps,
+                                                    hasNormalTextReply = row.hasNormalTextReply,
+                                                    expandedGroupKey = activeExpandedGroupKey,
+                                                    onToggleGroup = { gKey ->
+                                                        activeExpandedGroupKey = if (activeExpandedGroupKey == gKey) null else gKey
+                                                        activeExpandedStepItemKey = null
+                                                    },
+                                                    expandedStepItemKey = activeExpandedStepItemKey,
+                                                    onToggleStepItem = { iKey ->
+                                                        activeExpandedStepItemKey = if (activeExpandedStepItemKey == iKey) null else iKey
+                                                    },
+                                                )
+                                            }
+                                            is ChatListRow.AssistantSteps -> {
+                                                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+                                                    InlineStepGroupRow(
+                                                        steps = row.steps,
+                                                        stateKey = row.segKey,
+                                                        expanded = activeExpandedGroupKey == row.segKey,
+                                                        onToggle = {
+                                                            activeExpandedGroupKey = if (activeExpandedGroupKey == row.segKey) null else row.segKey
+                                                            activeExpandedStepItemKey = null
+                                                        },
+                                                        expandedItemKey = activeExpandedStepItemKey,
+                                                        onToggleItem = { iKey ->
+                                                            activeExpandedStepItemKey = if (activeExpandedStepItemKey == iKey) null else iKey
+                                                        },
                                                     )
                                                 }
-                                                vm.selectSession(sub)
-                                            },
-                                            onHeaderCollapsed = null,
-                                            expandedGroupKey = activeExpandedGroupKey,
-                                            onToggleGroup = { gKey ->
-                                                activeExpandedGroupKey = if (activeExpandedGroupKey == gKey) null else gKey
-                                                activeExpandedStepItemKey = null
-                                            },
-                                            expandedStepItemKey = activeExpandedStepItemKey,
-                                            onToggleStepItem = { iKey ->
-                                                activeExpandedStepItemKey = if (activeExpandedStepItemKey == iKey) null else iKey
-                                            },
-                                            onRegenerate = if (
-                                                msg.type == "assistant" &&
-                                                index == displayMessages.lastIndex &&
-                                                !state.isCurrentSessionBusy &&
-                                                lastUserPromptForTurn != null
-                                            ) {
-                                                { vm.submitInput(lastUserPromptForTurn) }
-                                            } else null,
-                                            onRetryError = if (
-                                                msg.type == "error" &&
-                                                !state.isCurrentSessionBusy &&
-                                                lastUserPromptForTurn != null
-                                            ) {
-                                                { vm.submitInput(lastUserPromptForTurn) }
-                                            } else null,
-                                        )
+                                            }
+                                            is ChatListRow.AssistantMdBlock -> {
+                                                com.darkboyjyoti.opencode.ui.components.MarkdownLazyBlock(
+                                                    block = row.block,
+                                                    modifier = Modifier.padding(horizontal = 2.dp),
+                                                )
+                                            }
+                                            is ChatListRow.AssistantFooter -> {
+                                                val lastUserPromptForTurn = remember(displayMessages, row.msgIndex, row.isLastMessage) {
+                                                    if (row.isLastMessage) {
+                                                        displayMessages.subList(0, row.msgIndex)
+                                                            .lastOrNull { it.type == "user" }
+                                                            ?.text
+                                                            ?.let { com.darkboyjyoti.opencode.data.MemoryManager.stripMemoryBlock(it) }
+                                                            ?.takeIf { it.isNotBlank() }
+                                                    } else null
+                                                }
+                                                AssistantMessageFooter(
+                                                    msg = row.msg,
+                                                    contextLimit = state.activeContextLimit,
+                                                    models = state.models,
+                                                    onRegenerate = if (
+                                                        row.isLastMessage &&
+                                                        !state.isCurrentSessionBusy &&
+                                                        lastUserPromptForTurn != null
+                                                    ) {
+                                                        { vm.submitInput(lastUserPromptForTurn) }
+                                                    } else null,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 if (showTypingIndicator) {
@@ -1295,6 +1341,7 @@ fun ChatScreen(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .padding(top = CHAT_LIST_ITEM_SPACING)
                                                 .onSizeChanged { sz ->
                                                     if (activeTurnTypingHeightPx != sz.height) {
                                                         activeTurnTypingHeightPx = sz.height
@@ -2179,7 +2226,7 @@ fun ChatScreen(
                             start = 14.dp,
                             end = 14.dp,
                             top = 6.dp,
-                            bottom = if (isKeyboardOpen) 10.dp else 6.dp,
+                            bottom = 8.dp,
                         )
                         .border(1.dp, colors.outline, RoundedCornerShape(26.dp)),
                 ) {
@@ -4245,6 +4292,589 @@ private fun MessageItem(
                 )
             }
         }
+    }
+}
+
+private sealed interface ChatListRow {
+    val key: String
+    val contentType: String
+    val topSpacingDp: Dp
+    val userOrdinal: Int
+
+    data class FullMessage(
+        override val key: String,
+        override val contentType: String,
+        override val topSpacingDp: Dp,
+        override val userOrdinal: Int,
+        val msg: ChatMessage,
+        val msgIndex: Int,
+    ) : ChatListRow
+
+    data class AssistantHeader(
+        override val key: String,
+        override val topSpacingDp: Dp,
+        val msg: ChatMessage,
+        val isDeepInterleaved: Boolean,
+        val allSteps: List<ChatPart>,
+        val hasNormalTextReply: Boolean,
+    ) : ChatListRow {
+        override val contentType: String = "assistant_header"
+        override val userOrdinal: Int = -1
+    }
+
+    data class AssistantSteps(
+        override val key: String,
+        override val topSpacingDp: Dp,
+        val segKey: String,
+        val steps: List<ChatPart>,
+    ) : ChatListRow {
+        override val contentType: String = "assistant_steps"
+        override val userOrdinal: Int = -1
+    }
+
+    data class AssistantMdBlock(
+        override val key: String,
+        override val topSpacingDp: Dp,
+        val block: com.darkboyjyoti.opencode.ui.components.MdBlock,
+    ) : ChatListRow {
+        override val contentType: String = "assistant_md_block"
+        override val userOrdinal: Int = -1
+    }
+
+    data class AssistantFooter(
+        override val key: String,
+        override val topSpacingDp: Dp,
+        val msg: ChatMessage,
+        val isLastMessage: Boolean,
+        val msgIndex: Int,
+    ) : ChatListRow {
+        override val contentType: String = "assistant_footer"
+        override val userOrdinal: Int = -1
+    }
+}
+
+private fun buildChatListRows(
+    displayMessages: List<ChatMessage>,
+    showReasoning: Boolean,
+): List<ChatListRow> {
+    val out = ArrayList<ChatListRow>(displayMessages.size * 3)
+    var userOrd = 0
+    displayMessages.forEachIndexed { msgIdx, msg ->
+        val topPad = if (msgIdx == 0) 0.dp else CHAT_LIST_ITEM_SPACING
+        if (msg.type != "assistant") {
+            val ord = if (msg.type == "user") userOrd++ else -1
+            val key = if (msg.type == "user") "user_turn_$ord" else msg.id
+            out.add(
+                ChatListRow.FullMessage(
+                    key = key,
+                    contentType = msg.type,
+                    topSpacingDp = topPad,
+                    userOrdinal = ord,
+                    msg = msg,
+                    msgIndex = msgIdx,
+                )
+            )
+        } else {
+            val segments = buildTurnSegments(msg.parts, showReasoning)
+            var seenText = false
+            var stepGroups = 0
+            var stepsAfterText = false
+            for (seg in segments) {
+                when (seg) {
+                    is TurnSegment.Steps -> {
+                        stepGroups++
+                        if (seenText) stepsAfterText = true
+                    }
+                    is TurnSegment.Text -> seenText = true
+                }
+            }
+            val isDeepInterleaved = stepGroups >= 2 || stepsAfterText
+            val allSteps = msg.parts.filter { part ->
+                (part is ChatPart.Reasoning && showReasoning && part.text.isNotBlank()) ||
+                    part is ChatPart.ToolCall
+            }
+            val textParts = msg.parts.filterIsInstance<ChatPart.Text>().filter { it.text.isNotBlank() }
+
+            out.add(
+                ChatListRow.AssistantHeader(
+                    key = "asst_hdr_${msg.id}",
+                    topSpacingDp = topPad,
+                    msg = msg,
+                    isDeepInterleaved = isDeepInterleaved,
+                    allSteps = allSteps,
+                    hasNormalTextReply = textParts.isNotEmpty(),
+                )
+            )
+
+            if (isDeepInterleaved) {
+                segments.forEachIndexed { segIdx, seg ->
+                    val segTop = if (segIdx == 0) 6.dp else 10.dp
+                    when (seg) {
+                        is TurnSegment.Steps -> {
+                            out.add(
+                                ChatListRow.AssistantSteps(
+                                    key = "asst_step_${msg.id}_$segIdx",
+                                    topSpacingDp = segTop,
+                                    segKey = "${msg.id}_seg_$segIdx",
+                                    steps = seg.steps,
+                                )
+                            )
+                        }
+                        is TurnSegment.Text -> {
+                            val blocks = com.darkboyjyoti.opencode.ui.components.parseMarkdownBlocksCached(
+                                seg.text,
+                                cacheWhole = !msg.isStreaming,
+                            )
+                            blocks.forEachIndexed { bIdx, blk ->
+                                out.add(
+                                    ChatListRow.AssistantMdBlock(
+                                        key = "asst_blk_${msg.id}_${segIdx}_$bIdx",
+                                        topSpacingDp = if (bIdx == 0) segTop else 10.dp,
+                                        block = blk,
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                textParts.forEachIndexed { pIdx, part ->
+                    val blocks = com.darkboyjyoti.opencode.ui.components.parseMarkdownBlocksCached(
+                        part.text,
+                        cacheWhole = !msg.isStreaming,
+                    )
+                    blocks.forEachIndexed { bIdx, blk ->
+                        out.add(
+                            ChatListRow.AssistantMdBlock(
+                                key = "asst_pblk_${msg.id}_${pIdx}_$bIdx",
+                                topSpacingDp = if (bIdx == 0) 8.dp else 10.dp,
+                                block = blk,
+                            )
+                        )
+                    }
+                }
+            }
+
+            val hasFooter = !msg.warningText.isNullOrBlank() ||
+                !msg.errorText.isNullOrBlank() ||
+                (!msg.isStreaming && (textParts.isNotEmpty() || msg.totalTokens > 0 || msg.durationSec != null || msg.parts.any { it !is ChatPart.Text }))
+            if (hasFooter) {
+                out.add(
+                    ChatListRow.AssistantFooter(
+                        key = "asst_ftr_${msg.id}",
+                        topSpacingDp = 6.dp,
+                        msg = msg,
+                        isLastMessage = msgIdx == displayMessages.lastIndex,
+                        msgIndex = msgIdx,
+                    )
+                )
+            }
+        }
+    }
+    return out
+}
+
+@Composable
+private fun AssistantMessageHeader(
+    msg: ChatMessage,
+    showReasoning: Boolean,
+    models: List<com.darkboyjyoti.opencode.data.ModelInfo>,
+    isDeepInterleaved: Boolean,
+    allSteps: List<ChatPart>,
+    hasNormalTextReply: Boolean,
+    expandedGroupKey: String?,
+    onToggleGroup: (String) -> Unit,
+    expandedStepItemKey: String?,
+    onToggleStepItem: (String) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val matchedModel = remember(msg.modelId, models) {
+        val mid = msg.modelId ?: return@remember null
+        models.find { it.id == mid || it.modelID == mid }
+    }
+    val displayModelName = matchedModel?.name?.ifBlank { msg.modelId } ?: msg.modelId
+    val hasHeaderSteps = allSteps.isNotEmpty() && !isDeepInterleaved
+    val failedTools = remember(allSteps) {
+        allSteps.filterIsInstance<ChatPart.ToolCall>().filter { it.status == "error" }
+    }
+    val failedToolLabel = remember(failedTools) {
+        if (failedTools.isEmpty()) null
+        else {
+            val last = failedTools.last()
+            if (failedTools.size == 1) "${last.name} failed"
+            else "${last.name} failed (+${failedTools.size - 1})"
+        }
+    }
+    val stepsHasError = failedTools.isNotEmpty()
+    val stepsHasRunningTool = allSteps.filterIsInstance<ChatPart.ToolCall>().any { it.status == "running" || it.status == "streaming" }
+    val headerGroupKey = "${msg.id}_header"
+    val headerStepsExpanded = expandedGroupKey == headerGroupKey
+    val headerChevDeg by animateFloatAsState(
+        targetValue = if (headerStepsExpanded) 90f else 0f,
+        animationSpec = tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "header_steps_chev_flat",
+    )
+    val liveActivityLabel = remember(allSteps, msg.isStreaming, hasNormalTextReply) {
+        val toolCalls = allSteps.filterIsInstance<ChatPart.ToolCall>()
+        val runningTool = toolCalls.lastOrNull { it.status == "running" || it.status == "streaming" }
+        when {
+            runningTool != null -> {
+                val preview = extractToolPreview(runningTool.name, runningTool.inputSummary)
+                if (!preview.isNullOrBlank()) "${runningTool.name} · $preview" else runningTool.name
+            }
+            msg.isStreaming && !hasNormalTextReply && allSteps.any { it is ChatPart.Reasoning } -> "Thinking"
+            else -> null
+        }
+    }
+    val stepsCountLabel = remember(allSteps) {
+        if (allSteps.isEmpty()) null
+        else {
+            val thoughtCount = allSteps.count { it is ChatPart.Reasoning }
+            val toolCalls = allSteps.filterIsInstance<ChatPart.ToolCall>()
+            buildList {
+                if (thoughtCount > 0) add("$thoughtCount thought${if (thoughtCount == 1) "" else "s"}")
+                if (toolCalls.isNotEmpty()) add("${toolCalls.size} tool${if (toolCalls.size == 1) "" else "s"}")
+            }.joinToString(", ").ifBlank { "Steps" }
+        }
+    }
+    val isWorking = msg.isStreaming || stepsHasRunningTool
+    val hasActiveInlineStep = isDeepInterleaved && stepsHasRunningTool
+    val showHeaderWave = isWorking && !hasActiveInlineStep
+    val rightStatusText = remember(liveActivityLabel, failedToolLabel, stepsCountLabel, isDeepInterleaved, hasActiveInlineStep) {
+        when {
+            !hasActiveInlineStep && liveActivityLabel != null -> "($liveActivityLabel)"
+            !isDeepInterleaved && failedToolLabel != null -> "· $failedToolLabel"
+            !isDeepInterleaved && stepsCountLabel != null -> "· $stepsCountLabel"
+            else -> null
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .then(
+                    if (hasHeaderSteps) {
+                        Modifier.clickable { onToggleGroup(headerGroupKey) }
+                    } else Modifier
+                )
+                .padding(vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(agentAccentColor(msg.agent))
+            )
+            Text(
+                text = msg.agent ?: "opencode",
+                style = MaterialTheme.typography.labelSmall,
+                color = agentAccentColor(msg.agent),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+            displayModelName?.let {
+                Text(
+                    text = "· $it",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+            androidx.compose.animation.AnimatedContent(
+                targetState = rightStatusText,
+                transitionSpec = {
+                    (fadeIn(tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                        androidx.compose.animation.slideInVertically(tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { it / 3 }) togetherWith
+                        (fadeOut(tween(130, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                            androidx.compose.animation.slideOutVertically(tween(160, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { -it / 3 })
+                },
+                label = "header_activity_anim_flat",
+            ) { statusTxt ->
+                if (statusTxt != null) {
+                    Text(
+                        text = statusTxt,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = when {
+                            stepsHasError -> CoralError
+                            statusTxt.startsWith("(") -> colors.primary
+                            else -> colors.onSurfaceVariant.copy(alpha = 0.9f)
+                        },
+                        fontWeight = if (statusTxt.startsWith("(")) FontWeight.Medium else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 165.dp),
+                    )
+                }
+            }
+            if (showHeaderWave) {
+                Spacer(Modifier.width(3.dp))
+                ClaudeWaveDots(
+                    color = colors.primary,
+                    dotSize = 4.dp,
+                    spacing = 2.5.dp,
+                    travelDistance = 2.5.dp,
+                )
+            }
+            if (hasHeaderSteps) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = if (headerStepsExpanded) "Hide steps" else "Show steps",
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .size(16.dp)
+                        .rotate(headerChevDeg),
+                )
+            }
+        }
+
+        if (hasHeaderSteps) {
+            AnimatedVisibility(
+                visible = headerStepsExpanded,
+                enter = fadeIn(tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                    expandVertically(
+                        animationSpec = androidx.compose.animation.core.spring(
+                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                        ),
+                    ),
+                exit = fadeOut(tween(140, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                    shrinkVertically(
+                        animationSpec = androidx.compose.animation.core.spring(
+                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                        ),
+                    ),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.surfaceVariant.copy(alpha = 0.52f))
+                        .border(1.dp, colors.outline.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    allSteps.forEachIndexed { idx, step ->
+                        val itemKey = "${headerGroupKey}_item_$idx"
+                        when (step) {
+                            is ChatPart.Reasoning -> InlineReasoningContent(
+                                text = step.text,
+                                expanded = expandedStepItemKey == itemKey,
+                                onToggle = { onToggleStepItem(itemKey) },
+                            )
+                            is ChatPart.ToolCall -> ToolCallCard(
+                                tool = step,
+                                expanded = expandedStepItemKey == itemKey,
+                                onToggle = { onToggleStepItem(itemKey) },
+                            )
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistantMessageFooter(
+    msg: ChatMessage,
+    contextLimit: Int,
+    models: List<com.darkboyjyoti.opencode.data.ModelInfo>,
+    onRegenerate: (() -> Unit)?,
+) {
+    val colors = MaterialTheme.colorScheme
+    var showTurnInfo by remember(msg.id) { mutableStateOf(false) }
+    val matchedModel = remember(msg.modelId, models) {
+        val mid = msg.modelId ?: return@remember null
+        models.find { it.id == mid || it.modelID == mid }
+    }
+    val displayModelName = matchedModel?.name?.ifBlank { msg.modelId } ?: msg.modelId
+    val effectiveContextLimit = matchedModel?.contextLimit?.takeIf { it > 0 } ?: contextLimit
+    val speakableText = remember(msg.parts) {
+        msg.parts.filterIsInstance<ChatPart.Text>().filter { it.text.isNotBlank() }
+            .joinToString("\n\n") { it.text }.trim()
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp),
+    ) {
+        if (!msg.warningText.isNullOrBlank()) {
+            InlineWarningBanner(msg.warningText)
+            Spacer(Modifier.height(6.dp))
+        }
+        if (!msg.errorText.isNullOrBlank()) {
+            InlineErrorBanner(msg.errorText)
+            Spacer(Modifier.height(6.dp))
+        }
+        if (!msg.isStreaming && (speakableText.isNotBlank() || msg.totalTokens > 0 || msg.durationSec != null || msg.parts.any { it !is ChatPart.Text })) {
+            val ctx = LocalContext.current
+            val footerClipboard = LocalClipboardManager.current
+            val footerHaptic = LocalHapticFeedback.current
+            var copiedReply by remember(msg.id) { mutableStateOf(false) }
+            LaunchedEffect(copiedReply) {
+                if (copiedReply) {
+                    delay(1500)
+                    copiedReply = false
+                }
+            }
+            val speakingMsgId by com.darkboyjyoti.opencode.data.EdgeTtsManager.speakingId.collectAsState()
+            val ttsLoading by com.darkboyjyoti.opencode.data.EdgeTtsManager.isLoading.collectAsState()
+            val isThisSpeaking = speakingMsgId == msg.id
+            val statsText = remember(msg, effectiveContextLimit) {
+                buildList {
+                    msg.durationSec?.let { add(String.format("%.1fs", it)) }
+                    msg.tokensPerSec?.let { add(String.format("%.1f tok/s", it)) }
+                    if (msg.totalTokens > 0) {
+                        val kStr = formatTokenCount(msg.totalTokens)
+                        val pct = if (effectiveContextLimit > 0) {
+                            ((msg.totalTokens * 100.0) / effectiveContextLimit).toInt().coerceIn(0, 100)
+                        } else null
+                        add(if (pct != null) "$kStr ($pct%)" else kStr)
+                    }
+                }.joinToString(" · ")
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (statsText.isNotBlank()) {
+                    Text(
+                        text = statsText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .padding(end = 4.dp),
+                    )
+                }
+                if (speakableText.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                footerClipboard.setText(AnnotatedString(speakableText))
+                                footerHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                copiedReply = true
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (copiedReply) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = if (copiedReply) "Copied" else "Copy reply",
+                            tint = if (copiedReply) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.82f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                if (onRegenerate != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                footerHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onRegenerate()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Regenerate reply",
+                            tint = colors.onSurfaceVariant.copy(alpha = 0.82f),
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+                if (msg.totalTokens > 0 || msg.durationSec != null || msg.parts.any { it !is ChatPart.Text }) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable { showTurnInfo = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = "Turn & context details",
+                            tint = colors.onSurfaceVariant.copy(alpha = 0.8f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                if (speakableText.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                com.darkboyjyoti.opencode.data.EdgeTtsManager.toggleSpeakMessage(
+                                    ctx,
+                                    msg.id,
+                                    speakableText,
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when {
+                            isThisSpeaking && ttsLoading -> {
+                                ClaudeWaveDots(
+                                    color = colors.primary,
+                                    dotSize = 3.5.dp,
+                                    spacing = 2.dp,
+                                    travelDistance = 2.dp,
+                                )
+                            }
+                            isThisSpeaking -> {
+                                Icon(
+                                    imageVector = Icons.Rounded.StopCircle,
+                                    contentDescription = "Stop speaking",
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                            else -> {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                    contentDescription = "Listen to message",
+                                    tint = colors.onSurfaceVariant.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showTurnInfo) {
+        TurnInfoDialog(
+            msg = msg,
+            modelName = displayModelName ?: "Unknown",
+            contextLimit = effectiveContextLimit,
+            onDismiss = { showTurnInfo = false },
+        )
     }
 }
 
