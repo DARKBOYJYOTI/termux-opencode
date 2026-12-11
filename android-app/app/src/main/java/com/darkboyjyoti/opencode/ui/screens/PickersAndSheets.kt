@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,7 +17,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -134,7 +137,9 @@ fun SessionDrawerContent(
                 (parsed.forkBadge?.contains(query, ignoreCase = true) == true)
         }
     }
+    val searchTree = remember(searchFiltered) { buildSessionTree(searchFiltered) }
     val pinnedSessions = remember(topLevelSessions, pinnedIds) { topLevelSessions.filter { it.id in pinnedIds } }
+    val pinnedTree = remember(pinnedSessions) { buildSessionTree(pinnedSessions) }
     val recentSessions = remember(topLevelSessions, pinnedIds) { topLevelSessions.filter { it.id !in pinnedIds } }
 
     ModalDrawerSheet(
@@ -181,7 +186,8 @@ fun SessionDrawerContent(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        items(searchFiltered, key = { "search_${it.id}" }) { session ->
+                        items(searchTree, key = { "search_${it.session.id}" }) { node ->
+                            val session = node.session
                             SessionDrawerRow(
                                 session = session,
                                 selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
@@ -189,6 +195,9 @@ fun SessionDrawerContent(
                                 pinned = session.id in pinnedIds,
                                 showChatIcon = true,
                                 showRelativeTime = true,
+                                treeDepth = node.depth,
+                                treeIsLastSibling = node.isLastSibling,
+                                treeAncestorHasNext = node.ancestorHasNext,
                                 menuExpanded = menuSessionId == session.id,
                                 onSelect = {
                                     vm.selectSession(session)
@@ -362,10 +371,12 @@ fun SessionDrawerContent(
             val folderSessions = remember(recentSessions, normActiveDir, projectById) {
                 recentSessions.filter { matchesActiveFolder(it) }
             }
+            val folderTree = remember(folderSessions) { buildSessionTree(folderSessions) }
             val otherFolderSessions = remember(recentSessions, normActiveDir, projectById) {
                 if (normActiveDir.isBlank()) emptyList()
                 else recentSessions.filterNot { matchesActiveFolder(it) }
             }
+            val otherFolderTree = remember(otherFolderSessions) { buildSessionTree(otherFolderSessions) }
 
             val drawerListState = rememberLazyListState()
             val showingRecentSection by remember(otherFolderSessions.size, normActiveDir) {
@@ -424,13 +435,17 @@ fun SessionDrawerContent(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                items(pinnedSessions, key = { "pin_${it.id}" }) { session ->
+                items(pinnedTree, key = { "pin_${it.session.id}" }) { node ->
+                    val session = node.session
                     SessionDrawerRow(
                         session = session,
                         selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
                         active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
                         pinned = true,
                         showChatIcon = true,
+                        treeDepth = node.depth,
+                        treeIsLastSibling = node.isLastSibling,
+                        treeAncestorHasNext = node.ancestorHasNext,
                         menuExpanded = menuSessionId == session.id,
                         onSelect = {
                             vm.selectSession(session)
@@ -463,13 +478,17 @@ fun SessionDrawerContent(
                         )
                     }
                 } else {
-                    items(folderSessions.take(25), key = { "fld_${it.id}" }) { session ->
+                    items(folderTree.take(35), key = { "fld_${it.session.id}" }) { node ->
+                        val session = node.session
                         SessionDrawerRow(
                             session = session,
                             selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
                             active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
                             pinned = false,
                             showChatIcon = true,
+                            treeDepth = node.depth,
+                            treeIsLastSibling = node.isLastSibling,
+                            treeAncestorHasNext = node.ancestorHasNext,
                             menuExpanded = menuSessionId == session.id,
                             onSelect = {
                                 vm.selectSession(session)
@@ -518,13 +537,17 @@ fun SessionDrawerContent(
                             }
                         }
                     }
-                    items(otherFolderSessions.take(20), key = { "oth_${it.id}" }) { session ->
+                    items(otherFolderTree.take(25), key = { "oth_${it.session.id}" }) { node ->
+                        val session = node.session
                         SessionDrawerRow(
                             session = session,
                             selected = session.id == state.currentSession?.id && state.screen == AppScreen.CHAT,
                             active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
                             pinned = false,
                             showChatIcon = true,
+                            treeDepth = node.depth,
+                            treeIsLastSibling = node.isLastSibling,
+                            treeAncestorHasNext = node.ancestorHasNext,
                             menuExpanded = menuSessionId == session.id,
                             onSelect = {
                                 vm.selectSession(session)
@@ -758,6 +781,180 @@ internal fun parseForkedSessionTitle(rawTitle: String): ParsedSessionTitle {
     )
 }
 
+internal data class SessionTreeNode(
+    val session: SessionInfo,
+    val depth: Int,
+    val isLastSibling: Boolean,
+    val ancestorHasNext: List<Boolean>,
+    val forkBadge: String?,
+    val cleanTitle: String,
+)
+
+internal fun buildSessionTree(sessions: List<SessionInfo>): List<SessionTreeNode> {
+    if (sessions.isEmpty()) return emptyList()
+    val byId = sessions.associateBy { it.id }
+    val parsedById = sessions.associate { s ->
+        val raw = s.title?.ifBlank { s.id.take(16) } ?: s.id.take(16)
+        s.id to parseForkedSessionTitle(raw)
+    }
+
+    val parentMap = LinkedHashMap<String, String?>(sessions.size)
+    for (s in sessions) {
+        val explicitParent = s.fork?.sessionID?.takeIf { it.isNotBlank() && it != s.id && it in byId }
+        if (explicitParent != null) {
+            parentMap[s.id] = explicitParent
+            continue
+        }
+        val parsed = parsedById[s.id]
+        if (parsed?.forkBadge != null) {
+            val cleanLower = parsed.cleanTitle.trim().lowercase()
+            val sDir = s.location?.directory?.trim()?.trimEnd('/', '\')?.lowercase()
+            val candidates = sessions.filter { cand ->
+                cand.id != s.id &&
+                    (parsedById[cand.id]?.cleanTitle?.trim()?.lowercase() == cleanLower)
+            }
+            val bestParent = candidates
+                .filter { parsedById[it.id]?.forkBadge == null }
+                .sortedWith(
+                    compareByDescending<SessionInfo> { cand ->
+                        val cDir = cand.location?.directory?.trim()?.trimEnd('/', '\')?.lowercase()
+                        if (!sDir.isNullOrBlank() && cDir == sDir) 1 else 0
+                    }.thenByDescending { cand ->
+                        if (cand.time.created <= s.time.created || s.time.created <= 0.0) 1 else 0
+                    }.thenByDescending { it.time.updated },
+                )
+                .firstOrNull()
+            parentMap[s.id] = bestParent?.id
+        } else {
+            parentMap[s.id] = null
+        }
+    }
+
+    val childrenMap = LinkedHashMap<String, MutableList<SessionInfo>>()
+    val roots = mutableListOf<SessionInfo>()
+    for (s in sessions) {
+        val pId = parentMap[s.id]
+        if (pId == null || pId !in byId) {
+            roots.add(s)
+        } else {
+            childrenMap.getOrPut(pId) { mutableListOf() }.add(s)
+        }
+    }
+
+    fun forkSortKey(s: SessionInfo): Int {
+        val badge = parsedById[s.id]?.forkBadge ?: return Int.MAX_VALUE
+        return badge.removePrefix("Fork").trim().substringBefore('.').toIntOrNull() ?: Int.MAX_VALUE
+    }
+
+    childrenMap.values.forEach { list ->
+        list.sortWith(compareBy<SessionInfo> { forkSortKey(it) }.thenBy { it.time.created }.thenBy { it.time.updated })
+    }
+
+    val result = ArrayList<SessionTreeNode>(sessions.size)
+    val visited = HashSet<String>(sessions.size)
+
+    fun walk(
+        s: SessionInfo,
+        depth: Int,
+        isLastSibling: Boolean,
+        ancestorHasNext: List<Boolean>,
+    ) {
+        if (!visited.add(s.id)) return
+        val parsed = parsedById[s.id]
+        result.add(
+            SessionTreeNode(
+                session = s,
+                depth = depth.coerceAtMost(4),
+                isLastSibling = isLastSibling,
+                ancestorHasNext = ancestorHasNext,
+                forkBadge = parsed?.forkBadge,
+                cleanTitle = parsed?.cleanTitle ?: (s.title ?: s.id.take(16)),
+            )
+        )
+        val children = childrenMap[s.id].orEmpty()
+        children.forEachIndexed { idx, child ->
+            val childIsLast = idx == children.lastIndex
+            val nextAncestors = if (depth == 0) emptyList() else ancestorHasNext + (!isLastSibling)
+            walk(child, depth + 1, childIsLast, nextAncestors)
+        }
+    }
+
+    roots.forEach { root -> walk(root, 0, true, emptyList()) }
+    // Safety net for any disconnected cycles
+    sessions.forEach { s -> if (s.id !in visited) walk(s, 0, true, emptyList()) }
+    return result
+}
+
+@Composable
+internal fun TreeConnectorCanvas(
+    depth: Int,
+    isLastSibling: Boolean,
+    ancestorHasNext: List<Boolean>,
+    lineColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    if (depth <= 0) return
+    val stepDp = 14.dp
+    Canvas(
+        modifier = modifier
+            .width(stepDp * depth)
+            .fillMaxHeight(),
+    ) {
+        val stepPx = stepDp.toPx()
+        val strokePx = 1.3.dp.toPx()
+        val cornerPx = 4.dp.toPx()
+        val midY = size.height / 2f
+
+        for (lvl in 0 until (depth - 1)) {
+            if (ancestorHasNext.getOrElse(lvl) { false }) {
+                val x = (lvl + 0.5f) * stepPx
+                drawLine(
+                    color = lineColor,
+                    start = androidx.compose.ui.geometry.Offset(x, 0f),
+                    end = androidx.compose.ui.geometry.Offset(x, size.height),
+                    strokeWidth = strokePx,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+            }
+        }
+
+        val curLvl = depth - 1
+        val cx = (curLvl + 0.5f) * stepPx
+        val endX = (size.width - 2.dp.toPx()).coerceAtLeast(cx + 2.dp.toPx())
+        if (!isLastSibling) {
+            drawLine(
+                color = lineColor,
+                start = androidx.compose.ui.geometry.Offset(cx, 0f),
+                end = androidx.compose.ui.geometry.Offset(cx, size.height),
+                strokeWidth = strokePx,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            )
+            drawLine(
+                color = lineColor,
+                start = androidx.compose.ui.geometry.Offset(cx, midY),
+                end = androidx.compose.ui.geometry.Offset(endX, midY),
+                strokeWidth = strokePx,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            )
+        } else {
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(cx, 0f)
+                lineTo(cx, (midY - cornerPx).coerceAtLeast(0f))
+                quadraticTo(cx, midY, (cx + cornerPx).coerceAtMost(endX), midY)
+                lineTo(endX, midY)
+            }
+            drawPath(
+                path = path,
+                color = lineColor,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = strokePx,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                ),
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SessionDrawerRow(
@@ -768,6 +965,10 @@ fun SessionDrawerRow(
     menuExpanded: Boolean,
     showChatIcon: Boolean = false,
     showRelativeTime: Boolean = false,
+    treeDepth: Int = 0,
+    treeIsLastSibling: Boolean = true,
+    treeAncestorHasNext: List<Boolean> = emptyList(),
+    showTreeLinesInsideRow: Boolean = true,
     onSelect: () -> Unit,
     onLongClick: () -> Unit,
     onDismissMenu: () -> Unit,
@@ -783,15 +984,36 @@ fun SessionDrawerRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(if (selected) colors.secondaryContainer else Color.Transparent)
-                .combinedClickable(
-                    onClick = onSelect,
-                    onLongClick = onLongClick,
-                )
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .height(IntrinsicSize.Min)
+                .then(
+                    if (treeDepth > 0 && showTreeLinesInsideRow) {
+                        Modifier.padding(start = 6.dp)
+                    } else {
+                        Modifier
+                    }
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (treeDepth > 0 && showTreeLinesInsideRow) {
+                TreeConnectorCanvas(
+                    depth = treeDepth,
+                    isLastSibling = treeIsLastSibling,
+                    ancestorHasNext = treeAncestorHasNext,
+                    lineColor = colors.onSurfaceVariant.copy(alpha = 0.35f),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (selected) colors.secondaryContainer else Color.Transparent)
+                    .combinedClickable(
+                        onClick = onSelect,
+                        onLongClick = onLongClick,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             if (pinned) {
                 Icon(
                     imageVector = Icons.Rounded.PushPin,
@@ -863,6 +1085,7 @@ fun SessionDrawerRow(
                     color = colors.onSurfaceVariant,
                     maxLines = 1,
                 )
+            }
             }
         }
 
