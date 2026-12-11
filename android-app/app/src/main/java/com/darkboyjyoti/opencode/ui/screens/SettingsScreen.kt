@@ -87,6 +87,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.CancellationException
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -106,7 +110,7 @@ import com.darkboyjyoti.opencode.ui.theme.claudeSwitchColors
 private enum class SettingsSubPage(val title: String) {
     VOICE("Voice & Speech"),
     DEBIAN("Debian Environment"),
-    AI_PERMISSIONS("AI Permissions & Instructions"),
+    AI_PERMISSIONS("AI & Android Permissions"),
     MEMORY("Memory & Automation"),
     PROVIDERS("Providers & Advanced"),
     APPEARANCE("Appearance & Feedback"),
@@ -126,7 +130,19 @@ fun SettingsScreen(
 
     var activeSubPage by rememberSaveable { mutableStateOf<SettingsSubPage?>(null) }
     val hubScrollState = rememberScrollState()
-    BackHandler(enabled = activeSubPage != null) { activeSubPage = null }
+    var subPageBackProgress by remember { mutableFloatStateOf(0f) }
+    PredictiveBackHandler(enabled = activeSubPage != null) { progress ->
+        try {
+            progress.collect { event ->
+                subPageBackProgress = event.progress
+            }
+            activeSubPage = null
+        } catch (e: CancellationException) {
+            throw e
+        } finally {
+            subPageBackProgress = 0f
+        }
+    }
 
     var shellPath by remember { mutableStateOf("/data/data/com.termux/files/usr/bin/bash") }
     var showAdvanced by remember { mutableStateOf(false) }
@@ -270,14 +286,21 @@ fun SettingsScreen(
                 .fillMaxWidth(),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                if (state.isRefreshingSettings && state.connection == ConnectionState.CONNECTED) {
-                    com.darkboyjyoti.opencode.ui.components.SkeletonCardList(count = 4, modifier = Modifier.weight(1f))
-                } else {
-                    AnimatedContent(
-                        targetState = activeSubPage,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
+                AnimatedContent(
+                    targetState = activeSubPage,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            if (subPageBackProgress > 0f && activeSubPage != null) {
+                                val p = subPageBackProgress.coerceIn(0f, 1f)
+                                translationX = p * 56.dp.toPx()
+                                val sc = 1f - (p * 0.04f)
+                                scaleX = sc
+                                scaleY = sc
+                                alpha = 1f - (p * 0.14f)
+                            }
+                        },
                         transitionSpec = {
                             val isOpening = targetState != null && initialState == null
                             val enter = fadeIn(tween(durationMillis = 210, delayMillis = 90, easing = m3EmphasizedEasing)) +
@@ -601,7 +624,7 @@ fun SettingsScreen(
                                 )
                                 HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 16.dp))
                                 SettingsHubRow(
-                                    title = "AI Permissions & Instructions",
+                                    title = "AI & Android Permissions",
                                     subtitle = "Android Bridge access & custom prompt",
                                     onClick = { activeSubPage = SettingsSubPage.AI_PERMISSIONS },
                                 )
@@ -975,6 +998,50 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                            Surface(
+                                onClick = { showAiPromptEditor = true },
+                                color = colors.surfaceVariant,
+                                shape = RoundedCornerShape(16.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = "AI Instructions (AGENTS.md)",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.onSurface,
+                                        )
+                                        Text(
+                                            text = "Edit global custom prompt loaded in every chat session",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                    Surface(
+                                        color = colors.secondaryContainer,
+                                        shape = RoundedCornerShape(10.dp),
+                                    ) {
+                                        Text(
+                                            text = "Edit",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
                         } // end MEMORY
 
                         // ── Inline Debian Environment Controls (no nested modal indirection) ──
@@ -1143,105 +1210,9 @@ fun SettingsScreen(
 
                         // ── AI Permissions & Global Instructions (flat M3 list, no duplicate title card) ──
                         if (page == SettingsSubPage.AI_PERMISSIONS) {
-                            val activeCount = aiPolicies.values.count { it != com.darkboyjyoti.opencode.data.PermissionPolicy.DENY }
-                            val sdcardEnabled = aiPolicies[com.darkboyjyoti.opencode.data.AiCapability.STORAGE_SDCARD] ==
-                                com.darkboyjyoti.opencode.data.PermissionPolicy.ALLOW_ALWAYS
-
-                            Surface(
-                                onClick = { showAiPermissions = true },
-                                color = colors.surfaceVariant,
-                                shape = RoundedCornerShape(16.dp),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(9.dp)
-                                            .clip(CircleShape)
-                                            .background(if (sdcardEnabled) AmberWarn else EmeraldOk)
-                                    )
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = "AI & Android Permissions",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            color = colors.onSurface,
-                                        )
-                                        Text(
-                                            text = "$activeCount active • /sdcard ${if (sdcardEnabled) "Mounted" else "Sandboxed"}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.onSurfaceVariant,
-                                        )
-                                    }
-                                    Surface(
-                                        color = colors.primaryContainer,
-                                        shape = RoundedCornerShape(10.dp),
-                                    ) {
-                                        Text(
-                                            text = "Manage",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.primary,
-                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                        )
-                                    }
-                                }
-                            }
-
-                            Surface(
-                                onClick = { showAiPromptEditor = true },
-                                color = colors.surfaceVariant,
-                                shape = RoundedCornerShape(16.dp),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = "AI Instructions (AGENTS.md)",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            color = colors.onSurface,
-                                        )
-                                        Text(
-                                            text = "Edit global custom prompt loaded in every chat session",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.onSurfaceVariant,
-                                        )
-                                    }
-                                    Surface(
-                                        color = colors.secondaryContainer,
-                                        shape = RoundedCornerShape(10.dp),
-                                    ) {
-                                        Text(
-                                            text = "Edit",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                        )
-                                    }
-                                }
-                            }
+                            AiPermissionsInlineContent(
+                                onRestartEngine = { vm.startTermuxServer() },
+                            )
                         } // end AI_PERMISSIONS
 
                         // ── Voice & Speech (Gemini STT + Gemini/Edge TTS) ──
@@ -2175,7 +2146,6 @@ fun SettingsScreen(
                         Spacer(Modifier.height(12.dp))
                     }
                     }
-                }
             }
         }
     }

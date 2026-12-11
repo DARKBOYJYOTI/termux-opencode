@@ -312,7 +312,23 @@ fun AndroidPermissionOnboardingDialog(
  * Full categorized AI Permissions management modal (Safe / Medium Risk / High Risk).
  */
 @Composable
+fun AiPermissionsInlineContent(
+    onRestartEngine: () -> Unit,
+) {
+    AiPermissionsCore(inline = true, onDismiss = {}, onRestartEngine = onRestartEngine)
+}
+
+@Composable
 fun AiPermissionsModal(
+    onDismiss: () -> Unit,
+    onRestartEngine: () -> Unit,
+) {
+    AiPermissionsCore(inline = false, onDismiss = onDismiss, onRestartEngine = onRestartEngine)
+}
+
+@Composable
+private fun AiPermissionsCore(
+    inline: Boolean,
     onDismiss: () -> Unit,
     onRestartEngine: () -> Unit,
 ) {
@@ -383,15 +399,10 @@ fun AiPermissionsModal(
         }
     }
 
-    PickerModalDialog(
-        title = "AI & Android Permissions",
-        badge = "${policies.values.count { it != PermissionPolicy.DENY }} active",
-        onDismiss = onDismiss,
-    ) {
+    val renderBody: @Composable () -> Unit = {
         Column(
-            modifier = Modifier
+            modifier = if (inline) Modifier.fillMaxWidth() else Modifier
                 .fillMaxWidth()
-                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -639,15 +650,27 @@ fun AiPermissionsModal(
                     }
                 }
             }
+            OutlinedButton(
+                onClick = { confirmResetDefaults = true },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
+            ) {
+                Text("Reset All Permissions to Default")
+            }
         }
-
-        OutlinedButton(
-            onClick = { confirmResetDefaults = true },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
+    }
+    if (inline) {
+        renderBody()
+    } else {
+        PickerModalDialog(
+            title = "AI & Android Permissions",
+            badge = "${policies.values.count { it != PermissionPolicy.DENY }} active",
+            onDismiss = onDismiss,
         ) {
-            Text("Reset All Permissions to Default")
+            Box(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                renderBody()
+            }
         }
     }
 
