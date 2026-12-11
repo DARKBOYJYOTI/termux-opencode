@@ -1137,7 +1137,6 @@ fun ChatScreen(
                                         .clip(CircleShape)
                                         .clickable {
                                             userPinnedToBottom = true
-                                            anchoredUserMsgId = null
                                             scope.launch {
                                                 scrollToAbsoluteBottom(animate = true)
                                             }
