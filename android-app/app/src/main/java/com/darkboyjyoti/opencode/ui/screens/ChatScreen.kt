@@ -1122,6 +1122,10 @@ fun ChatScreen(
                             // - On IME close: never pulls back if already at bottom (Compose keeps bottom pinned naturally)
                             // - Ignores minimize/resume transitions so reopening app never shifts scroll
                             var listViewportHeightPx by remember { mutableIntStateOf(0) }
+                            val imeInsetsForScroll = WindowInsets.ime
+                            val latestCanvasTailSpacerPx by androidx.compose.runtime.rememberUpdatedState(canvasTailSpacerPx)
+                            val latestWaitingImeClose by androidx.compose.runtime.rememberUpdatedState(isWaitingImeCloseForSend)
+                            val latestIgnoreImeResume by androidx.compose.runtime.rememberUpdatedState(ignoreImeScrollForResume)
                             LaunchedEffect(state.currentSession?.id) {
                                 var prevH = listViewportHeightPx
                                 androidx.compose.runtime.snapshotFlow { listViewportHeightPx }
@@ -1129,22 +1133,24 @@ fun ChatScreen(
                                         val oldH = prevH
                                         prevH = curH
                                         if (oldH <= 0 || curH <= 0 || curH == oldH) return@collect
-                                        if (isWaitingImeCloseForSend || ignoreImeScrollForResume) return@collect
+                                        if (latestWaitingImeClose || latestIgnoreImeResume) return@collect
+                                        val curImePx = imeInsetsForScroll.getBottom(density)
+                                        val curSpacerPx = latestCanvasTailSpacerPx
                                         val shrinkPx = oldH - curH
                                         if (shrinkPx > 0) {
-                                            if (imeBottomPx > 0 && canvasTailSpacerPx <= 0 && listState.canScrollForward) {
+                                            if (curImePx > 0 && curSpacerPx <= 0 && listState.canScrollForward) {
                                                 val scrolled = listState.scrollBy(shrinkPx.toFloat()).toInt()
                                                 if (scrolled > 0) imePushedUpPx += scrolled
                                             }
                                         } else {
                                             val growPx = -shrinkPx
-                                            if (imePushedUpPx > 0 && canvasTailSpacerPx <= 0 && listState.canScrollForward) {
+                                            if (imePushedUpPx > 0 && curSpacerPx <= 0 && listState.canScrollForward) {
                                                 val pullBack = minOf(growPx, imePushedUpPx)
                                                 if (pullBack > 0) {
                                                     listState.scrollBy(-pullBack.toFloat())
                                                     imePushedUpPx = (imePushedUpPx - pullBack).coerceAtLeast(0)
                                                 }
-                                            } else if (imeBottomPx == 0) {
+                                            } else if (curImePx == 0) {
                                                 imePushedUpPx = 0
                                             }
                                         }
