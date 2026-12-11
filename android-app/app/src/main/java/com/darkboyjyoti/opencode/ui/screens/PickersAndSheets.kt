@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
@@ -126,7 +127,12 @@ fun SessionDrawerContent(
     }
     val searchFiltered = remember(query, topLevelSessions) {
         if (query.isBlank()) topLevelSessions
-        else topLevelSessions.filter { (it.title ?: it.id).contains(query, ignoreCase = true) }
+        else topLevelSessions.filter { s ->
+            val raw = s.title ?: s.id
+            val parsed = parseForkedSessionTitle(raw)
+            raw.contains(query, ignoreCase = true) ||
+                (parsed.forkBadge?.contains(query, ignoreCase = true) == true)
+        }
     }
     val pinnedSessions = remember(topLevelSessions, pinnedIds) { topLevelSessions.filter { it.id in pinnedIds } }
     val recentSessions = remember(topLevelSessions, pinnedIds) { topLevelSessions.filter { it.id !in pinnedIds } }
@@ -722,6 +728,36 @@ private fun formatRelativeSessionTime(updatedSec: Double?): String? {
     }
 }
 
+private val FORK_SUFFIX_REGEX = Regex("(?i)\\s*[\\(\\[]\\s*fork(?:\\s*#?\\s*(\\d+))?\\s*[\\)\\]]\\s*$")
+
+internal data class ParsedSessionTitle(
+    val forkBadge: String?,
+    val cleanTitle: String,
+)
+
+internal fun parseForkedSessionTitle(rawTitle: String): ParsedSessionTitle {
+    var working = rawTitle.trim()
+    val numbers = mutableListOf<String>()
+    var matchedAny = false
+    while (true) {
+        val match = FORK_SUFFIX_REGEX.find(working) ?: break
+        matchedAny = true
+        val num = match.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() }
+        if (num != null) numbers.add(0, num)
+        working = working.substring(0, match.range.first).trimEnd()
+        if (numbers.size >= 3) break
+    }
+    val badge = when {
+        numbers.isNotEmpty() -> "Fork ${numbers.joinToString(".")}"
+        matchedAny -> "Fork"
+        else -> null
+    }
+    return ParsedSessionTitle(
+        forkBadge = badge,
+        cleanTitle = working.ifBlank { rawTitle },
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SessionDrawerRow(
@@ -773,8 +809,37 @@ fun SessionDrawerRow(
                 )
                 Spacer(Modifier.width(12.dp))
             }
+            val rawTitle = session.title?.ifBlank { session.id.take(16) } ?: session.id.take(16)
+            val parsedTitle = remember(rawTitle) { parseForkedSessionTitle(rawTitle) }
+            if (parsedTitle.forkBadge != null) {
+                Surface(
+                    color = colors.primaryContainer,
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.padding(end = 8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CallSplit,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(11.dp),
+                        )
+                        Text(
+                            text = parsedTitle.forkBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
             Text(
-                text = session.title?.ifBlank { session.id.take(16) } ?: session.id.take(16),
+                text = parsedTitle.cleanTitle,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 color = colors.onSurface,

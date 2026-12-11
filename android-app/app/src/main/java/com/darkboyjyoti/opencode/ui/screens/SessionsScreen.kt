@@ -100,7 +100,10 @@ fun SessionsScreen(
         if (effectiveSearchQuery.isBlank()) state.sessions
         else state.sessions.filter { s ->
             val (fName, fDir) = folderLabelFor(s)
-            (s.title ?: s.id).contains(effectiveSearchQuery, ignoreCase = true) ||
+            val raw = s.title ?: s.id
+            val parsed = parseForkedSessionTitle(raw)
+            raw.contains(effectiveSearchQuery, ignoreCase = true) ||
+                (parsed.forkBadge?.contains(effectiveSearchQuery, ignoreCase = true) == true) ||
                 s.id.contains(effectiveSearchQuery, ignoreCase = true) ||
                 fName.contains(effectiveSearchQuery, ignoreCase = true) ||
                 (fDir?.contains(effectiveSearchQuery, ignoreCase = true) == true)
