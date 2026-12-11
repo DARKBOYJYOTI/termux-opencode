@@ -6,6 +6,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.CancellationException
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -186,21 +192,38 @@ class MainActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
             }
 
-            BackHandler(enabled = true) {
-                when {
-                    drawerState.isOpen -> scope.launch { drawerState.close() }
-                    state.screen == AppScreen.CHAT && !state.currentSession?.parentID.isNullOrBlank() -> vm.returnToParentSession()
-                    state.screen == AppScreen.CHAT && state.openedChatFromAllSessions -> vm.returnToAllSessions()
-                    state.screen != AppScreen.CHAT -> vm.navigate(AppScreen.CHAT)
-                    else -> {
-                        val now = System.currentTimeMillis()
-                        if (now - lastBackMs < 2000L) {
-                            finish()
-                        } else {
-                            lastBackMs = now
-                            scope.launch { snackbarHostState.showSnackbar("Press back again to exit") }
+            var predictiveBackProgress by remember { mutableFloatStateOf(0f) }
+            val canPredictiveBack = drawerState.isOpen ||
+                (state.screen == AppScreen.CHAT && (!state.currentSession?.parentID.isNullOrBlank() || state.openedChatFromAllSessions)) ||
+                state.screen != AppScreen.CHAT
+
+            PredictiveBackHandler(enabled = canPredictiveBack) { progress ->
+                try {
+                    progress.collect { event ->
+                        if (!drawerState.isOpen) {
+                            predictiveBackProgress = event.progress
                         }
                     }
+                    when {
+                        drawerState.isOpen -> scope.launch { drawerState.close() }
+                        state.screen == AppScreen.CHAT && !state.currentSession?.parentID.isNullOrBlank() -> vm.returnToParentSession()
+                        state.screen == AppScreen.CHAT && state.openedChatFromAllSessions -> vm.returnToAllSessions()
+                        state.screen != AppScreen.CHAT -> vm.navigateBack()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } finally {
+                    predictiveBackProgress = 0f
+                }
+            }
+
+            BackHandler(enabled = !canPredictiveBack) {
+                val now = System.currentTimeMillis()
+                if (now - lastBackMs < 2000L) {
+                    finish()
+                } else {
+                    lastBackMs = now
+                    scope.launch { snackbarHostState.showSnackbar("Press back again to exit") }
                 }
             }
 
@@ -273,17 +296,49 @@ class MainActivity : ComponentActivity() {
                             }
 
                             Column(modifier = Modifier.fillMaxSize()) {
+                                val secondaryScreens = setOf(
+                                    AppScreen.CONNECT,
+                                    AppScreen.SESSIONS,
+                                    AppScreen.FOLDERS,
+                                    AppScreen.DIFF,
+                                )
                                 AnimatedContent(
                                     targetState = state.screen,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .fillMaxWidth(),
+                                        .fillMaxWidth()
+                                        .graphicsLayer {
+                                            if (predictiveBackProgress > 0f) {
+                                                val p = predictiveBackProgress.coerceIn(0f, 1f)
+                                                translationX = p * 48.dp.toPx()
+                                                val sc = 1f - (p * 0.045f)
+                                                scaleX = sc
+                                                scaleY = sc
+                                                alpha = 1f - (p * 0.14f)
+                                            }
+                                        },
                                     transitionSpec = {
-                                        // Material 3 / Gemini standard: crisp zero-slide crossfade for top-level tabs
-                                        // (eliminates dual-tree horizontal slide jitter and AndroidView clipping stutter)
-                                        fadeIn(tween(130, easing = FastOutSlowInEasing)) togetherWith
-                                            fadeOut(tween(80, easing = androidx.compose.animation.core.LinearEasing)) using
-                                            SizeTransform(clip = false)
+                                        val openingSecondary = targetState in secondaryScreens && initialState !in secondaryScreens
+                                        val closingSecondary = initialState in secondaryScreens && targetState !in secondaryScreens
+                                        when {
+                                            openingSecondary -> {
+                                                (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } +
+                                                    fadeIn(tween(220, easing = FastOutSlowInEasing))) togetherWith
+                                                    (slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 8 } +
+                                                        fadeOut(tween(160))) using SizeTransform(clip = false)
+                                            }
+                                            closingSecondary -> {
+                                                (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 8 } +
+                                                    fadeIn(tween(200, easing = FastOutSlowInEasing))) togetherWith
+                                                    (slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 5 } +
+                                                        fadeOut(tween(150))) using SizeTransform(clip = false)
+                                            }
+                                            else -> {
+                                                fadeIn(tween(150, easing = FastOutSlowInEasing)) togetherWith
+                                                    fadeOut(tween(90, easing = androidx.compose.animation.core.LinearEasing)) using
+                                                    SizeTransform(clip = false)
+                                            }
+                                        }
                                     },
                                     label = "screen_transition",
                                 ) { targetScreen ->

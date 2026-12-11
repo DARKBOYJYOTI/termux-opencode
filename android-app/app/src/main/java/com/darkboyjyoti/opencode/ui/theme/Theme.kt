@@ -9,6 +9,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -360,4 +361,48 @@ fun OpenCodeTheme(
         typography = ClaudeTypography,
         content = content,
     )
+}
+
+/**
+ * Official OpenCode agent accent colors:
+ * - build: Blue
+ * - plan: Purple / Violet
+ * - general: Emerald Green
+ * - explore: Cyan
+ * - custom agents: deterministic vibrant palette
+ */
+fun agentAccentColor(agentId: String?, isDark: Boolean): Color {
+    val key = agentId?.trim()?.lowercase().orEmpty()
+    return when (key) {
+        "build", "" -> if (isDark) Color(0xFF5C9CF5) else Color(0xFF2563EB)
+        "plan" -> if (isDark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
+        "general" -> if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)
+        "explore" -> if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
+        else -> {
+            val palette = if (isDark) {
+                listOf(
+                    Color(0xFFFBBF24),
+                    Color(0xFFF472B6),
+                    Color(0xFF2DD4BF),
+                    Color(0xFF818CF8),
+                    Color(0xFFFB923C),
+                )
+            } else {
+                listOf(
+                    Color(0xFFD97706),
+                    Color(0xFFDB2777),
+                    Color(0xFF0D9488),
+                    Color(0xFF4F46E5),
+                    Color(0xFFEA580C),
+                )
+            }
+            palette[(key.hashCode() and 0x7FFFFFFF) % palette.size]
+        }
+    }
+}
+
+@Composable
+fun agentAccentColor(agentId: String?): Color {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    return agentAccentColor(agentId, isDark)
 }

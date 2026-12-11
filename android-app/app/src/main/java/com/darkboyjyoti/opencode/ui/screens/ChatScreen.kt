@@ -203,6 +203,7 @@ import com.darkboyjyoti.opencode.ui.SetupStep
 import com.darkboyjyoti.opencode.ui.components.MarkdownText
 import com.darkboyjyoti.opencode.ui.components.VoiceInputController
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
+import com.darkboyjyoti.opencode.ui.theme.agentAccentColor
 import com.darkboyjyoti.opencode.ui.theme.ClaudeAccent
 import com.darkboyjyoti.opencode.ui.theme.CoralError
 import com.darkboyjyoti.opencode.ui.theme.EmeraldOk
@@ -583,17 +584,12 @@ fun ChatScreen(
 
     val hasLiveItem = pacedStreamingText.isNotEmpty() || pacedStreamingReasoning.isNotEmpty() || state.isCurrentSessionBusy
 
-    // Claude / Gemini-style "Prompt-to-Top + Dynamic Turn Viewport Space + Smooth Bottom Follow":
-    // - Sending a prompt reserves open breathing room below it and smoothly pins the prompt to the top
-    // - While the AI reply fits inside that space, ZERO scrolling happens (zero jitter!)
-    // - A longer reply grows below the fold; the screen never moves by itself (down button instead)
+    // Simple, predictable standard chat scroll:
+    // - Sending a message smoothly scrolls to the bottom (no artificial screen-height spacer!)
+    // - Streaming follows the bottom only while userPinnedToBottom == true
+    // - Any upward user drag immediately yields scroll control to the user
     var userPinnedToBottom by remember(state.currentSession?.id) { mutableStateOf(true) }
-    var viewportHeightPx by remember { mutableIntStateOf(0) }
     var initialHistorySynced by remember(state.currentSession?.id) { mutableStateOf(false) }
-    var lastKnownUserMsgId by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
-    var anchoredUserMsgId by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
-    var pendingScrollToTopToken by remember(state.currentSession?.id) { mutableIntStateOf(0) }
-    var anchoredUserHeightPx by remember(pendingScrollToTopToken) { mutableIntStateOf(0) }
     var bottomDockHeightPx by remember { mutableIntStateOf(0) }
     val bottomDockHeightDp = with(density) { bottomDockHeightPx.toDp() }
 
@@ -615,26 +611,6 @@ fun ChatScreen(
             settingsDisplayName = state.settings.displayName,
             onlineQuotesEnabled = state.settings.onlineHeroQuotes,
         )
-    }
-
-    // Synchronous minimum height below the anchored user prompt so LazyColumn never has a
-    // 1-frame onSizeChanged lag or clamps upward into previous messages when a reply finishes/collapses.
-    val minAnchoredReplyHeightDp = remember(
-        anchoredUserMsgId,
-        viewportHeightPx,
-        anchoredUserHeightPx,
-        bottomDockHeightPx,
-    ) {
-        if (anchoredUserMsgId == null || viewportHeightPx <= 0) {
-            0.dp
-        } else {
-            // Exact LazyColumn overhead: top padding + user/assistant gap + base bottom padding + floating dock
-            val overheadPx = with(density) {
-                (CHAT_LIST_TOP_PADDING + CHAT_LIST_ITEM_SPACING + CHAT_LIST_BASE_BOTTOM_PADDING).roundToPx()
-            } + bottomDockHeightPx
-            val remPx = (viewportHeightPx - anchoredUserHeightPx - overheadPx).coerceAtLeast(0)
-            with(density) { remPx.toDp() }
-        }
     }
 
     val isAtBottom by remember {
@@ -715,10 +691,9 @@ fun ChatScreen(
     val nestedScrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                // Positive Y drag = user scrolling UP toward older messages -> immediately yield & release anchor spacer!
+                // Positive Y drag = user scrolling UP toward older messages -> immediately yield auto-follow
                 if (source == NestedScrollSource.UserInput && available.y > 10f) {
                     userPinnedToBottom = false
-                    anchoredUserMsgId = null
                 }
                 return Offset.Zero
             }
@@ -775,7 +750,6 @@ fun ChatScreen(
         if (!state.isLoadingMessages) {
             if (!initialHistorySynced) {
                 initialHistorySynced = true
-                lastKnownUserMsgId = state.messages.lastOrNull { it.type == "user" }?.id
                 val sid = state.currentSession?.id
                 val savedPos = sid?.let { vm.consumeSessionScrollPosition(it) }
                 if (savedPos != null && state.messages.isNotEmpty()) {
@@ -785,17 +759,6 @@ fun ChatScreen(
                 } else if (state.messages.isNotEmpty() || hasLiveItem) {
                     scrollToAbsoluteBottom(animate = false)
                 }
-            }
-        }
-    }
-
-    // Release anchor spacer once streaming completes & user isn't actively waiting on a short stub,
-    // so opening the keyboard later never collapses a hidden spacer and snaps the viewport up.
-    LaunchedEffect(state.isCurrentSessionBusy) {
-        if (!state.isCurrentSessionBusy && anchoredUserMsgId != null) {
-            withFrameNanos { }
-            if (!isAtBottom) {
-                anchoredUserMsgId = null
             }
         }
     }
@@ -1043,94 +1006,29 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                            // Track anchored user turn by ordinal (0, 1, 2...) so Frame-0 replacement of "local_..." -> "msg_..."
-                            // NEVER changes LazyColumn item keys or drops the scroll anchor!
-                            val userOrdinals = remember(displayMessages) {
-                                val counts = mutableMapOf<String, Int>()
-                                displayMessages.map { m ->
-                                    val c = counts.getOrDefault(m.type, 0)
-                                    counts[m.type] = c + 1
-                                    "${m.type}_$c"
-                                }
-                            }
-                            val displayMessagesState = androidx.compose.runtime.rememberUpdatedState(displayMessages)
-                            val latestUserIdx = remember(displayMessages) {
-                                displayMessages.indexOfLast { it.type == "user" }
-                            }
-                            val latestUserId = if (latestUserIdx >= 0) displayMessages[latestUserIdx].id else null
                             val userSubmitNonce by vm.userSubmitNonce.collectAsState()
                             var lastHandledSubmitNonce by remember(state.currentSession?.id) { mutableIntStateOf(userSubmitNonce) }
-                            var anchoredUserOrdinal by remember(state.currentSession?.id) { mutableIntStateOf(-1) }
-                            // Explicit Send-only prompt-pin trigger (background sync / SSE polling NEVER hijacks scroll!)
+                            val showTypingIndicator = hasLiveItem && !liveMergedIntoLast && pacedStreamingText.isEmpty() && pacedStreamingReasoning.isEmpty()
+
+                            // Simple Send -> scroll smoothly to bottom
                             LaunchedEffect(userSubmitNonce) {
                                 if (userSubmitNonce <= lastHandledSubmitNonce) return@LaunchedEffect
                                 lastHandledSubmitNonce = userSubmitNonce
-                                // Wait 1 frame for optimistic user message to land in displayMessages
+                                userPinnedToBottom = true
                                 withFrameNanos { }
-                                val msgs = displayMessagesState.value
-                                val uIdx = msgs.indexOfLast { it.type == "user" }
-                                if (uIdx >= 0) {
-                                    lastKnownUserMsgId = msgs[uIdx].id
-                                    anchoredUserMsgId = msgs[uIdx].id
-                                    anchoredUserOrdinal = msgs.count { it.type == "user" } - 1
-                                    userPinnedToBottom = true
-                                    pendingScrollToTopToken++
-                                }
-                            }
-                            // Silently keep anchoredUserMsgId synced if server swaps "local_..." -> "msg_..." without re-scrolling
-                            LaunchedEffect(latestUserId) {
-                                val prevAnchored = anchoredUserMsgId
-                                if (
-                                    prevAnchored != null &&
-                                    latestUserId != null &&
-                                    prevAnchored.startsWith("local_") &&
-                                    !latestUserId.startsWith("local_") &&
-                                    displayMessages.none { it.id == prevAnchored }
-                                ) {
-                                    anchoredUserMsgId = latestUserId
-                                    lastKnownUserMsgId = latestUserId
-                                }
+                                scrollToAbsoluteBottom(animate = true)
                             }
 
-                            // Dedicated Prompt-to-Top scroll coroutine (keyed on monotonic token so local_->msg_ swap NEVER cancels it!)
-                            LaunchedEffect(pendingScrollToTopToken) {
-                                if (pendingScrollToTopToken <= 0) return@LaunchedEffect
-                                withTimeoutOrNull(380) {
-                                    androidx.compose.runtime.snapshotFlow { !isKeyboardOpenState.value }.first { it }
+                            // Smoothly follow new messages / streaming tokens ONLY while user is pinned at bottom
+                            LaunchedEffect(
+                                displayMessages.size,
+                                showTypingIndicator,
+                                pacedStreamingText.length,
+                                pacedStreamingReasoning.length,
+                            ) {
+                                if (initialHistorySynced && userPinnedToBottom && !listState.isScrollInProgress) {
+                                    scrollToAbsoluteBottom(animate = false)
                                 }
-                                // Deterministic Compose layout-pass sync (no magic delay sleeps)
-                                withFrameNanos { }
-                                withFrameNanos { }
-                                val targetIdx = displayMessagesState.value.indexOfLast { it.type == "user" }
-                                if (targetIdx >= 0 && targetIdx < listState.layoutInfo.totalItemsCount) {
-                                    listState.animateScrollToItem(targetIdx, scrollOffset = 0)
-                                }
-                                // One deterministic post-scroll frame check if viewport expanded during animation
-                                withFrameNanos { }
-                                val settleIdx = displayMessagesState.value.indexOfLast { it.type == "user" }
-                                if (
-                                    userPinnedToBottom &&
-                                    !listState.isScrollInProgress &&
-                                    settleIdx >= 0 &&
-                                    settleIdx < listState.layoutInfo.totalItemsCount &&
-                                    (listState.firstVisibleItemIndex != settleIdx || listState.firstVisibleItemScrollOffset != 0)
-                                ) {
-                                    listState.scrollToItem(settleIdx, scrollOffset = 0)
-                                }
-                            }
-
-                            val anchoredUserIdx = remember(displayMessages, userOrdinals, anchoredUserOrdinal) {
-                                if (anchoredUserOrdinal < 0) -1
-                                else userOrdinals.indexOf("user_$anchoredUserOrdinal")
-                            }
-                            val showTypingIndicator = hasLiveItem && !liveMergedIntoLast && pacedStreamingText.isEmpty() && pacedStreamingReasoning.isEmpty()
-                            val hasAnchoredReplySlot = anchoredUserIdx >= 0 && (
-                                anchoredUserIdx + 1 < displayMessages.size || showTypingIndicator
-                            )
-                            val fallbackBottomSpacerDp = if (anchoredUserIdx >= 0 && !hasAnchoredReplySlot) {
-                                minAnchoredReplyHeightDp
-                            } else {
-                                0.dp
                             }
 
                             LazyColumn(
@@ -1139,36 +1037,23 @@ fun ChatScreen(
                                     start = 16.dp,
                                     end = 16.dp,
                                     top = CHAT_LIST_TOP_PADDING,
-                                    bottom = CHAT_LIST_BASE_BOTTOM_PADDING + bottomDockHeightDp + fallbackBottomSpacerDp,
+                                    bottom = CHAT_LIST_BASE_BOTTOM_PADDING + bottomDockHeightDp,
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(CHAT_LIST_ITEM_SPACING),
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .onSizeChanged { viewportHeightPx = it.height }
                                     .nestedScroll(nestedScrollConnection),
                             ) {
                                 items(
                                     count = displayMessages.size,
-                                    key = { userOrdinals[it] },
+                                    key = { idx ->
+                                        val m = displayMessages[idx]
+                                        if (m.id.startsWith("local_")) "local_user_$idx" else m.id
+                                    },
                                     contentType = { displayMessages[it].type },
                                 ) { index ->
                                     val msg = displayMessages[index]
-                                    val isAnchoredUser = anchoredUserIdx >= 0 && index == anchoredUserIdx
-                                    val isAnchoredReply = anchoredUserIdx >= 0 &&
-                                        index == anchoredUserIdx + 1 &&
-                                        index == displayMessages.lastIndex
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .then(
-                                                when {
-                                                    isAnchoredUser -> Modifier.onSizeChanged { anchoredUserHeightPx = it.height }
-                                                    isAnchoredReply && minAnchoredReplyHeightDp > 0.dp ->
-                                                        Modifier.heightIn(min = minAnchoredReplyHeightDp)
-                                                    else -> Modifier
-                                                }
-                                            ),
-                                    ) {
+                                    Box(modifier = Modifier.fillMaxWidth()) {
                                         val lastUserPromptForTurn = remember(displayMessages, index) {
                                             if (msg.type == "assistant" && index == displayMessages.lastIndex) {
                                                 displayMessages.subList(0, index)
@@ -1223,17 +1108,7 @@ fun ChatScreen(
                                 }
                                 if (showTypingIndicator) {
                                     item(key = "typing_indicator", contentType = "typing_indicator") {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .then(
-                                                    if (anchoredUserIdx >= 0 && anchoredUserIdx == displayMessages.lastIndex && minAnchoredReplyHeightDp > 0.dp) {
-                                                        Modifier.heightIn(min = minAnchoredReplyHeightDp)
-                                                    } else {
-                                                        Modifier
-                                                    }
-                                                ),
-                                        ) {
+                                        Box(modifier = Modifier.fillMaxWidth()) {
                                             TypingIndicatorRow(agent = liveAgent, modelId = state.resolvedModelLabel)
                                         }
                                     }
@@ -1914,14 +1789,15 @@ fun ChatScreen(
                         ) {
                         orderedAgents.forEach { agent ->
                             val isSelected = agent.id == activeAgentId
+                            val agentColor = agentAccentColor(agent.id)
                             val agentPillShape = RoundedCornerShape(16.dp)
                             val agentHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
                             Surface(
-                                color = if (isSelected) colors.primaryContainer else colors.surfaceVariant,
+                                color = if (isSelected) agentColor.copy(alpha = 0.16f) else colors.surfaceVariant,
                                 shape = agentPillShape,
                                 border = androidx.compose.foundation.BorderStroke(
                                     width = if (isSelected) 1.2.dp else 1.dp,
-                                    color = if (isSelected) colors.primary else colors.outline.copy(alpha = 0.7f),
+                                    color = if (isSelected) agentColor else colors.outline.copy(alpha = 0.7f),
                                 ),
                             ) {
                                 Row(
@@ -1943,13 +1819,13 @@ fun ChatScreen(
                                         modifier = Modifier
                                             .size(6.dp)
                                             .clip(CircleShape)
-                                            .background(if (isSelected) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.45f))
+                                            .background(if (isSelected) agentColor else agentColor.copy(alpha = 0.65f))
                                     )
                                     Text(
                                         text = "@${agent.name.ifBlank { agent.id }}",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (isSelected) colors.primary else colors.onSurfaceVariant,
+                                        color = if (isSelected) agentColor else colors.onSurfaceVariant,
                                         maxLines = 1,
                                     )
                                 }
@@ -2731,12 +2607,12 @@ private fun TypingIndicatorRow(
             modifier = Modifier
                 .size(8.dp)
                 .clip(CircleShape)
-                .background(colors.primary)
+                .background(agentAccentColor(agent))
         )
         Text(
             text = agent,
             style = MaterialTheme.typography.labelSmall,
-            color = colors.primary,
+            color = agentAccentColor(agent),
             fontWeight = FontWeight.SemiBold,
         )
         modelId?.let {
@@ -2749,16 +2625,9 @@ private fun TypingIndicatorRow(
                 modifier = Modifier.weight(1f, fill = false),
             )
         }
-        Text(
-            text = "(Thinking)",
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.primary,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-        )
-        Spacer(Modifier.width(2.dp))
+        Spacer(Modifier.width(4.dp))
         ClaudeWaveDots(
-            color = colors.primary,
+            color = agentAccentColor(agent),
             dotSize = 4.dp,
             spacing = 2.5.dp,
             travelDistance = 2.5.dp,
@@ -3180,7 +3049,7 @@ private fun summarizeStepGroup(steps: List<ChatPart>): Pair<String, String?> {
         val title = if (!preview.isNullOrBlank()) "${first.name} · $preview" else first.name
         return title to "· +${tools.size - 1} more"
     }
-    return "Thinking" to null
+    return (if (reasoningList.isNotEmpty()) "Thinking" else "Working") to null
 }
 
 @Composable
@@ -3792,7 +3661,7 @@ private fun MessageItem(
                         val preview = extractToolPreview(runningTool.name, runningTool.inputSummary)
                         if (!preview.isNullOrBlank()) "${runningTool.name} · $preview" else runningTool.name
                     }
-                    msg.isStreaming && !hasNormalTextReply -> "Thinking"
+                    msg.isStreaming && !hasNormalTextReply && allSteps.any { it is ChatPart.Reasoning } -> "Thinking"
                     else -> null
                 }
             }
@@ -3849,12 +3718,12 @@ private fun MessageItem(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(colors.primary)
+                            .background(agentAccentColor(msg.agent))
                     )
                     Text(
                         text = msg.agent ?: "opencode",
                         style = MaterialTheme.typography.labelSmall,
-                        color = colors.primary,
+                        color = agentAccentColor(msg.agent),
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                     )

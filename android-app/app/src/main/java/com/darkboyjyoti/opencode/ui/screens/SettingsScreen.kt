@@ -86,6 +86,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.CancellationException
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -123,7 +127,19 @@ fun SettingsScreen(
 
     var activeSubPage by rememberSaveable { mutableStateOf<SettingsSubPage?>(null) }
     val hubScrollState = rememberScrollState()
-    BackHandler(enabled = activeSubPage != null) { activeSubPage = null }
+    var subPageBackProgress by remember { mutableFloatStateOf(0f) }
+    PredictiveBackHandler(enabled = activeSubPage != null) { progress ->
+        try {
+            progress.collect { event ->
+                subPageBackProgress = event.progress
+            }
+            activeSubPage = null
+        } catch (e: CancellationException) {
+            throw e
+        } finally {
+            subPageBackProgress = 0f
+        }
+    }
 
     var shellPath by remember { mutableStateOf("/data/data/com.termux/files/usr/bin/bash") }
     var showAdvanced by remember { mutableStateOf(false) }
@@ -253,14 +269,21 @@ fun SettingsScreen(
                 .fillMaxWidth(),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                if (state.isRefreshingSettings && state.connection == ConnectionState.CONNECTED) {
-                    com.darkboyjyoti.opencode.ui.components.SkeletonCardList(count = 4, modifier = Modifier.weight(1f))
-                } else {
-                    AnimatedContent(
-                        targetState = activeSubPage,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
+                AnimatedContent(
+                    targetState = activeSubPage,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            if (subPageBackProgress > 0f && activeSubPage != null) {
+                                val p = subPageBackProgress.coerceIn(0f, 1f)
+                                translationX = p * 56.dp.toPx()
+                                val sc = 1f - (p * 0.04f)
+                                scaleX = sc
+                                scaleY = sc
+                                alpha = 1f - (p * 0.14f)
+                            }
+                        },
                         transitionSpec = {
                             val isOpening = targetState != null && initialState == null
                             val enter = fadeIn(tween(durationMillis = 210, delayMillis = 90, easing = m3EmphasizedEasing)) +
@@ -505,17 +528,40 @@ fun SettingsScreen(
                                 // Compact Termux Local Server Controls (shown only when Termux local server is active)
                                 if (activeServer?.isTermuxLocal == true) {
                                     HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
+                                    val isEngineConnected = state.connection == ConnectionState.CONNECTED
+                                    val isEngineStarting = state.connection == ConnectionState.CONNECTING
                                     Text("Termux Local Engine", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                         Button(
                                             onClick = { vm.startTermuxServer() },
+                                            enabled = !isEngineStarting,
                                             modifier = Modifier.weight(1f),
-                                            colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
-                                        ) { Text("Start / Restart") }
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (isEngineConnected) colors.secondaryContainer else colors.primary,
+                                                contentColor = if (isEngineConnected) colors.onSurface else colors.onPrimary,
+                                            ),
+                                        ) {
+                                            if (isEngineStarting) {
+                                                ClaudeWaveDots(
+                                                    color = colors.onSurfaceVariant,
+                                                    dotSize = 4.dp,
+                                                    spacing = 2.5.dp,
+                                                    travelDistance = 2.dp,
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("Starting")
+                                            } else {
+                                                Text(if (isEngineConnected) "Restart" else "Start")
+                                            }
+                                        }
                                         OutlinedButton(
                                             onClick = { vm.stopTermuxServer() },
+                                            enabled = isEngineConnected || isEngineStarting,
                                             modifier = Modifier.weight(1f),
-                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                contentColor = CoralError,
+                                                disabledContentColor = colors.onSurfaceVariant.copy(alpha = 0.38f),
+                                            ),
                                         ) { Text("Stop") }
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1988,7 +2034,6 @@ fun SettingsScreen(
                         Spacer(Modifier.height(12.dp))
                     }
                     }
-                }
             }
         }
     }

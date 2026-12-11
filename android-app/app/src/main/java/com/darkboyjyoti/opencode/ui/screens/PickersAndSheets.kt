@@ -92,6 +92,7 @@ import com.darkboyjyoti.opencode.ui.AppScreen
 import com.darkboyjyoti.opencode.ui.AppUiState
 import com.darkboyjyoti.opencode.ui.MainViewModel
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
+import com.darkboyjyoti.opencode.ui.theme.agentAccentColor
 import com.darkboyjyoti.opencode.ui.theme.CoralError
 import com.darkboyjyoti.opencode.ui.theme.EmeraldOk
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
@@ -1395,22 +1396,34 @@ fun AgentPickerSheet(state: AppUiState, vm: MainViewModel) {
         ) {
             items(state.agents, key = { it.id }) { agent ->
                 val isSelected = agent.id == (state.currentSession?.agent ?: "build")
+                val accent = agentAccentColor(agent.id)
                 Surface(
-                    color = if (isSelected) colors.primaryContainer else colors.surfaceVariant,
+                    color = if (isSelected) accent.copy(alpha = 0.14f) else colors.surfaceVariant,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, if (isSelected) colors.primary else colors.outline, RoundedCornerShape(14.dp))
+                        .border(1.dp, if (isSelected) accent else colors.outline, RoundedCornerShape(14.dp))
                         .clip(RoundedCornerShape(14.dp))
                         .clickable { vm.selectAgent(agent) },
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            "@${agent.name}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (isSelected) colors.primary else colors.onSurface,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(accent),
+                            )
+                            Text(
+                                "@${agent.name}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isSelected) accent else colors.onSurface,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                         if (!agent.description.isNullOrBlank()) {
                             Text(agent.description, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         }

@@ -1345,17 +1345,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val nextActive = if (shouldMarkIdle) st.activeSessionIds - sessionId else st.activeSessionIds
                     val nextMsgs = if (msgs != null) {
-                        val lastLocal = st.messages.lastOrNull()
-                        if (
-                            lastLocal != null &&
-                            lastLocal.id.startsWith("local_") &&
-                            sessionId in nextActive &&
-                            msgs.size < st.messages.size
-                        ) {
-                            msgs + lastLocal
-                        } else {
-                            msgs
-                        }
+                        mergeOptimisticUserMessage(msgs, st.messages, sessionId in nextActive)
                     } else {
                         st.messages
                     }
@@ -1732,6 +1722,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+
+    /**
+     * Merges a pending optimistic `local_...` user message into a fresh server snapshot.
+     * - Drops `local_...` as soon as the server snapshot includes the matching user message.
+     * - If the server hasn't persisted the user turn yet, inserts it BEFORE any trailing
+     *   assistant message created after the prompt (never appending a user bubble after the AI reply).
+     */
+    private fun mergeOptimisticUserMessage(
+        serverMsgs: List<ChatMessage>,
+        currentMsgs: List<ChatMessage>,
+        isSessionActive: Boolean,
+    ): List<ChatMessage> {
+        val localUser = currentMsgs.lastOrNull { it.type == "user" && it.id.startsWith("local_") }
+            ?: return serverMsgs
+        if (!isSessionActive) return serverMsgs
+
+        val localNorm = com.darkboyjyoti.opencode.data.MemoryManager.stripMemoryBlock(localUser.text).trim()
+        val serverUserCount = serverMsgs.count { it.type == "user" }
+        val currentUserCount = currentMsgs.count { it.type == "user" }
+        if (serverUserCount >= currentUserCount) return serverMsgs
+
+        val alreadyPersisted = serverMsgs.takeLast(6).any { m ->
+            if (m.type != "user") return@any false
+            val norm = com.darkboyjyoti.opencode.data.MemoryManager.stripMemoryBlock(m.text).trim()
+            norm == localNorm || (localNorm.isNotEmpty() && norm.endsWith(localNorm))
+        }
+        if (alreadyPersisted) return serverMsgs
+
+        val insertIdx = serverMsgs.indexOfLast { it.type == "user" }.let { lastUserIdx ->
+            val afterLastUser = if (lastUserIdx >= 0) lastUserIdx + 1 else 0
+            val trailingIdx = (afterLastUser until serverMsgs.size).firstOrNull { idx ->
+                val m = serverMsgs[idx]
+                m.type == "assistant" && (m.createdMs <= 0L || m.createdMs >= localUser.createdMs - 10_000L)
+            }
+            trailingIdx ?: serverMsgs.size
+        }
+        return serverMsgs.toMutableList().apply { add(insertIdx, localUser) }
+    }
+
     private suspend fun loadMessages(sessionId: String) {
         val msgs = runCatching { api.getSessionMessages(sessionId) }.getOrNull() ?: return
         val sessionForms = runCatching { api.listPendingForms(sessionId) }.getOrNull()
@@ -1742,19 +1771,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     st.pendingForms
                 }
-                // Never wipe an optimistic "local_..." user prompt if the server snapshot hasn't
-                // persisted it yet while the session is active.
-                val lastLocal = st.messages.lastOrNull()
-                val nextMsgs = if (
-                    lastLocal != null &&
-                    lastLocal.id.startsWith("local_") &&
-                    sessionId in st.activeSessionIds &&
-                    msgs.size < st.messages.size
-                ) {
-                    msgs + lastLocal
-                } else {
-                    msgs
-                }
+                // Preserve optimistic "local_..." user prompt in its proper position (NEVER after an AI reply)
+                val nextMsgs = mergeOptimisticUserMessage(msgs, st.messages, sessionId in st.activeSessionIds)
                 if (st.messages == nextMsgs && st.pendingForms == updatedForms) {
                     st
                 } else {
@@ -2233,8 +2251,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val dir = effectiveDir()
                 val list = runCatching { api.listMcpServers(dir) }.getOrDefault(emptyList())
                 val res = runCatching { api.listMcpResources(dir) }.getOrDefault(emptyList())
-                val remaining = 1_000L - (System.currentTimeMillis() - startedAt)
-                if (remaining > 0L) delay(remaining)
+
                 _state.update { it.copy(mcpServers = list, mcpResources = res) }
             } finally {
                 _state.update { it.copy(isRefreshingMcps = false) }
@@ -2306,7 +2323,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshOpenCodeSettings() {
         viewModelScope.launch {
-            val startedAt = System.currentTimeMillis()
             _state.update { it.copy(isRefreshingSettings = true) }
             try {
                 val dir = effectiveDir()
