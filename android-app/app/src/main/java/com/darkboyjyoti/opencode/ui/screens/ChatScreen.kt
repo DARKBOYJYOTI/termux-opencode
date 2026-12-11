@@ -595,9 +595,33 @@ fun ChatScreen(
     var bottomDockHeightPx by remember { mutableIntStateOf(0) }
     val bottomDockHeightDp = with(density) { bottomDockHeightPx.toDp() }
     var baseCanvasHeightPx by remember(configuration.orientation) { mutableIntStateOf(0) }
-    var activeTurnUserOrdinal by remember(state.currentSession?.id) { mutableIntStateOf(-1) }
-    val activeTurnItemHeights = remember(state.currentSession?.id) { mutableStateMapOf<Int, Int>() }
-    var activeTurnTypingHeightPx by remember(state.currentSession?.id) { mutableIntStateOf(0) }
+    var activeTurnSessionId by remember { mutableStateOf(state.currentSession?.id) }
+    var activeTurnUserOrdinal by remember { mutableIntStateOf(-1) }
+    val activeTurnItemHeights = remember { mutableStateMapOf<Int, Int>() }
+    var activeTurnTypingHeightPx by remember { mutableIntStateOf(0) }
+    var activeExpandedGroupKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
+    var activeExpandedStepItemKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
+    var imePushedUpPx by remember(state.currentSession?.id) { mutableIntStateOf(0) }
+    var isWaitingImeCloseForSend by remember { mutableStateOf(false) }
+
+    // Preserve active turn when a brand-new chat transitions null -> ses_xxx,
+    // and only reset when switching to a different existing session or clearing to blank chat.
+    val curSidForTurn = state.currentSession?.id
+    LaunchedEffect(curSidForTurn, state.isBlankChat) {
+        if (state.isBlankChat && curSidForTurn == null) {
+            activeTurnSessionId = null
+            activeTurnUserOrdinal = -1
+            activeTurnItemHeights.clear()
+            activeTurnTypingHeightPx = 0
+        } else if (curSidForTurn != null && activeTurnSessionId != null && curSidForTurn != activeTurnSessionId) {
+            activeTurnSessionId = curSidForTurn
+            activeTurnUserOrdinal = -1
+            activeTurnItemHeights.clear()
+            activeTurnTypingHeightPx = 0
+        } else if (curSidForTurn != null && activeTurnSessionId == null) {
+            activeTurnSessionId = curSidForTurn
+        }
+    }
 
     var heroRefreshNonce by remember { mutableIntStateOf(0) }
     LaunchedEffect(state.settings.onlineHeroQuotes) {
@@ -1003,23 +1027,6 @@ fun ChatScreen(
                                 if (activeTurnUserOrdinal >= 0) userOrdinals.indexOf(activeTurnUserOrdinal) else -1
                             }
 
-                            // Claude-style Prompt-to-Top on Send:
-                            // Activates the fresh turn canvas and smoothly glides the new prompt to the TOP of the viewport.
-                            // Streaming NEVER auto-scrolls afterwards -> 100% reader control.
-                            LaunchedEffect(userSubmitNonce) {
-                                if (userSubmitNonce <= lastHandledSubmitNonce) return@LaunchedEffect
-                                lastHandledSubmitNonce = userSubmitNonce
-                                withFrameNanos { }
-                                val targetUserIdx = displayMessages.indexOfLast { it.type == "user" }
-                                if (targetUserIdx < 0) return@LaunchedEffect
-                                val targetOrdinal = userOrdinals.getOrNull(targetUserIdx) ?: -1
-                                activeTurnItemHeights.clear()
-                                activeTurnTypingHeightPx = 0
-                                activeTurnUserOrdinal = targetOrdinal
-                                withFrameNanos { }
-                                listState.animateScrollToItem(targetUserIdx, scrollOffset = 0)
-                            }
-
                             // Keyboard-absorbing canvas spacer:
                             // Reserves space below the active turn so the prompt can sit cleanly at scrollOffset = 0,
                             // absorbs IME height (0px jump on keyboard open/close), shrinks 1:1 as AI reply grows,
@@ -1043,11 +1050,66 @@ fun ChatScreen(
                                 }
                                 sum + (count - 1).coerceAtLeast(0) * itemSpacingPx
                             } else 0
-                            val canvasTailSpacerDp = if (activeTurnUserIndex >= 0 && baseCanvasHeightPx > 0) {
+                            val canvasTailSpacerPx = if (activeTurnUserIndex >= 0 && baseCanvasHeightPx > 0) {
                                 val targetCanvasPx = baseCanvasHeightPx - topPaddingPx - baseBottomPaddingPx - bottomDockHeightPx
-                                val remPx = (targetCanvasPx - activeTurnRealHeightPx - itemSpacingPx * 2 - imeBottomPx).coerceAtLeast(0)
-                                with(density) { remPx.toDp() }
-                            } else 0.dp
+                                (targetCanvasPx - activeTurnRealHeightPx - itemSpacingPx * 2 - imeBottomPx).coerceAtLeast(0)
+                            } else 0
+                            val canvasTailSpacerDp = with(density) { canvasTailSpacerPx.toDp() }
+
+                            // Claude-style Prompt-to-Top on Send:
+                            // Waits for any closing IME animation so the full-screen canvas spacer is active,
+                            // then smoothly glides the new prompt to the exact TOP (scrollOffset = 0).
+                            // Streaming NEVER auto-scrolls afterwards -> 100% reader control.
+                            LaunchedEffect(userSubmitNonce) {
+                                if (userSubmitNonce <= lastHandledSubmitNonce) return@LaunchedEffect
+                                lastHandledSubmitNonce = userSubmitNonce
+                                isWaitingImeCloseForSend = true
+                                imePushedUpPx = 0
+                                try {
+                                    withFrameNanos { }
+                                    val targetUserIdx = displayMessages.indexOfLast { it.type == "user" }
+                                    if (targetUserIdx < 0) return@LaunchedEffect
+                                    val targetOrdinal = userOrdinals.getOrNull(targetUserIdx) ?: -1
+                                    activeTurnItemHeights.clear()
+                                    activeTurnTypingHeightPx = 0
+                                    activeTurnUserOrdinal = targetOrdinal
+                                    if (imeBottomPx > 0) {
+                                        withTimeoutOrNull(360) {
+                                            androidx.compose.runtime.snapshotFlow { WindowInsets.ime.getBottom(density) }
+                                                .first { it == 0 }
+                                        }
+                                    }
+                                    withFrameNanos { }
+                                    listState.animateScrollToItem(targetUserIdx, scrollOffset = 0)
+                                } finally {
+                                    isWaitingImeCloseForSend = false
+                                }
+                            }
+
+                            // 1:1 frame-synced IME scroll compensation when no blank canvas spacer is absorbing the keyboard:
+                            // Prevents bottom messages from getting hidden behind the composer when keyboard opens.
+                            var prevImeForScroll by remember { mutableIntStateOf(imeBottomPx) }
+                            LaunchedEffect(imeBottomPx) {
+                                val delta = imeBottomPx - prevImeForScroll
+                                prevImeForScroll = imeBottomPx
+                                if (delta == 0 || isWaitingImeCloseForSend) return@LaunchedEffect
+                                if (delta > 0) {
+                                    if (canvasTailSpacerPx <= 0) {
+                                        val scrolled = listState.scrollBy(delta.toFloat()).toInt()
+                                        if (scrolled > 0) imePushedUpPx += scrolled
+                                    }
+                                } else {
+                                    if (imePushedUpPx > 0 && canvasTailSpacerPx <= 0) {
+                                        val pullBack = minOf(-delta, imePushedUpPx)
+                                        if (pullBack > 0) {
+                                            listState.scrollBy(-pullBack.toFloat())
+                                            imePushedUpPx = (imePushedUpPx - pullBack).coerceAtLeast(0)
+                                        }
+                                    } else if (imeBottomPx == 0) {
+                                        imePushedUpPx = 0
+                                    }
+                                }
+                            }
 
                             LazyColumn(
                                 state = listState,
@@ -1121,6 +1183,15 @@ fun ChatScreen(
                                                 vm.selectSession(sub)
                                             },
                                             onHeaderCollapsed = null,
+                                            expandedGroupKey = activeExpandedGroupKey,
+                                            onToggleGroup = { gKey ->
+                                                activeExpandedGroupKey = if (activeExpandedGroupKey == gKey) null else gKey
+                                                activeExpandedStepItemKey = null
+                                            },
+                                            expandedStepItemKey = activeExpandedStepItemKey,
+                                            onToggleStepItem = { iKey ->
+                                                activeExpandedStepItemKey = if (activeExpandedStepItemKey == iKey) null else iKey
+                                            },
                                             onRegenerate = if (
                                                 msg.type == "assistant" &&
                                                 index == displayMessages.lastIndex &&
@@ -3103,6 +3174,10 @@ private fun summarizeStepGroup(steps: List<ChatPart>): Pair<String, String?> {
 private fun InlineStepGroupRow(
     steps: List<ChatPart>,
     stateKey: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    expandedItemKey: String?,
+    onToggleItem: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val tools = remember(steps) { steps.filterIsInstance<ChatPart.ToolCall>() }
@@ -3110,7 +3185,7 @@ private fun InlineStepGroupRow(
     val hasError = remember(tools) { tools.any { it.status == "error" } }
     val isRunning = remember(tools) { tools.any { it.status == "running" || it.status == "streaming" } }
     val (summaryTitle, summaryBadge) = remember(steps) { summarizeStepGroup(steps) }
-    var expanded by remember(stateKey) { mutableStateOf(false) }
+
     val chevDeg by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
         animationSpec = tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing),
@@ -3122,7 +3197,7 @@ private fun InlineStepGroupRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
-                .clickable { expanded = !expanded }
+                .clickable { onToggle() }
                 .padding(vertical = 5.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -3219,10 +3294,19 @@ private fun InlineStepGroupRow(
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                steps.forEach { step ->
+                steps.forEachIndexed { idx, step ->
+                    val itemKey = "${stateKey}_item_$idx"
                     when (step) {
-                        is ChatPart.Reasoning -> InlineReasoningContent(step.text)
-                        is ChatPart.ToolCall -> ToolCallCard(step)
+                        is ChatPart.Reasoning -> InlineReasoningContent(
+                            text = step.text,
+                            expanded = expandedItemKey == itemKey,
+                            onToggle = { onToggleItem(itemKey) },
+                        )
+                        is ChatPart.ToolCall -> ToolCallCard(
+                            tool = step,
+                            expanded = expandedItemKey == itemKey,
+                            onToggle = { onToggleItem(itemKey) },
+                        )
                         else -> Unit
                     }
                 }
@@ -3240,6 +3324,10 @@ private fun MessageItem(
     models: List<com.darkboyjyoti.opencode.data.ModelInfo> = emptyList(),
     childSubagents: List<com.darkboyjyoti.opencode.data.SessionInfo> = emptyList(),
     onOpenSubagent: (com.darkboyjyoti.opencode.data.SessionInfo) -> Unit = {},
+    expandedGroupKey: String? = null,
+    onToggleGroup: (String) -> Unit = {},
+    expandedStepItemKey: String? = null,
+    onToggleStepItem: (String) -> Unit = {},
     onHeaderCollapsed: (() -> Unit)? = null,
     onRegenerate: (() -> Unit)? = null,
     onRetryError: (() -> Unit)? = null,
@@ -3693,8 +3781,9 @@ private fun MessageItem(
             val stepsHasError = failedTools.isNotEmpty()
             val stepsHasRunningTool = allSteps.filterIsInstance<ChatPart.ToolCall>().any { it.status == "running" || it.status == "streaming" }
             val stepsStateKey = msg.id
-            // Auto-expand disabled: always starts collapsed, expands cleanly only when user taps the header
-            var headerStepsExpanded by remember(stepsStateKey) { mutableStateOf(false) }
+            // Auto-expand disabled + single-open accordion across the chat
+            val headerGroupKey = "${stepsStateKey}_header"
+            val headerStepsExpanded = expandedGroupKey == headerGroupKey
             val headerChevDeg by animateFloatAsState(
                 targetValue = if (headerStepsExpanded) 90f else 0f,
                 animationSpec = tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
@@ -3748,7 +3837,7 @@ private fun MessageItem(
                             if (hasHeaderSteps) {
                                 Modifier.clickable {
                                     val nextExpanded = !headerStepsExpanded
-                                    headerStepsExpanded = nextExpanded
+                                    onToggleGroup(headerGroupKey)
                                     if (!nextExpanded) {
                                         onHeaderCollapsed?.invoke()
                                     }
@@ -3835,10 +3924,17 @@ private fun MessageItem(
                     segments.forEachIndexed { segIdx, seg ->
                         Spacer(Modifier.height(if (segIdx == 0) 6.dp else 10.dp))
                         when (seg) {
-                            is TurnSegment.Steps -> InlineStepGroupRow(
-                                steps = seg.steps,
-                                stateKey = "${msg.id}_seg_$segIdx",
-                            )
+                            is TurnSegment.Steps -> {
+                                val segKey = "${msg.id}_seg_$segIdx"
+                                InlineStepGroupRow(
+                                    steps = seg.steps,
+                                    stateKey = segKey,
+                                    expanded = expandedGroupKey == segKey,
+                                    onToggle = { onToggleGroup(segKey) },
+                                    expandedItemKey = expandedStepItemKey,
+                                    onToggleItem = onToggleStepItem,
+                                )
+                            }
                             is TurnSegment.Text -> MarkdownText(markdown = seg.text)
                         }
                     }
@@ -3871,10 +3967,19 @@ private fun MessageItem(
                                     .padding(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                allSteps.forEach { step ->
+                                allSteps.forEachIndexed { idx, step ->
+                                    val itemKey = "${headerGroupKey}_item_$idx"
                                     when (step) {
-                                        is ChatPart.Reasoning -> InlineReasoningContent(step.text)
-                                        is ChatPart.ToolCall -> ToolCallCard(step)
+                                        is ChatPart.Reasoning -> InlineReasoningContent(
+                                            text = step.text,
+                                            expanded = expandedStepItemKey == itemKey,
+                                            onToggle = { onToggleStepItem(itemKey) },
+                                        )
+                                        is ChatPart.ToolCall -> ToolCallCard(
+                                            tool = step,
+                                            expanded = expandedStepItemKey == itemKey,
+                                            onToggle = { onToggleStepItem(itemKey) },
+                                        )
                                         else -> Unit
                                     }
                                 }
@@ -4192,33 +4297,84 @@ private fun InfoMetricRow(label: String, value: String) {
 }
 
 @Composable
-private fun InlineReasoningContent(text: String) {
+private fun InlineReasoningContent(
+    text: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
+    val chevronDeg by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "reasoning_chev",
+    )
+    val previewLine = remember(text) {
+        text.trim().lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(colors.surface.copy(alpha = 0.55f))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.surfaceVariant)
+            .border(1.dp, colors.outline, RoundedCornerShape(12.dp)),
     ) {
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { onToggle() }
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(Icons.Rounded.Psychology, null, tint = colors.primary, modifier = Modifier.size(15.dp))
-            Text(
-                text = "Thinking",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.primary,
+            Icon(Icons.Rounded.Psychology, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Thinking",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                )
+                if (!expanded && previewLine.isNotBlank()) {
+                    Text(
+                        text = previewLine,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "Collapse" else "Expand",
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(18.dp).rotate(chevronDeg),
             )
         }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.onSurfaceVariant,
-        )
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(tween(150)) + expandVertically(
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                ),
+            ),
+            exit = fadeOut(tween(120)) + shrinkVertically(
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                ),
+            ),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+            )
+        }
     }
 }
 
@@ -4340,8 +4496,11 @@ private fun SubagentsStrip(
 }
 
 @Composable
-private fun ToolCallCard(tool: ChatPart.ToolCall) {
-    var expanded by remember { mutableStateOf(false) }
+private fun ToolCallCard(
+    tool: ChatPart.ToolCall,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val chevronDeg by animateFloatAsState(targetValue = if (expanded) 180f else 0f, animationSpec = tween(200), label = "tool_chev")
     val isRunning = tool.status == "running" || tool.status == "streaming"
@@ -4362,7 +4521,7 @@ private fun ToolCallCard(tool: ChatPart.ToolCall) {
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .clickable { expanded = !expanded }
+                .clickable { onToggle() }
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
