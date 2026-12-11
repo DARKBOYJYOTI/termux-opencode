@@ -808,7 +808,7 @@ internal fun buildSessionTree(sessions: List<SessionInfo>): List<SessionTreeNode
         val parsed = parsedById[s.id]
         if (parsed?.forkBadge != null) {
             val cleanLower = parsed.cleanTitle.trim().lowercase()
-            val sDir = s.location?.directory?.trim()?.trimEnd('/', '\')?.lowercase()
+            val sDir = s.location?.directory?.trim()?.trimEnd('/', '\\')?.lowercase()
             val candidates = sessions.filter { cand ->
                 cand.id != s.id &&
                     (parsedById[cand.id]?.cleanTitle?.trim()?.lowercase() == cleanLower)
@@ -817,7 +817,7 @@ internal fun buildSessionTree(sessions: List<SessionInfo>): List<SessionTreeNode
                 .filter { parsedById[it.id]?.forkBadge == null }
                 .sortedWith(
                     compareByDescending<SessionInfo> { cand ->
-                        val cDir = cand.location?.directory?.trim()?.trimEnd('/', '\')?.lowercase()
+                        val cDir = cand.location?.directory?.trim()?.trimEnd('/', '\\')?.lowercase()
                         if (!sDir.isNullOrBlank() && cDir == sDir) 1 else 0
                     }.thenByDescending { cand ->
                         if (cand.time.created <= s.time.created || s.time.created <= 0.0) 1 else 0
