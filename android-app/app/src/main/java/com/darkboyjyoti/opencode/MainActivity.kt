@@ -8,7 +8,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.activity.compose.PredictiveBackHandler
@@ -17,24 +16,25 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +45,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -192,7 +193,7 @@ class MainActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
             }
 
-            var predictiveBackProgress by remember { mutableFloatStateOf(0f) }
+            val predictiveBackProgress = remember { Animatable(0f) }
             val canPredictiveBack = drawerState.isOpen ||
                 (state.screen == AppScreen.CHAT && (!state.currentSession?.parentID.isNullOrBlank() || state.openedChatFromAllSessions)) ||
                 state.screen != AppScreen.CHAT
@@ -201,9 +202,10 @@ class MainActivity : ComponentActivity() {
                 try {
                     progress.collect { event ->
                         if (!drawerState.isOpen) {
-                            predictiveBackProgress = event.progress
+                            predictiveBackProgress.snapTo(event.progress)
                         }
                     }
+                    predictiveBackProgress.snapTo(0f)
                     when {
                         drawerState.isOpen -> scope.launch { drawerState.close() }
                         state.screen == AppScreen.CHAT && !state.currentSession?.parentID.isNullOrBlank() -> vm.returnToParentSession()
@@ -211,9 +213,13 @@ class MainActivity : ComponentActivity() {
                         state.screen != AppScreen.CHAT -> vm.navigateBack()
                     }
                 } catch (e: CancellationException) {
+                    scope.launch {
+                        predictiveBackProgress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(dampingRatio = 0.84f, stiffness = 480f),
+                        )
+                    }
                     throw e
-                } finally {
-                    predictiveBackProgress = 0f
                 }
             }
 
@@ -295,6 +301,9 @@ class MainActivity : ComponentActivity() {
                                 Unit
                             }
 
+                            val navDensity = LocalDensity.current
+                            var staticNavBarHeightPx by remember { mutableIntStateOf(0) }
+                            val consumedNavBottomDp = if (isPrimaryTab) with(navDensity) { staticNavBarHeightPx.toDp() } else 0.dp
                             Column(modifier = Modifier.fillMaxSize()) {
                                 val secondaryScreens = setOf(
                                     AppScreen.CONNECT,
@@ -302,15 +311,21 @@ class MainActivity : ComponentActivity() {
                                     AppScreen.FOLDERS,
                                     AppScreen.DIFF,
                                 )
-                                AnimatedContent(
-                                    targetState = state.screen,
+                                Box(
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxWidth()
+                                        .consumeWindowInsets(PaddingValues(bottom = consumedNavBottomDp)),
+                                ) {
+                                AnimatedContent(
+                                    targetState = state.screen,
+                                    modifier = Modifier
+                                        .fillMaxSize()
                                         .graphicsLayer {
-                                            if (predictiveBackProgress > 0f) {
-                                                val p = predictiveBackProgress.coerceIn(0f, 1f)
-                                                translationX = p * 48.dp.toPx()
+                                            val rawP = predictiveBackProgress.value
+                                            if (rawP > 0f) {
+                                                val p = rawP.coerceIn(0f, 1f)
+                                                translationX = p * 44.dp.toPx()
                                                 val sc = 1f - (p * 0.045f)
                                                 scaleX = sc
                                                 scaleY = sc
@@ -320,22 +335,33 @@ class MainActivity : ComponentActivity() {
                                     transitionSpec = {
                                         val openingSecondary = targetState in secondaryScreens && initialState !in secondaryScreens
                                         val closingSecondary = initialState in secondaryScreens && targetState !in secondaryScreens
+                                        val spatialSpring = spring<androidx.compose.ui.unit.IntOffset>(
+                                            dampingRatio = 0.92f,
+                                            stiffness = 420f,
+                                        )
+                                        val scaleSpring = spring<Float>(
+                                            dampingRatio = 0.92f,
+                                            stiffness = 460f,
+                                        )
                                         when {
                                             openingSecondary -> {
-                                                (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } +
-                                                    fadeIn(tween(220, easing = FastOutSlowInEasing))) togetherWith
-                                                    (slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 8 } +
-                                                        fadeOut(tween(160))) using SizeTransform(clip = false)
+                                                (slideInHorizontally(spatialSpring) { it / 6 } +
+                                                    fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                                                    scaleIn(scaleSpring, initialScale = 0.97f)) togetherWith
+                                                    (slideOutHorizontally(spatialSpring) { -it / 10 } +
+                                                        fadeOut(tween(140, easing = FastOutSlowInEasing))) using SizeTransform(clip = false)
                                             }
                                             closingSecondary -> {
-                                                (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 8 } +
-                                                    fadeIn(tween(200, easing = FastOutSlowInEasing))) togetherWith
-                                                    (slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 5 } +
-                                                        fadeOut(tween(150))) using SizeTransform(clip = false)
+                                                (slideInHorizontally(spatialSpring) { -it / 10 } +
+                                                    fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                                                    scaleIn(scaleSpring, initialScale = 0.97f)) togetherWith
+                                                    (slideOutHorizontally(spatialSpring) { it / 6 } +
+                                                        fadeOut(tween(140, easing = FastOutSlowInEasing))) using SizeTransform(clip = false)
                                             }
                                             else -> {
-                                                fadeIn(tween(150, easing = FastOutSlowInEasing)) togetherWith
-                                                    fadeOut(tween(90, easing = androidx.compose.animation.core.LinearEasing)) using
+                                                (fadeIn(tween(190, delayMillis = 30, easing = FastOutSlowInEasing)) +
+                                                    scaleIn(scaleSpring, initialScale = 0.98f)) togetherWith
+                                                    fadeOut(tween(105, easing = FastOutSlowInEasing)) using
                                                     SizeTransform(clip = false)
                                             }
                                         }
@@ -394,12 +420,21 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
 
-                                // Isolated BottomNavBar slot: reads WindowInsets.ime locally so IME frames NEVER recompose MainActivity/ChatScreen!
-                                BottomNavBarSlot(
-                                    visible = isPrimaryTab,
-                                    current = state.screen,
-                                    onNavigate = { vm.navigate(it) },
-                                )
+                                }
+
+                                // Static BottomNavBar (never hides/unhides or jumps on IME open/close)
+                                if (isPrimaryTab) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .onSizeChanged { staticNavBarHeightPx = it.height },
+                                    ) {
+                                        ClaudeBottomNavBar(
+                                            current = state.screen,
+                                            onNavigate = { vm.navigate(it) },
+                                        )
+                                    }
+                                }
                             }
 
                             SnackbarHost(
@@ -527,27 +562,4 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@androidx.compose.runtime.Composable
-private fun BottomNavBarSlot(
-    visible: Boolean,
-    current: AppScreen,
-    onNavigate: (AppScreen) -> Unit,
-) {
-    val density = LocalDensity.current
-    val imeThresholdPx = with(density) { 28.dp.roundToPx() }
-    val isKeyboardOpen = WindowInsets.ime.getBottom(density) > imeThresholdPx
-    val barSpring = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntSize>(
-        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
-    )
-    AnimatedVisibility(
-        visible = visible && !isKeyboardOpen,
-        enter = fadeIn(tween(140)) + androidx.compose.animation.expandVertically(barSpring),
-        exit = fadeOut(tween(90)) + androidx.compose.animation.shrinkVertically(barSpring),
-    ) {
-        ClaudeBottomNavBar(
-            current = current,
-            onNavigate = onNavigate,
-        )
-    }
-}
+

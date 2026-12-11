@@ -82,6 +82,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -901,8 +902,38 @@ internal fun PickerModalDialog(
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    val progress = remember { androidx.compose.animation.core.Animatable(0f) }
+    var isClosing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = androidx.compose.animation.core.spring(
+                dampingRatio = 0.86f,
+                stiffness = 460f,
+            ),
+        )
+    }
+
+    val animatedDismiss: () -> Unit = {
+        if (!isClosing) {
+            isClosing = true
+            scope.launch {
+                progress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = androidx.compose.animation.core.tween(
+                        durationMillis = 145,
+                        easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                    ),
+                )
+                onDismiss()
+            }
+        }
+    }
+
     androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = animatedDismiss,
         properties = androidx.compose.ui.window.DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
@@ -910,14 +941,15 @@ internal fun PickerModalDialog(
         ),
     ) {
         ConfigureEdgeToEdgeDialogWindow()
+        val p = progress.value.coerceIn(0f, 1.05f)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.52f))
+                .background(Color.Black.copy(alpha = 0.52f * p.coerceIn(0f, 1f)))
                 .clickable(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                     indication = null,
-                    onClick = { if (dismissOnClickOutside) onDismiss() },
+                    onClick = { if (dismissOnClickOutside) animatedDismiss() },
                 )
                 .statusBarsPadding()
                 .navigationBarsPadding()
@@ -931,6 +963,13 @@ internal fun PickerModalDialog(
                 modifier = Modifier
                     .fillMaxWidth(0.92f)
                     .heightIn(max = 600.dp)
+                    .graphicsLayer {
+                        val sc = 0.92f + (0.08f * p)
+                        scaleX = sc
+                        scaleY = sc
+                        alpha = p.coerceIn(0f, 1f)
+                        translationY = (1f - p.coerceIn(0f, 1f)) * 20.dp.toPx()
+                    }
                     .border(1.dp, colors.outline, RoundedCornerShape(24.dp))
                     .clickable(
                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
@@ -967,7 +1006,7 @@ internal fun PickerModalDialog(
                                 .size(32.dp)
                                 .clip(CircleShape)
                                 .background(colors.surfaceVariant)
-                                .clickable(onClick = onDismiss),
+                                .clickable(onClick = animatedDismiss),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(

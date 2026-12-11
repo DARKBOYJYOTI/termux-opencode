@@ -1455,24 +1455,14 @@ fun ChatScreen(
                     }
                 }
 
-                // Claude-style Floating Bottom Dock with soft translucent fade behind the dock
-                // (Agent chips and the Composer box themselves remain 100% solid & crisp)
+                // Solid opaque Bottom Dock (no transparent bleed-through behind agent chips or composer)
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .onSizeChanged { bottomDockHeightPx = it.height }
-                        .background(
-                            androidx.compose.ui.graphics.Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0.0f to Color.Transparent,
-                                    0.28f to colors.surface.copy(alpha = 0.72f),
-                                    0.65f to colors.surface.copy(alpha = 0.88f),
-                                    1.0f to colors.surface.copy(alpha = 0.94f),
-                                ),
-                            ),
-                        )
-                        .padding(top = 12.dp),
+                        .background(colors.background)
+                        .padding(top = 8.dp),
                 ) {
                 // Interactive Question / Form Modal Dialog with non-blocking Minimize pill
                 val activePendingForm = remember(state.pendingForms, state.currentSession?.id) {
@@ -2731,8 +2721,16 @@ fun ClaudeBottomNavBar(
             )
             val iconTint by androidx.compose.animation.animateColorAsState(
                 targetValue = if (active) colors.onSurface else colors.onSurfaceVariant,
-                animationSpec = tween(150, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                animationSpec = tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing),
                 label = "nav_icon_tint",
+            )
+            val iconScale by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (active) 1.04f else 0.94f,
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = 0.72f,
+                    stiffness = 480f,
+                ),
+                label = "nav_icon_scale",
             )
             Box(
                 modifier = Modifier
@@ -2746,7 +2744,12 @@ fun ClaudeBottomNavBar(
                     imageVector = tab.icon,
                     contentDescription = tab.desc,
                     tint = iconTint,
-                    modifier = Modifier.size(23.dp),
+                    modifier = Modifier
+                        .size(23.dp)
+                        .graphicsLayer {
+                            scaleX = iconScale
+                            scaleY = iconScale
+                        },
                 )
             }
         }
