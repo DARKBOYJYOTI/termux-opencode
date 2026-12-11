@@ -863,7 +863,7 @@ private fun rememberConsumeVerticalScroll(): androidx.compose.ui.input.nestedscr
 }
 
 @Composable
-internal fun ConfigureEdgeToEdgeDialogWindow() {
+internal fun ConfigureEdgeToEdgeDialogWindow(dimAmount: Float = 0.55f) {
     val view = androidx.compose.ui.platform.LocalView.current
     androidx.compose.runtime.SideEffect {
         val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window ?: return@SideEffect
@@ -874,8 +874,8 @@ internal fun ConfigureEdgeToEdgeDialogWindow() {
             android.view.ViewGroup.LayoutParams.MATCH_PARENT,
         )
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-        window.setDimAmount(0f)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        window.setDimAmount(dimAmount.coerceIn(0f, 1f))
         @Suppress("DEPRECATION")
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         @Suppress("DEPRECATION")
@@ -954,12 +954,11 @@ internal fun PickerModalDialog(
             dismissOnClickOutside = dismissOnClickOutside,
         ),
     ) {
-        ConfigureEdgeToEdgeDialogWindow()
         val p = progress.value.coerceIn(0f, 1.05f)
+        ConfigureEdgeToEdgeDialogWindow(dimAmount = 0.55f * p.coerceIn(0f, 1f))
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.52f * p.coerceIn(0f, 1f)))
                 .clickable(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                     indication = null,
