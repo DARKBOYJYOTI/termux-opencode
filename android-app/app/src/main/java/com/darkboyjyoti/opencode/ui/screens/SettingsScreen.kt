@@ -72,6 +72,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,8 +89,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -130,17 +131,23 @@ fun SettingsScreen(
 
     var activeSubPage by rememberSaveable { mutableStateOf<SettingsSubPage?>(null) }
     val hubScrollState = rememberScrollState()
-    var subPageBackProgress by remember { mutableFloatStateOf(0f) }
+    val subPageScope = rememberCoroutineScope()
+    val subPageBackProgress = remember { androidx.compose.animation.core.Animatable(0f) }
     PredictiveBackHandler(enabled = activeSubPage != null) { progress ->
         try {
             progress.collect { event ->
-                subPageBackProgress = event.progress
+                subPageBackProgress.snapTo(event.progress)
             }
+            subPageBackProgress.snapTo(0f)
             activeSubPage = null
         } catch (e: CancellationException) {
+            subPageScope.launch {
+                subPageBackProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.84f, stiffness = 480f),
+                )
+            }
             throw e
-        } finally {
-            subPageBackProgress = 0f
         }
     }
 
@@ -292,9 +299,10 @@ fun SettingsScreen(
                         .weight(1f)
                         .fillMaxWidth()
                         .graphicsLayer {
-                            if (subPageBackProgress > 0f && activeSubPage != null) {
-                                val p = subPageBackProgress.coerceIn(0f, 1f)
-                                translationX = p * 56.dp.toPx()
+                            val rawP = subPageBackProgress.value
+                            if (rawP > 0f && activeSubPage != null) {
+                                val p = rawP.coerceIn(0f, 1f)
+                                translationX = p * 48.dp.toPx()
                                 val sc = 1f - (p * 0.04f)
                                 scaleX = sc
                                 scaleY = sc
@@ -303,15 +311,19 @@ fun SettingsScreen(
                         },
                         transitionSpec = {
                             val isOpening = targetState != null && initialState == null
-                            val enter = fadeIn(tween(durationMillis = 210, delayMillis = 90, easing = m3EmphasizedEasing)) +
-                                slideInHorizontally(tween(durationMillis = 300, easing = m3EmphasizedEasing)) {
+                            val spatialSpring = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntOffset>(
+                                dampingRatio = 0.92f,
+                                stiffness = 430f,
+                            )
+                            val enter = fadeIn(tween(durationMillis = 200, delayMillis = 45, easing = m3EmphasizedEasing)) +
+                                slideInHorizontally(spatialSpring) {
                                     if (isOpening) sharedAxisOffsetPx else -sharedAxisOffsetPx
                                 }
-                            val exit = fadeOut(tween(durationMillis = 90, easing = m3AccelEasing)) +
-                                slideOutHorizontally(tween(durationMillis = 300, easing = m3EmphasizedEasing)) {
+                            val exit = fadeOut(tween(durationMillis = 100, easing = m3AccelEasing)) +
+                                slideOutHorizontally(spatialSpring) {
                                     if (isOpening) -sharedAxisOffsetPx else sharedAxisOffsetPx
                                 }
-                            enter.togetherWith(exit).using(SizeTransform(clip = true))
+                            enter.togetherWith(exit).using(SizeTransform(clip = false))
                         },
                         label = "settings_subpage",
                     ) { page ->

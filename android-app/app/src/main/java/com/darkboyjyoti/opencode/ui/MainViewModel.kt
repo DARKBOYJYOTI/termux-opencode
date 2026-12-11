@@ -79,6 +79,7 @@ enum class SetupStep {
 data class AppUiState(
     val screen: AppScreen = AppScreen.CHAT,
     val previousScreen: AppScreen = AppScreen.CHAT,
+    val screenBackStack: List<AppScreen> = emptyList(),
     val connection: ConnectionState = ConnectionState.DISCONNECTED,
     val serverInfo: ServerInfo? = null,
     val settings: UserSettings = UserSettings(),
@@ -583,18 +584,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val primaryTabScreens = setOf(
+        AppScreen.CHAT,
+        AppScreen.MCPS,
+        AppScreen.SKILLS,
+        AppScreen.TERMINAL,
+        AppScreen.SETTINGS,
+    )
+
     fun navigateBack() {
-        val target = _state.value.previousScreen.takeIf { it != _state.value.screen } ?: AppScreen.CHAT
-        navigate(target)
+        val cur = _state.value
+        val stack = cur.screenBackStack
+        val target = stack.lastOrNull() ?: AppScreen.CHAT
+        val remaining = if (stack.isNotEmpty()) stack.dropLast(1) else emptyList()
+        _state.update {
+            it.copy(
+                screen = target,
+                screenBackStack = if (target == AppScreen.CHAT) emptyList() else remaining,
+                previousScreen = remaining.lastOrNull() ?: AppScreen.CHAT,
+            )
+        }
+        onScreenEntered(target)
     }
 
     fun navigate(screen: AppScreen) {
-        _state.update {
-            it.copy(
-                previousScreen = if (screen != it.screen) it.screen else it.previousScreen,
+        _state.update { cur ->
+            if (cur.screen == screen) return@update cur
+            val nextStack = when {
+                screen == AppScreen.CHAT -> emptyList()
+                screen in primaryTabScreens -> listOf(AppScreen.CHAT)
+                else -> cur.screenBackStack.filterNot { it == screen } + cur.screen
+            }
+            cur.copy(
+                previousScreen = nextStack.lastOrNull() ?: AppScreen.CHAT,
+                screenBackStack = nextStack,
                 screen = screen,
             )
         }
+        onScreenEntered(screen)
+    }
+
+    private fun onScreenEntered(screen: AppScreen) {
         val st = _state.value
         when (screen) {
             AppScreen.MCPS -> if (st.mcpServers.isEmpty()) refreshMcps()
@@ -610,8 +640,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun navigateBackFromTerminal() {
-        val target = _state.value.previousScreen.takeIf { it != AppScreen.TERMINAL } ?: AppScreen.CHAT
-        navigate(target)
+        navigateBack()
     }
 
     fun dismissToast() = _state.update { it.copy(toastMessage = null) }
