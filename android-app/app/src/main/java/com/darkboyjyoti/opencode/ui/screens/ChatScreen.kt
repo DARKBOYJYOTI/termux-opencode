@@ -160,6 +160,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -1136,6 +1137,63 @@ fun ChatScreen(
                                     }
                             }
 
+                            // Prevent user drag/fling from scrolling past real message content (chat_bottom_anchor)
+                            // into the blank canvasTailSpacerDp while AI is streaming or prompt-to-top is active.
+                            val bottomClampNestedScroll = remember(listState) {
+                                object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+                                    override fun onPreScroll(
+                                        available: androidx.compose.ui.geometry.Offset,
+                                        source: androidx.compose.ui.input.nestedscroll.NestedScrollSource,
+                                    ): androidx.compose.ui.geometry.Offset {
+                                        if (available.y >= 0f) return androidx.compose.ui.geometry.Offset.Zero
+                                        val info = listState.layoutInfo
+                                        val total = info.totalItemsCount
+                                        if (total <= 1) return androidx.compose.ui.geometry.Offset.Zero
+                                        val sentinelIdx = (total - 2).coerceAtLeast(0)
+                                        val contentEnd = info.viewportEndOffset - info.afterContentPadding
+                                        val sentinelVisible = info.visibleItemsInfo.find { it.index == sentinelIdx }
+                                        if (sentinelVisible != null) {
+                                            val remainingPx = (sentinelVisible.offset + sentinelVisible.size) - contentEnd
+                                            if (remainingPx <= 0) {
+                                                return androidx.compose.ui.geometry.Offset(0f, available.y)
+                                            }
+                                            if (available.y < -remainingPx) {
+                                                return androidx.compose.ui.geometry.Offset(0f, available.y + remainingPx)
+                                            }
+                                            return androidx.compose.ui.geometry.Offset.Zero
+                                        }
+                                        val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return androidx.compose.ui.geometry.Offset.Zero
+                                        return if (lastVisible.index >= sentinelIdx) {
+                                            androidx.compose.ui.geometry.Offset(0f, available.y)
+                                        } else {
+                                            androidx.compose.ui.geometry.Offset.Zero
+                                        }
+                                    }
+
+                                    override suspend fun onPreFling(
+                                        available: androidx.compose.ui.unit.Velocity,
+                                    ): androidx.compose.ui.unit.Velocity {
+                                        if (available.y >= 0f) return androidx.compose.ui.unit.Velocity.Zero
+                                        val info = listState.layoutInfo
+                                        val total = info.totalItemsCount
+                                        if (total <= 1) return androidx.compose.ui.unit.Velocity.Zero
+                                        val sentinelIdx = (total - 2).coerceAtLeast(0)
+                                        val contentEnd = info.viewportEndOffset - info.afterContentPadding
+                                        val sentinelVisible = info.visibleItemsInfo.find { it.index == sentinelIdx }
+                                        val atOrPastBottom = if (sentinelVisible != null) {
+                                            (sentinelVisible.offset + sentinelVisible.size) - contentEnd <= 0
+                                        } else {
+                                            (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= sentinelIdx
+                                        }
+                                        return if (atOrPastBottom) {
+                                            androidx.compose.ui.unit.Velocity(0f, available.y)
+                                        } else {
+                                            androidx.compose.ui.unit.Velocity.Zero
+                                        }
+                                    }
+                                }
+                            }
+
                             LazyColumn(
                                 state = listState,
                                 contentPadding = PaddingValues(
@@ -1147,6 +1205,7 @@ fun ChatScreen(
                                 verticalArrangement = Arrangement.spacedBy(CHAT_LIST_ITEM_SPACING),
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .nestedScroll(bottomClampNestedScroll)
                                     .onSizeChanged { sz ->
                                         if (listViewportHeightPx != sz.height) {
                                             listViewportHeightPx = sz.height

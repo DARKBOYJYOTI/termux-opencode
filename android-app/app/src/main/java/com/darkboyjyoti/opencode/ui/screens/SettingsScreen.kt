@@ -78,6 +78,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -566,8 +567,8 @@ fun SettingsScreen(
                                             enabled = !isEngineStarting,
                                             modifier = Modifier.weight(1f),
                                             colors = ButtonDefaults.buttonColors(
-                                                containerColor = if (isEngineConnected) colors.secondaryContainer else colors.primary,
-                                                contentColor = if (isEngineConnected) colors.onSurface else colors.onPrimary,
+                                                containerColor = if (colors.background.luminance() < 0.5f) Color.White else Color.Black,
+                                                contentColor = if (colors.background.luminance() < 0.5f) Color.Black else Color.White,
                                             ),
                                         ) {
                                             if (isEngineStarting) {
