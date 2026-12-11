@@ -1057,10 +1057,24 @@ fun SettingsScreen(
                             }
                         } // end MEMORY
 
-                        // ── Inline Debian Environment Controls (no nested modal indirection) ──
+                        // ── Inline Debian Environment Controls (clean single-option layout) ──
                         if (page == SettingsSubPage.DEBIAN) {
+                            LaunchedEffect(Unit) {
+                                vm.checkStandaloneOpenCodeUpdate(force = false)
+                            }
                             val env = state.standaloneEnv
                             val envReady = env.isBootstrapped && env.isOpenCodeInstalled
+                            val isDarkTheme = colors.background.luminance() < 0.5f
+                            val primaryActionEnabled = !envReady || (!state.isCheckingStandaloneUpdate && state.hasStandaloneOpenCodeUpgrade)
+                            val primaryActionLabel = when {
+                                !envReady -> "Install"
+                                state.isCheckingStandaloneUpdate -> "Checking for updates..."
+                                state.hasStandaloneOpenCodeUpgrade -> if (state.latestStandaloneOpenCodeVersion.isNotBlank()) {
+                                    "Upgrade to v${state.latestStandaloneOpenCodeVersion}"
+                                } else "Upgrade"
+                                else -> "Up to date"
+                            }
+
                             Surface(
                                 color = colors.surfaceVariant,
                                 shape = RoundedCornerShape(18.dp),
@@ -1100,8 +1114,10 @@ fun SettingsScreen(
                                             Text(
                                                 text = when {
                                                     state.standaloneBusy -> state.standaloneStepText.ifBlank { "Setting up..." }
+                                                    envReady && state.hasStandaloneOpenCodeUpgrade && state.latestStandaloneOpenCodeVersion.isNotBlank() ->
+                                                        "Update available: v${state.latestStandaloneOpenCodeVersion} • ${env.diskUsageMb} MB"
                                                     envReady -> "${env.diskUsageMb} MB • /root accessible via Files app"
-                                                    else -> "Not installed — tap Set Up to bootstrap Debian + OpenCode"
+                                                    else -> "Not installed — tap Install to set up Debian + OpenCode"
                                                 },
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = colors.onSurfaceVariant,
@@ -1138,22 +1154,44 @@ fun SettingsScreen(
                                                     .clip(RoundedCornerShape(6.dp)),
                                             )
                                         }
-                                    } else if (!envReady) {
+                                    } else {
+                                        // 1. Primary Install / Upgrade / Up-to-date action (high-contrast white/black, grayed out when up to date)
                                         Button(
-                                            onClick = { showLocalEnvModal = true },
+                                            onClick = {
+                                                if (!envReady) showLocalEnvModal = true
+                                                else vm.updateStandaloneOpenCode()
+                                            },
+                                            enabled = primaryActionEnabled,
                                             modifier = Modifier.fillMaxWidth(),
                                             shape = RoundedCornerShape(14.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (isDarkTheme) Color.White else Color.Black,
+                                                contentColor = if (isDarkTheme) Color.Black else Color.White,
+                                                disabledContainerColor = colors.onSurface.copy(alpha = 0.12f),
+                                                disabledContentColor = colors.onSurface.copy(alpha = 0.42f),
+                                            ),
                                         ) {
-                                            Text("Set Up Debian Environment")
+                                            Text(
+                                                text = primaryActionLabel,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
-                                    } else {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                            FilledTonalButton(
-                                                onClick = { vm.updateStandaloneOpenCode() },
-                                                modifier = Modifier.weight(1f),
+
+                                        if (envReady) {
+                                            // Single-option management actions (one clear full-width item per row)
+                                            OutlinedButton(
+                                                onClick = { vm.checkStandaloneOpenCodeUpdate(force = true) },
+                                                enabled = !state.isCheckingStandaloneUpdate,
+                                                modifier = Modifier.fillMaxWidth(),
                                                 shape = RoundedCornerShape(12.dp),
                                             ) {
-                                                Text("Update OpenCode", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(
+                                                    if (state.isCheckingStandaloneUpdate) "Checking for Updates..." else "Check for Updates",
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
                                             }
                                             OutlinedButton(
                                                 onClick = {
@@ -1168,38 +1206,36 @@ fun SettingsScreen(
                                                     }
                                                     vm.setupStandaloneStorage()
                                                 },
-                                                modifier = Modifier.weight(1f),
+                                                modifier = Modifier.fillMaxWidth(),
                                                 shape = RoundedCornerShape(12.dp),
                                             ) {
                                                 Text(
-                                                    if (env.hasAllFilesAccess && env.isStorageLinked) "Storage Linked" else "Link Storage",
+                                                    if (env.hasAllFilesAccess && env.isStorageLinked) "Storage Linked (/sdcard)" else "Link Storage (/sdcard)",
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
-                                        }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                             OutlinedButton(
                                                 onClick = { vm.installStandalonePackages(listOf("python3", "python3-pip", "nodejs", "npm")) },
-                                                modifier = Modifier.weight(1f),
+                                                modifier = Modifier.fillMaxWidth(),
                                                 shape = RoundedCornerShape(12.dp),
                                             ) {
-                                                Text("Install Py / Node", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("Install Python & Node.js", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                             OutlinedButton(
                                                 onClick = { confirmRemoveEnv = true },
-                                                modifier = Modifier.weight(1f),
+                                                modifier = Modifier.fillMaxWidth(),
                                                 shape = RoundedCornerShape(12.dp),
                                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralError),
                                             ) {
-                                                Text("Remove Env", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("Remove Debian Environment", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
+                                            Text(
+                                                text = "Debian home (/root) is directly accessible from Android's Files app under OpenCode.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.onSurfaceVariant,
+                                            )
                                         }
-                                        Text(
-                                            text = "Debian home (/root) is directly accessible from Android's Files app under OpenCode.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.onSurfaceVariant,
-                                        )
                                         if (state.standaloneLogs.isNotEmpty()) {
                                             Surface(
                                                 color = colors.background,

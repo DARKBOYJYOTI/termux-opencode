@@ -144,6 +144,9 @@ data class AppUiState(
     val standaloneStepText: String = "",
     val standaloneProgress: Float = 0f,
     val standaloneLogs: List<String> = emptyList(),
+    val latestStandaloneOpenCodeVersion: String = "",
+    val hasStandaloneOpenCodeUpgrade: Boolean = false,
+    val isCheckingStandaloneUpdate: Boolean = false,
     val toastMessage: String? = null,
     val errorMessage: String? = null,
 ) {
@@ -946,6 +949,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun checkStandaloneOpenCodeUpdate(force: Boolean = false) {
+        val cur = _state.value
+        if (cur.isCheckingStandaloneUpdate || cur.standaloneBusy) return
+        if (!force && cur.latestStandaloneOpenCodeVersion.isNotBlank() && cur.standaloneEnv.isBootstrapped) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.update { it.copy(isCheckingStandaloneUpdate = true) }
+            val env = runCatching { standaloneRuntime.inspectStatus() }.getOrElse { cur.standaloneEnv }
+            val envReady = env.isBootstrapped && env.isOpenCodeInstalled
+            var latestVer = _state.value.latestStandaloneOpenCodeVersion
+            if (envReady) {
+                runCatching {
+                    val client = okhttp3.OkHttpClient.Builder()
+                        .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                        .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                        .build()
+                    val req = okhttp3.Request.Builder()
+                        .url("https://api.github.com/repos/anomalyco/opencode/releases/latest")
+                        .header("Accept", "application/vnd.github+json")
+                        .header("User-Agent", "OpenCode-Android")
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val obj = org.json.JSONObject(resp.body?.string().orEmpty())
+                            val tag = obj.optString("tag_name", "").trim().removePrefix("v")
+                            if (tag.isNotBlank()) latestVer = tag
+                        }
+                    }
+                }
+            }
+            val installedVer = env.openCodeVersion.trim().removePrefix("v")
+            val upgradeAvailable = envReady &&
+                latestVer.isNotBlank() &&
+                installedVer.isNotBlank() &&
+                isStandaloneSemverNewer(latestVer, installedVer)
+            _state.update {
+                it.copy(
+                    standaloneEnv = env,
+                    standaloneEngineRunning = com.darkboyjyoti.opencode.data.StandaloneEngineService.isRunning.value,
+                    latestStandaloneOpenCodeVersion = latestVer,
+                    hasStandaloneOpenCodeUpgrade = upgradeAvailable,
+                    isCheckingStandaloneUpdate = false,
+                )
+            }
+        }
+    }
+
+    private fun isStandaloneSemverNewer(candidate: String, current: String): Boolean {
+        val cParts = candidate.removePrefix("v").substringBefore("-").split(".").mapNotNull { it.toIntOrNull() }
+        val curParts = current.removePrefix("v").substringBefore("-").split(".").mapNotNull { it.toIntOrNull() }
+        if (cParts.isEmpty() || curParts.isEmpty()) return false
+        val len = maxOf(cParts.size, curParts.size)
+        for (i in 0 until len) {
+            val a = cParts.getOrElse(i) { 0 }
+            val b = curParts.getOrElse(i) { 0 }
+            if (a != b) return a > b
+        }
+        return false
+    }
+
     fun setupStandaloneEnvironment(selectedPackages: List<String>) {
         if (_state.value.standaloneBusy) return
         standaloneSetupJob?.cancel()
@@ -1027,6 +1089,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         standaloneBusy = false,
                         standaloneProgress = 1f,
                         standaloneStepText = "Updated to OpenCode $ver",
+                        latestStandaloneOpenCodeVersion = env.openCodeVersion.ifBlank { ver }.removePrefix("v"),
+                        hasStandaloneOpenCodeUpgrade = false,
                         toastMessage = "OpenCode updated to $ver",
                     )
                 }
