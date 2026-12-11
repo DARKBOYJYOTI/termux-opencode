@@ -220,7 +220,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 private val CHAT_LIST_TOP_PADDING = 16.dp
 private val CHAT_LIST_ITEM_SPACING = 20.dp
 private val CHAT_LIST_BASE_BOTTOM_PADDING = 14.dp
-private val CHAT_BOTTOM_SNAP_THRESHOLD = 84.dp
+private val CHAT_BOTTOM_SNAP_THRESHOLD = 56.dp
 private val SKILL_MENTION_REGEX = Regex("(?:^|\\s)@([^\\s@]*)$")
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -640,6 +640,8 @@ fun ChatScreen(
     }
     val showScrollDownArrow = scrollArrowVisible && !isAtBottom
 
+    // Claude / industry-standard zero-jitter bottom scroll using the 1.dp bottom sentinel item.
+    // NEVER calls scrollToItem on a tall assistant message (which causes top-of-message bounce!).
     suspend fun scrollToAbsoluteBottom(animate: Boolean = false) {
         var info = listState.layoutInfo
         if (info.totalItemsCount <= 0) {
@@ -650,34 +652,27 @@ fun ChatScreen(
         }
         val total = info.totalItemsCount
         if (total <= 0) return
-        val lastIdx = total - 1
+        val sentinelIdx = total - 1
+        val contentEnd = info.viewportEndOffset - info.afterContentPadding
+        val sentinelVisible = info.visibleItemsInfo.find { it.index == sentinelIdx }
+        if (sentinelVisible != null) {
+            val remainingPx = (sentinelVisible.offset + sentinelVisible.size) - contentEnd
+            if (remainingPx > 2) {
+                if (animate) listState.animateScrollBy(remainingPx.toFloat())
+                else listState.scrollBy(remainingPx.toFloat())
+            }
+            return
+        }
         if (animate) {
-            val lastVisible = info.visibleItemsInfo.find { it.index == lastIdx }
-            if (lastVisible != null) {
-                val contentEnd = info.viewportEndOffset - info.afterContentPadding
-                val remainingPx = (lastVisible.offset + lastVisible.size) - contentEnd
-                if (remainingPx > 0) {
-                    listState.animateScrollBy(remainingPx.toFloat())
-                }
-            } else {
-                listState.animateScrollToItem(lastIdx, scrollOffset = 0)
-                val after = listState.layoutInfo
-                val lv = after.visibleItemsInfo.find { it.index == lastIdx }
-                if (lv != null) {
-                    val rem = (lv.offset + lv.size) - (after.viewportEndOffset - after.afterContentPadding)
-                    if (rem > 0) listState.animateScrollBy(rem.toFloat())
-                }
-            }
+            listState.animateScrollToItem(sentinelIdx, scrollOffset = 0)
         } else {
-            listState.scrollToItem(lastIdx, scrollOffset = 0)
-            // Deterministic 1-frame Compose layout sync so lastIdx is measured before fine-adjusting
-            withFrameNanos { }
-            val after = listState.layoutInfo
-            val lv = after.visibleItemsInfo.find { it.index == lastIdx }
-            if (lv != null) {
-                val rem = (lv.offset + lv.size) - (after.viewportEndOffset - after.afterContentPadding)
-                if (rem > 0) listState.scrollBy(rem.toFloat())
-            }
+            listState.scrollToItem(sentinelIdx, scrollOffset = 0)
+        }
+        val after = listState.layoutInfo
+        val sv = after.visibleItemsInfo.find { it.index == sentinelIdx }
+        if (sv != null) {
+            val rem = (sv.offset + sv.size) - (after.viewportEndOffset - after.afterContentPadding)
+            if (rem > 2) listState.scrollBy(rem.toFloat())
         }
     }
 
@@ -1020,6 +1015,7 @@ fun ChatScreen(
                             }
 
                             // Smoothly follow new messages / streaming tokens ONLY while user is pinned at bottom
+                            // Uses delta-only scrollBy against the 1.dp sentinel -> zero bounce, zero flicker
                             LaunchedEffect(
                                 displayMessages.size,
                                 showTypingIndicator,
@@ -1027,6 +1023,20 @@ fun ChatScreen(
                                 pacedStreamingReasoning.length,
                             ) {
                                 if (initialHistorySynced && userPinnedToBottom && !listState.isScrollInProgress) {
+                                    withFrameNanos { }
+                                    if (userPinnedToBottom && !listState.isScrollInProgress) {
+                                        scrollToAbsoluteBottom(animate = false)
+                                    }
+                                }
+                            }
+
+                            // Keep latest message visible above keyboard when IME opens (only if already pinned at bottom)
+                            val imeBottomPx = WindowInsets.ime.getBottom(density)
+                            var prevImeBottomPx by remember { mutableIntStateOf(0) }
+                            LaunchedEffect(imeBottomPx) {
+                                val grew = imeBottomPx > prevImeBottomPx
+                                prevImeBottomPx = imeBottomPx
+                                if (grew && initialHistorySynced && userPinnedToBottom && !listState.isScrollInProgress) {
                                     scrollToAbsoluteBottom(animate = false)
                                 }
                             }
@@ -1112,6 +1122,9 @@ fun ChatScreen(
                                             TypingIndicatorRow(agent = liveAgent, modelId = state.resolvedModelLabel)
                                         }
                                     }
+                                }
+                                item(key = "chat_bottom_anchor", contentType = "bottom_anchor") {
+                                    Spacer(Modifier.height(1.dp))
                                 }
                             }
 
