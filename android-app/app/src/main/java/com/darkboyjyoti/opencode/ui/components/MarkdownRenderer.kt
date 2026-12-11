@@ -48,6 +48,7 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
@@ -487,7 +488,7 @@ private fun MarkdownBlockItem(block: MdBlock) {
             }
             Text(
                 text = styled,
-                style = style,
+                style = style.copy(lineBreak = LineBreak.Heading),
                 fontWeight = FontWeight.SemiBold,
                 color = colors.onSurface,
             )
@@ -507,7 +508,7 @@ private fun MarkdownBlockItem(block: MdBlock) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = (block.indent * 14).dp),
+                                .padding(start = (4 + block.indent * 14).dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
@@ -519,7 +520,7 @@ private fun MarkdownBlockItem(block: MdBlock) {
                             )
                             Text(
                                 text = styled,
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = MaterialTheme.typography.bodyLarge.copy(lineBreak = LineBreak.Paragraph),
                                 color = colors.onSurface,
                                 modifier = Modifier.weight(1f),
                             )
@@ -537,7 +538,7 @@ private fun MarkdownBlockItem(block: MdBlock) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = (block.indent * 14).dp),
+                                .padding(start = (4 + block.indent * 14).dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
@@ -549,7 +550,7 @@ private fun MarkdownBlockItem(block: MdBlock) {
                             )
                             Text(
                                 text = styled,
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = MaterialTheme.typography.bodyLarge.copy(lineBreak = LineBreak.Paragraph),
                                 color = colors.onSurface,
                                 modifier = Modifier.weight(1f),
                             )
@@ -579,7 +580,7 @@ private fun MarkdownBlockItem(block: MdBlock) {
                             )
                             Text(
                                 text = styled,
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodyMedium.copy(lineBreak = LineBreak.Paragraph),
                                 color = colors.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
                             )
@@ -596,7 +597,7 @@ private fun MarkdownBlockItem(block: MdBlock) {
                         }
                         Text(
                             text = styled,
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = MaterialTheme.typography.bodyLarge.copy(lineBreak = LineBreak.Paragraph),
                             color = colors.onSurface,
                         )
                     }

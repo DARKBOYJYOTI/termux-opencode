@@ -1316,7 +1316,7 @@ fun ChatScreen(
                                             is ChatListRow.AssistantMdBlock -> {
                                                 com.darkboyjyoti.opencode.ui.components.MarkdownLazyBlock(
                                                     block = row.block,
-                                                    modifier = Modifier.padding(horizontal = 2.dp),
+                                                    modifier = Modifier.padding(horizontal = 4.dp),
                                                 )
                                             }
                                             is ChatListRow.AssistantFooter -> {
@@ -4560,7 +4560,7 @@ private fun AssistantMessageHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 2.dp),
+            .padding(horizontal = 4.dp),
     ) {
         Row(
             modifier = Modifier
@@ -4718,7 +4718,7 @@ private fun AssistantMessageFooter(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 2.dp),
+            .padding(horizontal = 4.dp),
     ) {
         if (!msg.warningText.isNullOrBlank()) {
             InlineWarningBanner(msg.warningText)
