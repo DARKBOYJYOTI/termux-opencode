@@ -2513,7 +2513,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val dir = effectiveDir()
                 val list = runCatching { api.listMcpServers(dir) }.getOrDefault(emptyList())
                 val res = runCatching { api.listMcpResources(dir) }.getOrDefault(emptyList())
-
+                val remaining = 1_000L - (System.currentTimeMillis() - startedAt)
+                if (remaining > 0L) delay(remaining)
                 _state.update { it.copy(mcpServers = list, mcpResources = res) }
             } finally {
                 _state.update { it.copy(isRefreshingMcps = false) }
@@ -2591,8 +2592,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val raw = runCatching { api.getConfigRaw(dir) }.getOrDefault("Server offline")
                 val integrations = runCatching { api.listIntegrations(dir) }.getOrDefault(emptyList())
                 val savedPerms = runCatching { api.listSavedPermissions() }.getOrDefault(emptyList())
-                val remaining = 1_000L - (System.currentTimeMillis() - startedAt)
-                if (remaining > 0L) delay(remaining)
                 _state.update {
                     it.copy(
                         rawConfigJson = raw,
