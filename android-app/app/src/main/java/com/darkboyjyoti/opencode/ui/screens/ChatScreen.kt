@@ -300,26 +300,6 @@ fun ChatScreen(
         }
     }
 
-    // Track window pause/resume so minimizing & reopening with keyboard open never triggers spurious scrollBy
-    val chatLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    var ignoreImeScrollForResume by remember { mutableStateOf(false) }
-    DisposableEffect(chatLifecycleOwner) {
-        val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
-            when (ev) {
-                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> ignoreImeScrollForResume = true
-                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
-                    scope.launch {
-                        delay(180)
-                        ignoreImeScrollForResume = false
-                    }
-                }
-                else -> Unit
-            }
-        }
-        chatLifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { chatLifecycleOwner.lifecycle.removeObserver(obs) }
-    }
-
     // Consume @skill inserts triggered from the Skills screen
     LaunchedEffect(state.pendingComposerInsert) {
         val insert = state.pendingComposerInsert ?: return@LaunchedEffect
@@ -1125,7 +1105,6 @@ fun ChatScreen(
                             val imeInsetsForScroll = WindowInsets.ime
                             val latestCanvasTailSpacerPx by androidx.compose.runtime.rememberUpdatedState(canvasTailSpacerPx)
                             val latestWaitingImeClose by androidx.compose.runtime.rememberUpdatedState(isWaitingImeCloseForSend)
-                            val latestIgnoreImeResume by androidx.compose.runtime.rememberUpdatedState(ignoreImeScrollForResume)
                             LaunchedEffect(state.currentSession?.id) {
                                 var prevH = listViewportHeightPx
                                 androidx.compose.runtime.snapshotFlow { listViewportHeightPx }
@@ -1133,7 +1112,7 @@ fun ChatScreen(
                                         val oldH = prevH
                                         prevH = curH
                                         if (oldH <= 0 || curH <= 0 || curH == oldH) return@collect
-                                        if (latestWaitingImeClose || latestIgnoreImeResume) return@collect
+                                        if (latestWaitingImeClose) return@collect
                                         val curImePx = imeInsetsForScroll.getBottom(density)
                                         val curSpacerPx = latestCanvasTailSpacerPx
                                         val shrinkPx = oldH - curH
