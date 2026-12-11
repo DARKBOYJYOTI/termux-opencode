@@ -162,7 +162,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
@@ -170,13 +169,12 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -584,14 +582,22 @@ fun ChatScreen(
 
     val hasLiveItem = pacedStreamingText.isNotEmpty() || pacedStreamingReasoning.isNotEmpty() || state.isCurrentSessionBusy
 
-    // Simple, predictable standard chat scroll:
-    // - Sending a message smoothly scrolls to the bottom (no artificial screen-height spacer!)
-    // - Streaming follows the bottom only while userPinnedToBottom == true
-    // - Any upward user drag immediately yields scroll control to the user
-    var userPinnedToBottom by remember(state.currentSession?.id) { mutableStateOf(true) }
+    // Claude + OpenCode industry-standard chat scroll:
+    // - Sending a prompt smoothly glides that prompt to the TOP of the viewport on a fresh canvas
+    // - ZERO auto-scroll during streaming: reader has 100% control at all times
+    // - Keyboard-absorbing canvas spacer (maxViewport - activeTurn - ime) -> 0px jump on IME open/close or reply finish
+    // - Opening historical sessions starts with 0 canvas spacer and jumps straight to the bottom
+    val configuration = LocalConfiguration.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val userSubmitNonce by vm.userSubmitNonce.collectAsState()
+    var lastHandledSubmitNonce by remember(state.currentSession?.id) { mutableIntStateOf(userSubmitNonce) }
     var initialHistorySynced by remember(state.currentSession?.id) { mutableStateOf(false) }
     var bottomDockHeightPx by remember { mutableIntStateOf(0) }
     val bottomDockHeightDp = with(density) { bottomDockHeightPx.toDp() }
+    var baseCanvasHeightPx by remember(configuration.orientation) { mutableIntStateOf(0) }
+    var activeTurnUserOrdinal by remember(state.currentSession?.id) { mutableIntStateOf(-1) }
+    val activeTurnItemHeights = remember(state.currentSession?.id) { mutableStateMapOf<Int, Int>() }
+    var activeTurnTypingHeightPx by remember(state.currentSession?.id) { mutableIntStateOf(0) }
 
     var heroRefreshNonce by remember { mutableIntStateOf(0) }
     LaunchedEffect(state.settings.onlineHeroQuotes) {
@@ -613,16 +619,21 @@ fun ChatScreen(
         )
     }
 
+    // Checks whether real message content (up to the 1.dp chat_bottom_anchor at total - 2,
+    // excluding the blank chat_canvas_spacer at total - 1) is visible within the viewport.
     val isAtBottom by remember {
         derivedStateOf {
             val info = listState.layoutInfo
             val total = info.totalItemsCount
-            if (total == 0) return@derivedStateOf true
-            val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
-            val lastMsgIdx = (total - 1).coerceAtLeast(0)
-            if (lastVisible.index < lastMsgIdx) return@derivedStateOf false
+            if (total <= 1) return@derivedStateOf true
+            val sentinelIdx = (total - 2).coerceAtLeast(0)
+            val sentinelVisible = info.visibleItemsInfo.find { it.index == sentinelIdx }
+            if (sentinelVisible == null) {
+                val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
+                return@derivedStateOf lastVisible.index >= sentinelIdx
+            }
             val contentEnd = info.viewportEndOffset - info.afterContentPadding
-            val distPx = (lastVisible.offset + lastVisible.size) - contentEnd
+            val distPx = (sentinelVisible.offset + sentinelVisible.size) - contentEnd
             distPx <= with(density) { CHAT_BOTTOM_SNAP_THRESHOLD.roundToPx() }
         }
     }
@@ -640,19 +651,19 @@ fun ChatScreen(
     }
     val showScrollDownArrow = scrollArrowVisible && !isAtBottom
 
-    // Claude / industry-standard zero-jitter bottom scroll using the 1.dp bottom sentinel item.
-    // NEVER calls scrollToItem on a tall assistant message (which causes top-of-message bounce!).
+    // Zero-jitter bottom scroll targeting the 1.dp chat_bottom_anchor (index = total - 2),
+    // stopping cleanly at the end of real message content (never scrolling into empty canvas space).
     suspend fun scrollToAbsoluteBottom(animate: Boolean = false) {
         var info = listState.layoutInfo
-        if (info.totalItemsCount <= 0) {
+        if (info.totalItemsCount <= 1) {
             withTimeoutOrNull(250) {
-                androidx.compose.runtime.snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+                androidx.compose.runtime.snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 1 }
             }
             info = listState.layoutInfo
         }
         val total = info.totalItemsCount
-        if (total <= 0) return
-        val sentinelIdx = total - 1
+        if (total <= 1) return
+        val sentinelIdx = (total - 2).coerceAtLeast(0)
         val contentEnd = info.viewportEndOffset - info.afterContentPadding
         val sentinelVisible = info.visibleItemsInfo.find { it.index == sentinelIdx }
         if (sentinelVisible != null) {
@@ -673,25 +684,6 @@ fun ChatScreen(
         if (sv != null) {
             val rem = (sv.offset + sv.size) - (after.viewportEndOffset - after.afterContentPadding)
             if (rem > 2) listState.scrollBy(rem.toFloat())
-        }
-    }
-
-    // Re-pin automatically when the user manually scrolls back down near the bottom
-    LaunchedEffect(isAtBottom, listState.isScrollInProgress) {
-        if (isAtBottom && !listState.isScrollInProgress) {
-            userPinnedToBottom = true
-        }
-    }
-
-    val nestedScrollConnection = remember {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                // Positive Y drag = user scrolling UP toward older messages -> immediately yield auto-follow
-                if (source == NestedScrollSource.UserInput && available.y > 10f) {
-                    userPinnedToBottom = false
-                }
-                return Offset.Zero
-            }
         }
     }
 
@@ -749,7 +741,6 @@ fun ChatScreen(
                 val savedPos = sid?.let { vm.consumeSessionScrollPosition(it) }
                 if (savedPos != null && state.messages.isNotEmpty()) {
                     val safeIdx = savedPos.first.coerceIn(0, state.messages.lastIndex)
-                    userPinnedToBottom = false
                     listState.scrollToItem(safeIdx, savedPos.second.coerceAtLeast(0))
                 } else if (state.messages.isNotEmpty() || hasLiveItem) {
                     scrollToAbsoluteBottom(animate = false)
@@ -1001,45 +992,62 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                            val userSubmitNonce by vm.userSubmitNonce.collectAsState()
-                            var lastHandledSubmitNonce by remember(state.currentSession?.id) { mutableIntStateOf(userSubmitNonce) }
                             val showTypingIndicator = hasLiveItem && !liveMergedIntoLast && pacedStreamingText.isEmpty() && pacedStreamingReasoning.isEmpty()
 
-                            // Simple Send -> scroll smoothly to bottom
+                            // Stable per-turn user ordinals so local_... -> server msg_... ID swap NEVER resets LazyColumn scroll anchor
+                            val userOrdinals = remember(displayMessages) {
+                                var ordinal = 0
+                                displayMessages.map { if (it.type == "user") ordinal++ else -1 }
+                            }
+                            val activeTurnUserIndex = remember(userOrdinals, activeTurnUserOrdinal) {
+                                if (activeTurnUserOrdinal >= 0) userOrdinals.indexOf(activeTurnUserOrdinal) else -1
+                            }
+
+                            // Claude-style Prompt-to-Top on Send:
+                            // Activates the fresh turn canvas and smoothly glides the new prompt to the TOP of the viewport.
+                            // Streaming NEVER auto-scrolls afterwards -> 100% reader control.
                             LaunchedEffect(userSubmitNonce) {
                                 if (userSubmitNonce <= lastHandledSubmitNonce) return@LaunchedEffect
                                 lastHandledSubmitNonce = userSubmitNonce
-                                userPinnedToBottom = true
                                 withFrameNanos { }
-                                scrollToAbsoluteBottom(animate = true)
+                                val targetUserIdx = displayMessages.indexOfLast { it.type == "user" }
+                                if (targetUserIdx < 0) return@LaunchedEffect
+                                val targetOrdinal = userOrdinals.getOrNull(targetUserIdx) ?: -1
+                                activeTurnItemHeights.clear()
+                                activeTurnTypingHeightPx = 0
+                                activeTurnUserOrdinal = targetOrdinal
+                                withFrameNanos { }
+                                listState.animateScrollToItem(targetUserIdx, scrollOffset = 0)
                             }
 
-                            // Smoothly follow new messages / streaming tokens ONLY while user is pinned at bottom
-                            // Uses delta-only scrollBy against the 1.dp sentinel -> zero bounce, zero flicker
-                            LaunchedEffect(
-                                displayMessages.size,
-                                showTypingIndicator,
-                                pacedStreamingText.length,
-                                pacedStreamingReasoning.length,
-                            ) {
-                                if (initialHistorySynced && userPinnedToBottom && !listState.isScrollInProgress) {
-                                    withFrameNanos { }
-                                    if (userPinnedToBottom && !listState.isScrollInProgress) {
-                                        scrollToAbsoluteBottom(animate = false)
+                            // Keyboard-absorbing canvas spacer:
+                            // Reserves space below the active turn so the prompt can sit cleanly at scrollOffset = 0,
+                            // absorbs IME height (0px jump on keyboard open/close), shrinks 1:1 as AI reply grows,
+                            // and NEVER collapses abruptly when streaming finishes.
+                            val itemSpacingPx = with(density) { CHAT_LIST_ITEM_SPACING.roundToPx() }
+                            val topPaddingPx = with(density) { CHAT_LIST_TOP_PADDING.roundToPx() }
+                            val baseBottomPaddingPx = with(density) { CHAT_LIST_BASE_BOTTOM_PADDING.roundToPx() }
+                            val activeTurnRealHeightPx = if (activeTurnUserIndex >= 0) {
+                                var sum = 0
+                                var count = 0
+                                for (i in activeTurnUserIndex..displayMessages.lastIndex) {
+                                    val h = activeTurnItemHeights[i] ?: 0
+                                    if (h > 0) {
+                                        sum += h
+                                        count++
                                     }
                                 }
-                            }
-
-                            // Keep latest message visible above keyboard when IME opens (only if already pinned at bottom)
-                            val imeBottomPx = WindowInsets.ime.getBottom(density)
-                            var prevImeBottomPx by remember { mutableIntStateOf(0) }
-                            LaunchedEffect(imeBottomPx) {
-                                val grew = imeBottomPx > prevImeBottomPx
-                                prevImeBottomPx = imeBottomPx
-                                if (grew && initialHistorySynced && userPinnedToBottom && !listState.isScrollInProgress) {
-                                    scrollToAbsoluteBottom(animate = false)
+                                if (showTypingIndicator && activeTurnTypingHeightPx > 0) {
+                                    sum += activeTurnTypingHeightPx
+                                    count++
                                 }
-                            }
+                                sum + (count - 1).coerceAtLeast(0) * itemSpacingPx
+                            } else 0
+                            val canvasTailSpacerDp = if (activeTurnUserIndex >= 0 && baseCanvasHeightPx > 0) {
+                                val targetCanvasPx = baseCanvasHeightPx - topPaddingPx - baseBottomPaddingPx - bottomDockHeightPx
+                                val remPx = (targetCanvasPx - activeTurnRealHeightPx - itemSpacingPx * 2 - imeBottomPx).coerceAtLeast(0)
+                                with(density) { remPx.toDp() }
+                            } else 0.dp
 
                             LazyColumn(
                                 state = listState,
@@ -1052,18 +1060,33 @@ fun ChatScreen(
                                 verticalArrangement = Arrangement.spacedBy(CHAT_LIST_ITEM_SPACING),
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .nestedScroll(nestedScrollConnection),
+                                    .onSizeChanged { sz ->
+                                        val fullHeight = sz.height + imeBottomPx
+                                        if (fullHeight > baseCanvasHeightPx) {
+                                            baseCanvasHeightPx = fullHeight
+                                        }
+                                    },
                             ) {
                                 items(
                                     count = displayMessages.size,
                                     key = { idx ->
                                         val m = displayMessages[idx]
-                                        if (m.id.startsWith("local_")) "local_user_$idx" else m.id
+                                        if (m.type == "user") "user_turn_${userOrdinals[idx]}" else m.id
                                     },
                                     contentType = { displayMessages[it].type },
                                 ) { index ->
                                     val msg = displayMessages[index]
-                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .onSizeChanged { sz ->
+                                                if (activeTurnUserIndex >= 0 && index >= activeTurnUserIndex) {
+                                                    if (activeTurnItemHeights[index] != sz.height) {
+                                                        activeTurnItemHeights[index] = sz.height
+                                                    }
+                                                }
+                                            },
+                                    ) {
                                         val lastUserPromptForTurn = remember(displayMessages, index) {
                                             if (msg.type == "assistant" && index == displayMessages.lastIndex) {
                                                 displayMessages.subList(0, index)
@@ -1118,13 +1141,24 @@ fun ChatScreen(
                                 }
                                 if (showTypingIndicator) {
                                     item(key = "typing_indicator", contentType = "typing_indicator") {
-                                        Box(modifier = Modifier.fillMaxWidth()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .onSizeChanged { sz ->
+                                                    if (activeTurnTypingHeightPx != sz.height) {
+                                                        activeTurnTypingHeightPx = sz.height
+                                                    }
+                                                },
+                                        ) {
                                             TypingIndicatorRow(agent = liveAgent, modelId = state.resolvedModelLabel)
                                         }
                                     }
                                 }
                                 item(key = "chat_bottom_anchor", contentType = "bottom_anchor") {
                                     Spacer(Modifier.height(1.dp))
+                                }
+                                item(key = "chat_canvas_spacer", contentType = "canvas_spacer") {
+                                    Spacer(Modifier.height(canvasTailSpacerDp))
                                 }
                             }
 
@@ -1149,7 +1183,6 @@ fun ChatScreen(
                                         .border(1.dp, colors.outline, CircleShape)
                                         .clip(CircleShape)
                                         .clickable {
-                                            userPinnedToBottom = true
                                             scope.launch {
                                                 scrollToAbsoluteBottom(animate = true)
                                             }
@@ -2380,7 +2413,6 @@ fun ChatScreen(
                                         voiceBaseText = ""
                                         keyboardController?.hide()
                                         focusManager.clearFocus()
-                                        userPinnedToBottom = true
                                         vm.submitInput(toSend)
                                     },
                                     enabled = canSend,
