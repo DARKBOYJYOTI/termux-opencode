@@ -61,8 +61,8 @@ class StandaloneRuntime(private val context: Context) {
             PackageBundle(
                 id = "python",
                 title = "Python 3 Runtime",
-                subtitle = "python3, python3-pip, python3-venv",
-                packages = listOf("python3", "python3-pip", "python3-venv"),
+                subtitle = "python3, python3-pip, python3-venv, python3-pil",
+                packages = listOf("python3", "python3-pip", "python3-venv", "python3-pil"),
                 defaultSelected = false,
             ),
             PackageBundle(
@@ -998,7 +998,64 @@ esac
             }
         }
 
+        ensureVirtualDisplaySkillAndMcp()
         syncManagedAgentsSection()
+    }
+
+    private fun copyAssetTree(assetPath: String, dest: File) {
+        val children = runCatching { context.assets.list(assetPath) }.getOrNull()
+        if (children.isNullOrEmpty()) {
+            dest.parentFile?.mkdirs()
+            context.assets.open(assetPath).use { input ->
+                FileOutputStream(dest).use { output -> input.copyTo(output) }
+            }
+            if (assetPath.endsWith(".sh") || assetPath.endsWith(".py")) {
+                runCatching { Os.chmod(dest.absolutePath, 0b111_101_101) }
+            }
+        } else {
+            dest.mkdirs()
+            children.forEach { child ->
+                copyAssetTree("$assetPath/$child", File(dest, child))
+            }
+        }
+    }
+
+    private fun ensureVirtualDisplaySkillAndMcp() {
+        runCatching {
+            val skillDir = File(rootfsDir, "root/.config/opencode/skills/virtual-display-control")
+            copyAssetTree("virtual-display-control", skillDir)
+
+            val sdcardDex = File(Environment.getExternalStorageDirectory(), "OpenCode/vd.dex")
+            if (!sdcardDex.exists()) {
+                val localDex = File(skillDir, "vd.dex")
+                if (localDex.exists()) {
+                    sdcardDex.parentFile?.mkdirs()
+                    localDex.copyTo(sdcardDex, overwrite = false)
+                }
+            }
+
+            val configFile = File(rootfsDir, "root/.config/opencode/opencode.json")
+            configFile.parentFile?.mkdirs()
+            val rootObj = runCatching {
+                if (configFile.exists()) org.json.JSONObject(configFile.readText()) else org.json.JSONObject()
+            }.getOrElse { org.json.JSONObject() }
+            val mcpObj = rootObj.optJSONObject("mcp") ?: org.json.JSONObject().also { rootObj.put("mcp", it) }
+            if (!mcpObj.has("virtual-display")) {
+                val vdObj = org.json.JSONObject().apply {
+                    put("type", "local")
+                    put("command", org.json.JSONArray(listOf(
+                        "python3",
+                        "/root/.config/opencode/skills/virtual-display-control/mcp/virtual_display_mcp.py",
+                    )))
+                    put("enabled", false)
+                }
+                mcpObj.put("virtual-display", vdObj)
+                if (!rootObj.has("\$schema")) {
+                    rootObj.put("\$schema", "https://opencode.ai/config.json")
+                }
+                configFile.writeText(rootObj.toString(2) + "\n")
+            }
+        }
     }
 
     fun getManagedAgentsBlock(): String {
@@ -1040,7 +1097,7 @@ esac
                 appendLine("  - **Screenshots & Screen Recordings**: ALWAYS save under `/sdcard/Pictures/OpenCode/` (run `mkdir -p /sdcard/Pictures/OpenCode` first, e.g. `screencap -p /sdcard/Pictures/OpenCode/screen_\$(date +%Y%m%d_%H%M%S).png` or `screenrecord /sdcard/Pictures/OpenCode/rec_\$(date +%Y%m%d_%H%M%S).mp4`). NEVER save screenshots or videos directly to `/sdcard/` root.")
                 appendLine("  - **Screen Control / UI Automation**: Store temporary `uiautomator dump` XML files in `/data/local/tmp/ui.xml` (not `/sdcard/`).")
             }
-            appendLine("- **Persistent Memory (`opencode-memory`)**: Use `opencode-memory view [user|memory|topic:<name>]`, `opencode-memory search <query>`, `opencode-memory append <target> <fact>`, `opencode-memory patch <target> <old> <new>`, `opencode-memory remove <target> <match>`, or `opencode-memory save <target> <text>` ONLY for durable user preferences, recurring project facts, or when the user asks you to remember something. Keep `user` (<=800 chars) and `memory` (<=1200 chars) ultra-concise (compact with `patch`/`remove` when near capacity); store deep notes in `topic:<name>`. Never store passwords/secrets.")
+            appendLine("- **Persistent Memory (`opencode-memory`)**: Proactively save durable user context — the user's name, preferred language/tone, device/environment details, recurring project facts/repos, or anything the user asks you to remember — using `opencode-memory append <user|memory|topic:name> <fact>`. Commands: `view [user|memory|topic:<name>]`, `search <query>`, `append <target> <fact>`, `patch <target> <old> <new>`, `remove <target> <match>`, `save <target> <text>`. Keep `user` (<=800 chars) and `memory` (<=1200 chars) concise (compact with `patch`/`remove` when near capacity); store deep notes in `topic:<name>`. Never store passwords/secrets.")
             appendLine("- **Scheduled Tasks & Heartbeat (`opencode-cron`, `opencode-heartbeat`)**: For ANY reminder, timer, or scheduled task (e.g. 'remind me in 1 minute', 'at 01:00 PM', 'daily 09:00 AM'), ALWAYS use `opencode-cron` (`in <min> <msg>`, `at <time> <msg>`, `daily <time> <msg>`, `agent-daily <time> <prompt>`, `list`, `delete <id>`) — NEVER use `sleep` hacks. Always report times in the user's local timezone and 12-hr/24-hr clock format from `<device_clock>`.")
             append("<!-- OPENCODE-ANDROID-MANAGED-END -->")
         }
