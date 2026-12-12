@@ -5,7 +5,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-@Immutable
 @Serializable
 data class ServerInfo(
     val version: String = "",
@@ -68,7 +67,6 @@ data class AgentInfo(
     val model: ModelRef? = null,
 )
 
-@Immutable
 @Serializable
 data class ModelInfo(
     val id: String,
@@ -135,7 +133,6 @@ data class SkillInfo(
     val content: String = "",
 )
 
-@Immutable
 @Serializable
 data class PermissionRequest(
     val id: String,
@@ -188,7 +185,6 @@ sealed class ChatPart {
     ) : ChatPart()
 }
 
-@Immutable
 data class ChatMessage(
     val id: String,
     val type: String, // user | assistant | shell | skill | compaction | system | error | warning
@@ -245,7 +241,6 @@ data class PromptAttachment(
     val kind: String, // image | url | file
 )
 
-@Immutable
 @Serializable
 data class PromptDraft(
     val text: String = "",
@@ -260,7 +255,6 @@ data class IntegrationMethodInfo(
     val label: String = "",
 )
 
-@Immutable
 @Serializable
 data class IntegrationInfo(
     val id: String,
@@ -313,7 +307,6 @@ data class FormWhen(
     val value: String,
 )
 
-@Immutable
 data class FormField(
     val key: String,
     val type: String, // string | multiselect | boolean | number | integer | external
@@ -333,7 +326,6 @@ data class FormField(
     val whenConditions: List<FormWhen> = emptyList(),
 )
 
-@Immutable
 data class PendingForm(
     val id: String,
     val sessionID: String,

@@ -104,6 +104,7 @@ private val HR_REGEX = Regex("^\\s*([-*_]){3,}\\s*$")
 private val BULLET_REGEX = Regex("^(\\s*)[-*•]\\s+(.+)$")
 private val NUMBERED_REGEX = Regex("^(\\s*)(\\d+)[.)]\\s+(.+)$")
 private val QUOTE_REGEX = Regex("^\\s*>\\s?(.*)$")
+private val HEADING_REGEX = Regex("^(#{1,4})\\s+(.+)$")
 
 private fun splitTableRow(line: String): List<String> {
     var trimmed = line.trim()
@@ -170,7 +171,7 @@ private fun parseMarkdownBlocks(input: String): List<MdBlock> {
         }
 
         // Headings (#, ##, ###, ####)
-        val headingMatch = Regex("^(#{1,4})\\s+(.+)$").matchEntire(trimmed)
+        val headingMatch = HEADING_REGEX.matchEntire(trimmed)
         if (headingMatch != null) {
             flushParagraph()
             blocks.add(MdBlock.Heading(headingMatch.groupValues[1].length, headingMatch.groupValues[2].trim()))
