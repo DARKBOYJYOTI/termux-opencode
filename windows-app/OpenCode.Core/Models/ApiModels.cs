@@ -45,7 +45,17 @@ public sealed record ModelInfo(
     [property: JsonPropertyName("name")] string Name = "",
     [property: JsonPropertyName("family")] string? Family = null,
     [property: JsonPropertyName("enabled")] bool Enabled = true,
-    [property: JsonPropertyName("contextLimit")] int ContextLimit = 0);
+    [property: JsonPropertyName("contextLimit")] int ContextLimit = 0,
+    [property: JsonPropertyName("modelID")] string? ModelId = null,
+    [property: JsonPropertyName("variants")] List<string>? Variants = null)
+{
+    public string EffectiveModelId => !string.IsNullOrWhiteSpace(ModelId) ? ModelId : Id;
+    public string DisplayLabel => string.IsNullOrWhiteSpace(Name) ? EffectiveModelId : Name;
+}
+
+public sealed record PromptAttachment(
+    string Uri,
+    string Name);
 
 public sealed record McpStatus(
     [property: JsonPropertyName("status")] string Status = "unknown",
@@ -73,7 +83,8 @@ public sealed record ChatMessage(
     string Text,
     string Reasoning,
     double CreatedAt,
-    bool IsStreaming = false);
+    bool IsStreaming = false,
+    string? ModelLabel = null);
 
 public sealed record SystemInfoSnapshot(
     [property: JsonPropertyName("osVersion")] string OsVersion,

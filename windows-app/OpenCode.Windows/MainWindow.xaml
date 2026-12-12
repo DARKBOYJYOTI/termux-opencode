@@ -3,45 +3,68 @@
     x:Class="OpenCode.Windows.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="OpenCode Desktop">
-    <Window.SystemBackdrop>
-        <MicaBackdrop />
-    </Window.SystemBackdrop>
+    Title="OpenCode">
 
-    <Grid RequestedTheme="Dark">
+    <Grid RequestedTheme="Dark" Background="#1F1E1C">
+        <Grid.Resources>
+            <SolidColorBrush x:Key="WarmCanvasBrush" Color="#1F1E1C" />
+            <SolidColorBrush x:Key="WarmSidebarBrush" Color="#181715" />
+            <SolidColorBrush x:Key="WarmCardBrush" Color="#2A2926" />
+            <SolidColorBrush x:Key="WarmCardHoverBrush" Color="#32302C" />
+            <SolidColorBrush x:Key="WarmBorderBrush" Color="#3A3834" />
+            <SolidColorBrush x:Key="WarmDividerBrush" Color="#2C2B28" />
+            <SolidColorBrush x:Key="TerracottaBrush" Color="#D97757" />
+            <SolidColorBrush x:Key="WarmTextPrimaryBrush" Color="#EEECE2" />
+            <SolidColorBrush x:Key="WarmTextSecondaryBrush" Color="#A6A49C" />
+        </Grid.Resources>
+
         <Grid.RowDefinitions>
-            <RowDefinition Height="36" />
+            <RowDefinition Height="38" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Native Dark Custom Title Bar -->
+        <!-- 0. NATIVE DARK CUSTOM TITLE BAR -->
         <Grid
             x:Name="AppTitleBar"
             Grid.Row="0"
-            Background="Transparent"
-            Padding="14,0,148,0">
-            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                <FontIcon Glyph="&#xE756;" FontSize="14" Foreground="#A78BFA" />
-                <TextBlock
-                    Text="OpenCode Desktop"
-                    FontSize="12"
-                    FontWeight="SemiBold"
-                    VerticalAlignment="Center" />
-                <Border
-                    Padding="8,2"
-                    CornerRadius="10"
-                    Background="#22FFFFFF"
-                    VerticalAlignment="Center">
+            Background="#181715"
+            BorderBrush="#2C2B28"
+            BorderThickness="0,0,0,1"
+            Padding="10,0,148,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button
+                    x:Name="SidebarToggleBtn"
+                    Click="ToggleSidebar_Click"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    Padding="6,4"
+                    ToolTipService.ToolTip="Toggle Sidebar">
+                    <FontIcon Glyph="&#xE700;" FontSize="13" Foreground="#A6A49C" />
+                </Button>
+                <Border Width="20" Height="20" CornerRadius="5" Background="#2A2926" BorderBrush="#D97757" BorderThickness="1">
+                    <TextBlock Text="&gt;_" FontFamily="Consolas" FontSize="10" FontWeight="Bold" Foreground="#D97757" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+                <TextBlock Text="OpenCode" FontSize="13" FontWeight="SemiBold" Foreground="#EEECE2" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Border Padding="9,3" CornerRadius="11" Background="#262522" BorderBrush="#3A3834" BorderThickness="1">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <Ellipse x:Name="TitleBarStatusDot" Width="7" Height="7" Fill="#F59E0B" VerticalAlignment="Center" />
-                        <TextBlock x:Name="TitleBarStatusText" Text="Connecting..." FontSize="11" Opacity="0.9" VerticalAlignment="Center" />
+                        <TextBlock x:Name="TitleBarStatusText" Text="Connecting..." FontSize="11" Foreground="#EEECE2" VerticalAlignment="Center" />
                     </StackPanel>
                 </Border>
             </StackPanel>
         </Grid>
 
-        <!-- Hardware Kill-Switch & Live Status Banner -->
+        <!-- 1. HARDWARE KILL-SWITCH BANNER -->
         <InfoBar
             x:Name="KillSwitchBanner"
             Grid.Row="1"
@@ -55,144 +78,369 @@
             </InfoBar.ActionButton>
         </InfoBar>
 
-        <NavigationView
-            x:Name="NavView"
-            Grid.Row="2"
-            IsBackButtonVisible="Collapsed"
-            IsSettingsVisible="False"
-            PaneDisplayMode="Left"
-            OpenPaneLength="240"
-            SelectionChanged="NavView_SelectionChanged">
+        <!-- 2. MAIN WORKSPACE SPLIT: CLAUDE-STYLE SIDEBAR + CONTENT -->
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="SidebarColumn" Width="264" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
 
-            <NavigationView.MenuItems>
-                <NavigationViewItem Content="Chat" Tag="chat" Icon="Message" IsSelected="True" />
-                <NavigationViewItem Content="Sessions" Tag="sessions" Icon="List" />
-                <NavigationViewItem Content="AI Permissions" Tag="permissions" Icon="Permissions" />
-                <NavigationViewItem Content="MCP &amp; Skills" Tag="mcp" Icon="AllApps" />
-                <NavigationViewItem Content="Engine &amp; Logs" Tag="engine" Icon="Repair" />
-                <NavigationViewItem Content="Settings" Tag="settings" Icon="Setting" />
-            </NavigationView.MenuItems>
+            <!-- LEFT SIDEBAR (#181715) -->
+            <Grid
+                x:Name="SidebarPanel"
+                Grid.Column="0"
+                Background="#181715"
+                BorderBrush="#2C2B28"
+                BorderThickness="0,0,1,0"
+                Padding="10,12,10,10">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
 
-            <NavigationView.PaneFooter>
-                <StackPanel Padding="12,8" Spacing="6">
-                    <TextBlock x:Name="ConnectionStatusText" Text="Connecting..." FontSize="12" Opacity="0.85" TextTrimming="CharacterEllipsis" />
-                    <TextBlock x:Name="BridgeStatusText" Text="Bridge: starting..." FontSize="11" Opacity="0.65" TextTrimming="CharacterEllipsis" />
-                    <Button Content="Reconnect" HorizontalAlignment="Stretch" Click="RefreshServer_Click" />
-                    <Button Content="Kill Switch (Ctrl+Alt+Esc)" HorizontalAlignment="Stretch" Click="TriggerKillSwitch_Click" />
-                </StackPanel>
-            </NavigationView.PaneFooter>
-
-            <Grid Padding="16">
-                <!-- 1. CHAT PAGE -->
-                <Grid x:Name="ChatPage" Visibility="Visible" RowSpacing="10">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-
-                    <Grid Grid.Row="0" ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="ActiveSessionHeader" Text="New Chat" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                        <Button Grid.Column="1" Content="+ New Chat" Click="NewChat_Click" />
-                        <Button Grid.Column="2" Content="Refresh" Click="RefreshServer_Click" />
-                    </Grid>
-
-                    <ListView
-                        x:Name="MessagesList"
-                        Grid.Row="1"
-                        SelectionMode="None"
-                        IsItemClickEnabled="False">
-                        <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="x:String">
-                                <Border Padding="12" Margin="0,4" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                                    <TextBlock Text="{x:Bind}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
-                                </Border>
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
-
-                    <Grid Grid.Row="2" ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBox
-                            x:Name="PromptInput"
-                            PlaceholderText="Ask OpenCode... (Enter to send, Shift+Enter for newline, /btw for side question)"
-                            AcceptsReturn="True"
-                            TextWrapping="Wrap"
-                            MaxHeight="140"
-                            TextChanged="PromptInput_TextChanged"
-                            PreviewKeyDown="PromptInput_PreviewKeyDown" />
-                        <Button Grid.Column="1" Content="Send" Style="{StaticResource AccentButtonStyle}" Click="SendPrompt_Click" VerticalAlignment="Bottom" />
-                        <Button Grid.Column="2" Content="Stop" Click="AbortSession_Click" VerticalAlignment="Bottom" />
-                    </Grid>
-                </Grid>
-
-                <!-- 2. SESSIONS PAGE -->
-                <Grid x:Name="SessionsPage" Visibility="Collapsed" RowSpacing="10">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
+                <!-- + New Chat -->
+                <Button
+                    Grid.Row="0"
+                    Click="NewChat_Click"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Left"
+                    Background="#2A2926"
+                    BorderBrush="#3A3834"
+                    BorderThickness="1"
+                    CornerRadius="9"
+                    Padding="10,8"
+                    Margin="0,0,0,8">
                     <StackPanel Orientation="Horizontal" Spacing="8">
-                        <TextBlock Text="Sessions" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        <Button Content="+ New Session" Click="NewChat_Click" />
-                        <Button Content="Reload" Click="RefreshServer_Click" />
+                        <FontIcon Glyph="&#xE710;" FontSize="13" Foreground="#D97757" />
+                        <TextBlock Text="New chat" FontSize="13" FontWeight="SemiBold" Foreground="#EEECE2" />
                     </StackPanel>
-                    <ListView x:Name="SessionsList" Grid.Row="1" SelectionChanged="SessionsList_SelectionChanged" />
+                </Button>
+
+                <!-- Search Sessions -->
+                <TextBox
+                    x:Name="SessionSearchBox"
+                    Grid.Row="1"
+                    PlaceholderText="Search chats..."
+                    Background="#1F1E1C"
+                    BorderBrush="#34322E"
+                    Foreground="#EEECE2"
+                    CornerRadius="8"
+                    FontSize="12"
+                    Margin="0,0,0,10"
+                    TextChanged="SessionSearchBox_TextChanged" />
+
+                <!-- Workspace Navigation -->
+                <StackPanel Grid.Row="2" Spacing="2" Margin="0,0,0,10">
+                    <Button x:Name="NavMcpBtn" Tag="mcp" Click="NavButton_Click" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" BorderThickness="0" CornerRadius="8" Padding="10,7">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <FontIcon Glyph="&#xE71D;" FontSize="13" Foreground="#A6A49C" />
+                            <TextBlock Text="MCP &amp; Skills" FontSize="13" Foreground="#EEECE2" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavPermBtn" Tag="permissions" Click="NavButton_Click" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" BorderThickness="0" CornerRadius="8" Padding="10,7">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <FontIcon Glyph="&#xE72E;" FontSize="13" Foreground="#A6A49C" />
+                            <TextBlock Text="AI Permissions" FontSize="13" Foreground="#EEECE2" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavEngineBtn" Tag="engine" Click="NavButton_Click" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" BorderThickness="0" CornerRadius="8" Padding="10,7">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <FontIcon Glyph="&#xE756;" FontSize="13" Foreground="#A6A49C" />
+                            <TextBlock Text="Engine &amp; Logs" FontSize="13" Foreground="#EEECE2" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavSettingsBtn" Tag="settings" Click="NavButton_Click" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" BorderThickness="0" CornerRadius="8" Padding="10,7">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <FontIcon Glyph="&#xE713;" FontSize="13" Foreground="#A6A49C" />
+                            <TextBlock Text="Settings" FontSize="13" Foreground="#EEECE2" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+
+                <!-- Chats Header -->
+                <Grid Grid.Row="3" Margin="4,4,2,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Chats" FontSize="11" FontWeight="SemiBold" Foreground="#A6A49C" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Click="RefreshServer_Click" Background="Transparent" BorderThickness="0" Padding="5,3" ToolTipService.ToolTip="Reload Sessions">
+                        <FontIcon Glyph="&#xE72C;" FontSize="11" Foreground="#A6A49C" />
+                    </Button>
                 </Grid>
 
-                <!-- 3. AI PERMISSIONS PAGE (3-Tier Risk Matrix) -->
-                <Grid x:Name="PermissionsPage" Visibility="Collapsed" RowSpacing="10">
+                <!-- Scrollable Recent Sessions List -->
+                <ScrollViewer Grid.Row="4" VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="SidebarSessionsList" Spacing="2" />
+                </ScrollViewer>
+
+                <!-- Sidebar Footer -->
+                <Border Grid.Row="5" BorderBrush="#2C2B28" BorderThickness="0,1,0,0" Padding="4,10,4,0" Margin="0,8,0,0">
+                    <StackPanel Spacing="6">
+                        <TextBlock x:Name="ConnectionStatusText" Text="Connecting..." FontSize="11" Foreground="#A6A49C" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="BridgeStatusText" Text="Bridge: starting..." FontSize="10" Foreground="#7A7872" TextTrimming="CharacterEllipsis" />
+                        <Grid ColumnSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Button Content="Reconnect" Click="RefreshServer_Click" HorizontalAlignment="Stretch" Background="#262522" BorderBrush="#3A3834" Foreground="#EEECE2" CornerRadius="7" FontSize="11" Padding="8,5" />
+                            <Button Grid.Column="1" Click="TriggerKillSwitch_Click" Background="#341E1D" BorderBrush="#5C2B29" Foreground="#F87171" CornerRadius="7" FontSize="11" Padding="8,5" ToolTipService.ToolTip="Hardware Kill Switch (Ctrl+Alt+Esc)">
+                                <FontIcon Glyph="&#xE7BA;" FontSize="12" Foreground="#F87171" />
+                            </Button>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- RIGHT MAIN WORKSPACE (#1F1E1C) -->
+            <Grid Grid.Column="1" Background="#1F1E1C">
+
+                <!-- 1. CHAT PAGE (CLAUDE DESKTOP LAYOUT) -->
+                <Grid x:Name="ChatPage" Visibility="Visible">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Active Session Header (only when a session is open) -->
+                    <Grid
+                        x:Name="ActiveSessionBar"
+                        Grid.Row="0"
+                        Visibility="Collapsed"
+                        Padding="20,10"
+                        BorderBrush="#2C2B28"
+                        BorderThickness="0,0,0,1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock x:Name="ActiveSessionHeader" Text="New Chat" FontSize="15" FontWeight="SemiBold" Foreground="#EEECE2" TextTrimming="CharacterEllipsis" MaxWidth="460" VerticalAlignment="Center" />
+                            <Border x:Name="SessionModelBadge" Padding="8,2" CornerRadius="10" Background="#2A2926" BorderBrush="#3A3834" BorderThickness="1">
+                                <TextBlock x:Name="SessionModelBadgeText" Text="Auto" FontSize="11" Foreground="#A6A49C" />
+                            </Border>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                            <Button Content="Rename" Click="RenameSession_Click" Background="Transparent" BorderBrush="#3A3834" Foreground="#A6A49C" CornerRadius="7" FontSize="11" Padding="8,4" />
+                            <Button Content="Fork" Click="ForkSession_Click" Background="Transparent" BorderBrush="#3A3834" Foreground="#A6A49C" CornerRadius="7" FontSize="11" Padding="8,4" />
+                            <Button Content="Compact" Click="CompactSession_Click" Background="Transparent" BorderBrush="#3A3834" Foreground="#A6A49C" CornerRadius="7" FontSize="11" Padding="8,4" />
+                            <Button Content="Delete" Click="DeleteSession_Click" Background="Transparent" BorderBrush="#5C2B29" Foreground="#F87171" CornerRadius="7" FontSize="11" Padding="8,4" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- CENTER AREA: HERO EMPTY STATE OR CHAT MESSAGES -->
+                    <Grid Grid.Row="1">
+                        <!-- Hero Empty State (Claude-style centered greeting) -->
+                        <StackPanel
+                            x:Name="HeroEmptyState"
+                            Visibility="Visible"
+                            VerticalAlignment="Center"
+                            HorizontalAlignment="Center"
+                            Spacing="18"
+                            MaxWidth="720"
+                            Padding="24,0,24,16">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="14">
+                                <Border Width="38" Height="38" CornerRadius="10" Background="#34221B" BorderBrush="#D97757" BorderThickness="1.5">
+                                    <TextBlock Text="&gt;_" FontFamily="Consolas" FontSize="16" FontWeight="Bold" Foreground="#D97757" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <TextBlock
+                                    x:Name="HeroGreetingText"
+                                    Text="Evening, how are things?"
+                                    FontFamily="Georgia"
+                                    FontSize="34"
+                                    Foreground="#EEECE2"
+                                    VerticalAlignment="Center" />
+                            </StackPanel>
+
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
+                                <Button Content="Explain this workspace" Click="QuickPrompt_Click" Background="#2A2926" BorderBrush="#3A3834" Foreground="#A6A49C" CornerRadius="16" FontSize="12" Padding="12,6" />
+                                <Button Content="Review recent git changes" Click="QuickPrompt_Click" Background="#2A2926" BorderBrush="#3A3834" Foreground="#A6A49C" CornerRadius="16" FontSize="12" Padding="12,6" />
+                                <Button Content="Check connected MCP tools" Click="QuickPrompt_Click" Background="#2A2926" BorderBrush="#3A3834" Foreground="#A6A49C" CornerRadius="16" FontSize="12" Padding="12,6" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- Active Chat Messages Thread -->
+                        <ScrollViewer
+                            x:Name="MessagesScroll"
+                            Visibility="Collapsed"
+                            VerticalScrollBarVisibility="Auto"
+                            Padding="24,16">
+                            <StackPanel
+                                x:Name="MessagesPanel"
+                                MaxWidth="820"
+                                HorizontalAlignment="Stretch"
+                                Spacing="14" />
+                        </ScrollViewer>
+                    </Grid>
+
+                    <!-- FLOATING CLAUDE-STYLE ROUNDED COMPOSER CARD -->
+                    <Border
+                        Grid.Row="2"
+                        MaxWidth="800"
+                        HorizontalAlignment="Stretch"
+                        Margin="24,4,24,20"
+                        Padding="14,12,12,10"
+                        CornerRadius="18"
+                        Background="#2A2926"
+                        BorderBrush="#3A3834"
+                        BorderThickness="1">
+                        <StackPanel Spacing="8">
+                            <!-- Attached Files Row -->
+                            <StackPanel x:Name="AttachmentsPanel" Orientation="Horizontal" Spacing="6" Visibility="Collapsed" />
+
+                            <!-- Prompt Input -->
+                            <TextBox
+                                x:Name="PromptInput"
+                                PlaceholderText="How can I help you today? (Enter to send, Shift+Enter for newline, /btw for side question)"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Foreground="#EEECE2"
+                                PlaceholderForeground="#7E7C75"
+                                FontSize="14"
+                                AcceptsReturn="True"
+                                TextWrapping="Wrap"
+                                MinHeight="42"
+                                MaxHeight="160"
+                                Padding="4,2"
+                                TextChanged="PromptInput_TextChanged"
+                                PreviewKeyDown="PromptInput_PreviewKeyDown" />
+
+                            <!-- Composer Bottom Toolbar: + Attach | Build/Plan Pills | Model + Variant | Send/Stop -->
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <!-- Left Controls: + Attach, Slash Menu, Agent Pills (Build | Plan) -->
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <Button
+                                        Click="AttachFile_Click"
+                                        Background="Transparent"
+                                        BorderBrush="#3A3834"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="8,5"
+                                        ToolTipService.ToolTip="Attach file">
+                                        <FontIcon Glyph="&#xE710;" FontSize="12" Foreground="#EEECE2" />
+                                    </Button>
+
+                                    <Border Background="#1F1E1C" BorderBrush="#3A3834" BorderThickness="1" CornerRadius="9" Padding="2">
+                                        <StackPanel x:Name="AgentPillsPanel" Orientation="Horizontal" Spacing="2" />
+                                    </Border>
+                                </StackPanel>
+
+                                <!-- Right Controls: Model Picker, Variant Picker, Stop, Send -->
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <ComboBox
+                                        x:Name="ModelCombo"
+                                        PlaceholderText="Model"
+                                        Background="#232220"
+                                        BorderBrush="#3A3834"
+                                        Foreground="#EEECE2"
+                                        FontSize="12"
+                                        MaxWidth="210"
+                                        CornerRadius="8"
+                                        SelectionChanged="ModelCombo_SelectionChanged" />
+
+                                    <ComboBox
+                                        x:Name="VariantCombo"
+                                        PlaceholderText="Effort"
+                                        Background="#232220"
+                                        BorderBrush="#3A3834"
+                                        Foreground="#A6A49C"
+                                        FontSize="12"
+                                        Width="96"
+                                        CornerRadius="8"
+                                        Visibility="Collapsed"
+                                        SelectionChanged="VariantCombo_SelectionChanged" />
+
+                                    <Button
+                                        x:Name="StopBtn"
+                                        Click="AbortSession_Click"
+                                        Background="#34221B"
+                                        BorderBrush="#D97757"
+                                        CornerRadius="16"
+                                        Width="32"
+                                        Height="32"
+                                        Padding="0"
+                                        Visibility="Collapsed"
+                                        ToolTipService.ToolTip="Stop generation">
+                                        <FontIcon Glyph="&#xE71A;" FontSize="11" Foreground="#D97757" />
+                                    </Button>
+
+                                    <Button
+                                        x:Name="SendBtn"
+                                        Click="SendPrompt_Click"
+                                        Background="#D97757"
+                                        BorderThickness="0"
+                                        CornerRadius="16"
+                                        Width="32"
+                                        Height="32"
+                                        Padding="0"
+                                        ToolTipService.ToolTip="Send (Enter)">
+                                        <FontIcon Glyph="&#xE74A;" FontSize="13" Foreground="White" />
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <!-- 2. AI PERMISSIONS PAGE -->
+                <Grid x:Name="PermissionsPage" Visibility="Collapsed" Padding="28,20" RowSpacing="12">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <StackPanel Spacing="4">
-                        <TextBlock Text="AI Hardware &amp; OS Permissions" FontSize="20" FontWeight="SemiBold" />
-                        <TextBlock Text="Every local bridge &amp; computer-use tool is gated by Deny / Ask / Always plus Ctrl+Alt+Esc Kill Switch." Opacity="0.75" TextWrapping="Wrap" />
+                        <TextBlock Text="AI Hardware &amp; OS Permissions" FontSize="22" FontWeight="SemiBold" Foreground="#EEECE2" />
+                        <TextBlock Text="Every local bridge &amp; computer-use tool is gated by Deny / Ask / Always plus Ctrl+Alt+Esc Kill Switch." Foreground="#A6A49C" TextWrapping="Wrap" />
                     </StackPanel>
                     <ScrollViewer Grid.Row="1">
-                        <StackPanel x:Name="PermissionsContainer" Spacing="8" />
+                        <StackPanel x:Name="PermissionsContainer" Spacing="8" MaxWidth="820" HorizontalAlignment="Left" />
                     </ScrollViewer>
                 </Grid>
 
-                <!-- 4. MCP & SKILLS PAGE -->
-                <Grid x:Name="McpPage" Visibility="Collapsed" RowSpacing="10">
+                <!-- 3. MCP & SKILLS PAGE -->
+                <Grid x:Name="McpPage" Visibility="Collapsed" Padding="28,20" RowSpacing="14">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <TextBlock Text="Connected MCP Servers &amp; Skills" FontSize="20" FontWeight="SemiBold" />
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <TextBlock Text="MCP Servers &amp; Skills" FontSize="22" FontWeight="SemiBold" Foreground="#EEECE2" VerticalAlignment="Center" />
+                        <Button Content="Refresh" Click="RefreshServer_Click" Background="#2A2926" BorderBrush="#3A3834" Foreground="#EEECE2" CornerRadius="8" />
+                    </StackPanel>
                     <ScrollViewer Grid.Row="1">
-                        <StackPanel Spacing="12">
-                            <TextBlock Text="MCP Servers" FontWeight="SemiBold" />
-                            <TextBlock x:Name="McpSummaryText" Text="Connect to an OpenCode server to view MCP servers." TextWrapping="Wrap" IsTextSelectionEnabled="True" />
-                            <TextBlock Text="Skills" FontWeight="SemiBold" Margin="0,8,0,0" />
-                            <TextBlock x:Name="SkillsSummaryText" Text="No skills loaded yet." TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                        <StackPanel Spacing="16" MaxWidth="820" HorizontalAlignment="Left">
+                            <TextBlock Text="MCP Servers" FontSize="14" FontWeight="SemiBold" Foreground="#D97757" />
+                            <StackPanel x:Name="McpListPanel" Spacing="8" />
+                            <TextBlock Text="Skills" FontSize="14" FontWeight="SemiBold" Foreground="#D97757" Margin="0,8,0,0" />
+                            <StackPanel x:Name="SkillsListPanel" Spacing="8" />
                         </StackPanel>
                     </ScrollViewer>
                 </Grid>
 
-                <!-- 5. ENGINE & LOGS PAGE -->
-                <Grid x:Name="EnginePage" Visibility="Collapsed" RowSpacing="10">
+                <!-- 4. ENGINE & LOGS PAGE -->
+                <Grid x:Name="EnginePage" Visibility="Collapsed" Padding="28,20" RowSpacing="12">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <TextBlock Text="Local OpenCode Engine &amp; Bridge" FontSize="20" FontWeight="SemiBold" />
+                    <TextBlock Text="Local OpenCode Engine &amp; Bridge" FontSize="22" FontWeight="SemiBold" Foreground="#EEECE2" />
                     <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
-                        <Button Content="Start Local Engine" Style="{StaticResource AccentButtonStyle}" Click="StartEngine_Click" />
-                        <Button Content="Stop Local Engine" Click="StopEngine_Click" />
-                        <Button Content="Clear Logs" Click="ClearLogs_Click" />
+                        <Button Content="Start Local Engine" Click="StartEngine_Click" Background="#D97757" Foreground="White" BorderThickness="0" CornerRadius="8" Padding="14,7" />
+                        <Button Content="Stop Local Engine" Click="StopEngine_Click" Background="#2A2926" BorderBrush="#3A3834" Foreground="#EEECE2" CornerRadius="8" Padding="14,7" />
+                        <Button Content="Clear Logs" Click="ClearLogs_Click" Background="#2A2926" BorderBrush="#3A3834" Foreground="#A6A49C" CornerRadius="8" Padding="14,7" />
                     </StackPanel>
                     <TextBox
                         x:Name="EngineLogsBox"
@@ -201,25 +449,30 @@
                         AcceptsReturn="True"
                         TextWrapping="Wrap"
                         FontFamily="Consolas"
+                        FontSize="12"
+                        Background="#181715"
+                        BorderBrush="#3A3834"
+                        Foreground="#EEECE2"
+                        CornerRadius="10"
                         ScrollViewer.VerticalScrollBarVisibility="Auto" />
                 </Grid>
 
-                <!-- 6. SETTINGS PAGE -->
-                <ScrollViewer x:Name="SettingsPage" Visibility="Collapsed">
-                    <StackPanel Spacing="12" MaxWidth="560" HorizontalAlignment="Left">
-                        <TextBlock Text="Connection &amp; Workspace Settings" FontSize="20" FontWeight="SemiBold" />
-                        <TextBox x:Name="ServerUrlBox" Header="OpenCode Server URL" PlaceholderText="http://127.0.0.1:4096" />
-                        <PasswordBox x:Name="ServerPasswordBox" Header="Server Password (optional for local auto-start)" />
-                        <TextBox x:Name="WorkingDirBox" Header="Default Working Directory" PlaceholderText="C:\Users\..." />
+                <!-- 5. SETTINGS PAGE -->
+                <ScrollViewer x:Name="SettingsPage" Visibility="Collapsed" Padding="28,20">
+                    <StackPanel Spacing="14" MaxWidth="560" HorizontalAlignment="Left">
+                        <TextBlock Text="Connection &amp; Workspace Settings" FontSize="22" FontWeight="SemiBold" Foreground="#EEECE2" />
+                        <TextBox x:Name="ServerUrlBox" Header="OpenCode Server URL" PlaceholderText="http://127.0.0.1:4096" Background="#2A2926" BorderBrush="#3A3834" Foreground="#EEECE2" CornerRadius="8" />
+                        <PasswordBox x:Name="ServerPasswordBox" Header="Server Password (optional for local auto-start)" Background="#2A2926" BorderBrush="#3A3834" Foreground="#EEECE2" CornerRadius="8" />
+                        <TextBox x:Name="WorkingDirBox" Header="Default Working Directory" PlaceholderText="C:\Users\..." Background="#2A2926" BorderBrush="#3A3834" Foreground="#EEECE2" CornerRadius="8" />
                         <ToggleSwitch x:Name="AutoStartToggle" Header="Auto-start local OpenCode server on launch" IsOn="True" />
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button Content="Save &amp; Connect" Style="{StaticResource AccentButtonStyle}" Click="SaveSettings_Click" />
-                            <Button Content="Reset Permission Defaults" Click="ResetPermissions_Click" />
+                            <Button Content="Save &amp; Connect" Click="SaveSettings_Click" Background="#D97757" Foreground="White" BorderThickness="0" CornerRadius="8" Padding="16,8" />
+                            <Button Content="Reset Permission Defaults" Click="ResetPermissions_Click" Background="#2A2926" BorderBrush="#3A3834" Foreground="#EEECE2" CornerRadius="8" Padding="14,8" />
                         </StackPanel>
-                        <TextBlock x:Name="SettingsStatusText" Opacity="0.8" TextWrapping="Wrap" />
+                        <TextBlock x:Name="SettingsStatusText" Foreground="#A6A49C" TextWrapping="Wrap" />
                     </StackPanel>
                 </ScrollViewer>
             </Grid>
-        </NavigationView>
+        </Grid>
     </Grid>
 </Window>

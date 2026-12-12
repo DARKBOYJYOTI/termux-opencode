@@ -9,7 +9,7 @@ using OpenCode.Core.Models;
 namespace OpenCode.Core.Api;
 
 /// <summary>
-/// AOT-safe OpenCode v2 HTTP + SSE API client mirroring Android's OpenCodeApi.kt.
+/// AOT-safe OpenCode v2 HTTP + SSE API client with full feature parity with Android's OpenCodeApi.kt.
 /// Uses a single shared SocketsHttpHandler to prevent socket exhaustion and RAM leaks.
 /// </summary>
 public sealed class OpenCodeApiClient : IDisposable
@@ -78,11 +78,29 @@ public sealed class OpenCodeApiClient : IDisposable
         return fallback;
     }
 
+    private static string WithDirectoryQuery(string path, string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory)) return path;
+        string sep = path.Contains('?') ? "&" : "?";
+        return $"{path}{sep}directory={Uri.EscapeDataString(directory)}";
+    }
+
     private static JsonNode? TryProp(JsonNode? node, string name) =>
         node is JsonObject obj && obj.TryGetPropertyValue(name, out var val) ? val : null;
 
     private static string? TryString(JsonNode? node, string name) =>
         TryProp(node, name) is JsonValue val && val.TryGetValue<string>(out var s) ? s : null;
+
+    private static bool TryBool(JsonNode? node, string name, bool fallback)
+    {
+        var p = TryProp(node, name);
+        if (p is JsonValue v)
+        {
+            if (v.TryGetValue<bool>(out var b)) return b;
+            if (v.TryGetValue<string>(out var s) && bool.TryParse(s, out var bs)) return bs;
+        }
+        return fallback;
+    }
 
     private static double TryDouble(JsonNode? node, string name) =>
         TryProp(node, name) is JsonValue val && val.TryGetValue<double>(out var d) ? d : 0;
@@ -129,9 +147,14 @@ public sealed class OpenCodeApiClient : IDisposable
             ?? new ServerInfo();
     }
 
-    public async Task<List<SessionInfo>> ListSessionsAsync(int limit = 100, CancellationToken ct = default)
+    public async Task<List<SessionInfo>> ListSessionsAsync(int limit = 150, string? search = null, CancellationToken ct = default)
     {
-        using var req = CreateRequest(HttpMethod.Get, $"/api/session?limit={limit}&order=desc&archived=false");
+        string path = $"/api/session?limit={limit}&order=desc&archived=false";
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            path += $"&search={Uri.EscapeDataString(search.Trim())}";
+        }
+        using var req = CreateRequest(HttpMethod.Get, path);
         var root = await SendJsonAsync(req, ct).ConfigureAwait(false);
         var dataArr = (TryProp(root, "data") as JsonArray) ?? (root as JsonArray);
         if (dataArr is null) return [];
@@ -146,10 +169,26 @@ public sealed class OpenCodeApiClient : IDisposable
         return list;
     }
 
-    public async Task<SessionInfo> CreateSessionAsync(string? title = null, string? directory = null, CancellationToken ct = default)
+    public async Task<SessionInfo> CreateSessionAsync(
+        string? title = null,
+        string? directory = null,
+        string? agent = null,
+        ModelRef? model = null,
+        CancellationToken ct = default)
     {
         var payload = new JsonObject();
         if (!string.IsNullOrWhiteSpace(title)) payload["title"] = title;
+        if (!string.IsNullOrWhiteSpace(agent)) payload["agent"] = agent;
+        if (model is not null)
+        {
+            var mObj = new JsonObject
+            {
+                ["id"] = model.Id,
+                ["providerID"] = model.ProviderId,
+            };
+            if (!string.IsNullOrWhiteSpace(model.Variant)) mObj["variant"] = model.Variant;
+            payload["model"] = mObj;
+        }
         if (!string.IsNullOrWhiteSpace(directory))
         {
             payload["location"] = new JsonObject { ["directory"] = directory };
@@ -163,22 +202,98 @@ public sealed class OpenCodeApiClient : IDisposable
             ?? throw new InvalidOperationException("Invalid session response");
     }
 
+    public async Task RenameSessionAsync(string sessionId, string title, CancellationToken ct = default)
+    {
+        var payload = new JsonObject { ["title"] = title };
+        using var req = CreateRequest(HttpMethod.Patch, $"/api/session/{Uri.EscapeDataString(sessionId)}", payload.ToJsonString());
+        await SendJsonAsync(req, ct).ConfigureAwait(false);
+    }
+
     public async Task DeleteSessionAsync(string sessionId, CancellationToken ct = default)
     {
         using var req = CreateRequest(HttpMethod.Delete, $"/api/session/{Uri.EscapeDataString(sessionId)}");
         await SendJsonAsync(req, ct).ConfigureAwait(false);
     }
 
+    public async Task<SessionInfo> ForkSessionAsync(string sessionId, CancellationToken ct = default)
+    {
+        using var req = CreateRequest(HttpMethod.Post, $"/api/session/{Uri.EscapeDataString(sessionId)}/fork", "{}");
+        var root = await SendJsonAsync(req, ct).ConfigureAwait(false);
+        var dataNode = TryProp(root, "data") ?? root;
+        if (dataNode is null) throw new InvalidOperationException("Empty fork response");
+        return JsonSerializer.Deserialize(dataNode.ToJsonString(), OpenCodeJsonContext.Default.SessionInfo)
+            ?? throw new InvalidOperationException("Invalid fork response");
+    }
+
+    public async Task CompactSessionAsync(string sessionId, CancellationToken ct = default)
+    {
+        using var req = CreateRequest(HttpMethod.Post, $"/api/session/{Uri.EscapeDataString(sessionId)}/compact", "{}");
+        await SendJsonAsync(req, ct).ConfigureAwait(false);
+    }
+
+    public async Task SwitchAgentAsync(string sessionId, string agentId, CancellationToken ct = default)
+    {
+        var payload = new JsonObject { ["agent"] = agentId };
+        using var req = CreateRequest(HttpMethod.Post, $"/api/session/{Uri.EscapeDataString(sessionId)}/agent", payload.ToJsonString());
+        await SendJsonAsync(req, ct).ConfigureAwait(false);
+    }
+
+    public async Task SwitchModelAsync(string sessionId, ModelRef model, CancellationToken ct = default)
+    {
+        var mObj = new JsonObject
+        {
+            ["id"] = model.Id,
+            ["providerID"] = model.ProviderId,
+        };
+        if (!string.IsNullOrWhiteSpace(model.Variant)) mObj["variant"] = model.Variant;
+        var payload = new JsonObject { ["model"] = mObj };
+        using var req = CreateRequest(HttpMethod.Post, $"/api/session/{Uri.EscapeDataString(sessionId)}/model", payload.ToJsonString());
+        await SendJsonAsync(req, ct).ConfigureAwait(false);
+    }
+
     /// <summary>
-    /// OpenCode v2 prompt endpoint: POST /api/session/:id/prompt with {"text": "..."}.
+    /// OpenCode v2 prompt endpoint: POST /api/session/:id/prompt with {"text": "...", "files": [...]}.
     /// </summary>
-    public async Task SendPromptAsync(string sessionId, string text, CancellationToken ct = default)
+    public async Task SendPromptAsync(
+        string sessionId,
+        string text,
+        IReadOnlyList<PromptAttachment>? files = null,
+        CancellationToken ct = default)
     {
         var payload = new JsonObject
         {
             ["text"] = text,
         };
+        if (files is { Count: > 0 })
+        {
+            var filesArr = new JsonArray();
+            foreach (var f in files)
+            {
+                var fo = new JsonObject { ["uri"] = f.Uri };
+                if (!string.IsNullOrWhiteSpace(f.Name)) fo["name"] = f.Name;
+                filesArr.Add((JsonNode)fo);
+            }
+            payload["files"] = filesArr;
+        }
         using var req = CreateRequest(HttpMethod.Post, $"/api/session/{Uri.EscapeDataString(sessionId)}/prompt", payload.ToJsonString());
+        await SendJsonAsync(req, ct).ConfigureAwait(false);
+    }
+
+    public async Task RunCommandAsync(string sessionId, string name, string text = "", CancellationToken ct = default)
+    {
+        var payload = new JsonObject
+        {
+            ["name"] = name,
+            ["text"] = text,
+        };
+        using var req = CreateRequest(HttpMethod.Post, $"/api/session/{Uri.EscapeDataString(sessionId)}/command", payload.ToJsonString());
+        await SendJsonAsync(req, ct).ConfigureAwait(false);
+    }
+
+    public async Task ActivateSkillAsync(string sessionId, string skillId, CancellationToken ct = default)
+    {
+        var payload = new JsonObject { ["skill"] = skillId };
+        using var req = CreateRequest(HttpMethod.Post, $"/api/session/{Uri.EscapeDataString(sessionId)}/skill", payload.ToJsonString());
         await SendJsonAsync(req, ct).ConfigureAwait(false);
     }
 
@@ -215,10 +330,124 @@ public sealed class OpenCodeApiClient : IDisposable
             ?? body;
     }
 
-    /// <summary>
-    /// Parses OpenCode v2.x messages (type="user" with top-level text, type="assistant" with content[])
-    /// while skipping non-chat lifecycle events (idle, model-switched, etc.) and sorting chronologically.
-    /// </summary>
+    // ── Agents, Models, Commands ──────────────────────────────────────────────
+
+    public async Task<List<AgentInfo>> ListAgentsAsync(string? directory = null, CancellationToken ct = default)
+    {
+        using var req = CreateRequest(HttpMethod.Get, WithDirectoryQuery("/api/agent", directory));
+        var root = await SendJsonAsync(req, ct).ConfigureAwait(false);
+        var arr = (TryProp(root, "data") as JsonArray) ?? (root as JsonArray);
+        if (arr is null) return [];
+
+        var list = new List<AgentInfo>(arr.Count);
+        foreach (var item in arr)
+        {
+            if (item is not JsonObject o) continue;
+            string? id = TryString(o, "id");
+            if (string.IsNullOrWhiteSpace(id)) continue;
+            string name = TryString(o, "name") ?? id;
+            string? desc = TryString(o, "description");
+            string mode = TryString(o, "mode") ?? "primary";
+            bool hidden = TryBool(o, "hidden", false);
+
+            ModelRef? modelRef = null;
+            if (TryProp(o, "model") is JsonObject mo)
+            {
+                string? mid = TryString(mo, "id") ?? TryString(mo, "modelID");
+                string pid = TryString(mo, "providerID") ?? "opencode";
+                string? variant = TryString(mo, "variant");
+                if (!string.IsNullOrWhiteSpace(mid)) modelRef = new ModelRef(mid, pid, variant);
+            }
+
+            list.Add(new AgentInfo(id, name, desc, mode, hidden, modelRef));
+        }
+        return list;
+    }
+
+    private static ModelInfo? ParseModelInfo(JsonObject o)
+    {
+        string? id = TryString(o, "id");
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        string modelId = TryString(o, "modelID") ?? id;
+        string providerId = TryString(o, "providerID") ?? "default";
+        string name = TryString(o, "name") ?? id;
+        bool enabled = TryBool(o, "enabled", true);
+        int contextLimit = (int)TryDouble(TryProp(o, "limit"), "context");
+
+        var variants = new List<string>();
+        var variantsNode = TryProp(o, "variants");
+        if (variantsNode is JsonArray vArr)
+        {
+            foreach (var v in vArr)
+            {
+                string? vid = v is JsonObject vo
+                    ? TryString(vo, "id") ?? TryString(vo, "name")
+                    : v is JsonValue vv && vv.TryGetValue<string>(out var vs) ? vs : null;
+                if (!string.IsNullOrWhiteSpace(vid)) variants.Add(vid);
+            }
+        }
+        else if (variantsNode is JsonObject vObj)
+        {
+            foreach (var kv in vObj)
+            {
+                if (!string.IsNullOrWhiteSpace(kv.Key)) variants.Add(kv.Key);
+            }
+        }
+
+        return new ModelInfo(id, providerId, name, TryString(o, "family"), enabled, contextLimit, modelId, variants);
+    }
+
+    public async Task<List<ModelInfo>> ListModelsAsync(string? directory = null, CancellationToken ct = default)
+    {
+        using var req = CreateRequest(HttpMethod.Get, WithDirectoryQuery("/api/model", directory));
+        var root = await SendJsonAsync(req, ct).ConfigureAwait(false);
+        var arr = (TryProp(root, "data") as JsonArray) ?? (root as JsonArray);
+        if (arr is null) return [];
+
+        var list = new List<ModelInfo>(arr.Count);
+        foreach (var item in arr)
+        {
+            if (item is not JsonObject o) continue;
+            var parsed = ParseModelInfo(o);
+            if (parsed is not null) list.Add(parsed);
+        }
+        return list;
+    }
+
+    public async Task<ModelInfo?> GetDefaultModelAsync(string? directory = null, CancellationToken ct = default)
+    {
+        try
+        {
+            using var req = CreateRequest(HttpMethod.Get, WithDirectoryQuery("/api/model/default", directory));
+            var root = await SendJsonAsync(req, ct).ConfigureAwait(false);
+            if (TryProp(root, "data") is JsonObject dataObj) return ParseModelInfo(dataObj);
+            if (root is JsonObject rootObj) return ParseModelInfo(rootObj);
+        }
+        catch
+        {
+        }
+        return null;
+    }
+
+    public async Task<List<CommandInfo>> ListCommandsAsync(string? directory = null, CancellationToken ct = default)
+    {
+        using var req = CreateRequest(HttpMethod.Get, WithDirectoryQuery("/api/command", directory));
+        var root = await SendJsonAsync(req, ct).ConfigureAwait(false);
+        var arr = (TryProp(root, "data") as JsonArray) ?? (root as JsonArray);
+        if (arr is null) return [];
+
+        var list = new List<CommandInfo>(arr.Count);
+        foreach (var item in arr)
+        {
+            if (item is null) continue;
+            var parsed = JsonSerializer.Deserialize(item.ToJsonString(), OpenCodeJsonContext.Default.CommandInfo);
+            if (parsed is not null) list.Add(parsed);
+        }
+        return list;
+    }
+
+    // ── Messages ──────────────────────────────────────────────────────────────
+
     public async Task<List<ChatMessage>> GetSessionMessagesAsync(string sessionId, int limit = 200, CancellationToken ct = default)
     {
         using var req = CreateRequest(HttpMethod.Get, $"/api/session/{Uri.EscapeDataString(sessionId)}/message?limit={limit}");
@@ -231,18 +460,18 @@ public sealed class OpenCodeApiClient : IDisposable
         {
             if (node is not JsonObject obj) continue;
 
-            // OpenCode v2 schema uses top-level "type" ("user", "assistant", "idle", "model-switched", ...)
             string? msgType = TryString(obj, "type");
             if (!string.IsNullOrEmpty(msgType))
             {
                 if (!msgType.Equals("user", StringComparison.OrdinalIgnoreCase) &&
                     !msgType.Equals("assistant", StringComparison.OrdinalIgnoreCase))
                 {
-                    continue; // Skip lifecycle events (idle, model-switched, etc.)
+                    continue;
                 }
 
                 string id = TryString(obj, "id") ?? Guid.NewGuid().ToString("N");
                 double created = TryDouble(TryProp(obj, "time"), "created");
+                string? modelLabel = TryString(TryProp(obj, "model"), "id");
                 var textSb = new StringBuilder();
                 var reasoningSb = new StringBuilder();
 
@@ -265,11 +494,10 @@ public sealed class OpenCodeApiClient : IDisposable
                 }
 
                 if (textSb.Length == 0 && reasoningSb.Length == 0) continue;
-                results.Add(new ChatMessage(id, msgType.ToLowerInvariant(), textSb.ToString().Trim(), reasoningSb.ToString().Trim(), created));
+                results.Add(new ChatMessage(id, msgType.ToLowerInvariant(), textSb.ToString().Trim(), reasoningSb.ToString().Trim(), created, false, modelLabel));
                 continue;
             }
 
-            // Legacy v1 fallback (info.role + parts[])
             var info = TryProp(obj, "info") as JsonObject ?? obj;
             string legacyId = TryString(info, "id") ?? Guid.NewGuid().ToString("N");
             string legacyRole = TryString(info, "role") ?? "assistant";
@@ -284,7 +512,6 @@ public sealed class OpenCodeApiClient : IDisposable
             results.Add(new ChatMessage(legacyId, legacyRole, legacyText.ToString().Trim(), legacyReasoning.ToString().Trim(), legacyCreated));
         }
 
-        // OpenCode returns messages newest-first; sort chronologically for chat display.
         results.Sort(static (a, b) => a.CreatedAt.CompareTo(b.CreatedAt));
         return results;
     }
@@ -324,9 +551,11 @@ public sealed class OpenCodeApiClient : IDisposable
         }
     }
 
-    public async Task<List<McpServerInfo>> ListMcpServersAsync(CancellationToken ct = default)
+    // ── MCP & Skills ──────────────────────────────────────────────────────────
+
+    public async Task<List<McpServerInfo>> ListMcpServersAsync(string? directory = null, CancellationToken ct = default)
     {
-        using var req = CreateRequest(HttpMethod.Get, "/api/mcp");
+        using var req = CreateRequest(HttpMethod.Get, WithDirectoryQuery("/api/mcp", directory));
         var root = await SendJsonAsync(req, ct).ConfigureAwait(false);
         var dataNode = TryProp(root, "data") ?? root;
 
@@ -361,9 +590,21 @@ public sealed class OpenCodeApiClient : IDisposable
         return list;
     }
 
-    public async Task<List<SkillInfo>> ListSkillsAsync(CancellationToken ct = default)
+    public async Task ConnectMcpAsync(string name, string? directory = null, CancellationToken ct = default)
     {
-        using var req = CreateRequest(HttpMethod.Get, "/api/skill");
+        using var req = CreateRequest(HttpMethod.Post, WithDirectoryQuery($"/api/mcp/{Uri.EscapeDataString(name)}/connect", directory), "{}");
+        await SendJsonAsync(req, ct).ConfigureAwait(false);
+    }
+
+    public async Task DisconnectMcpAsync(string name, string? directory = null, CancellationToken ct = default)
+    {
+        using var req = CreateRequest(HttpMethod.Post, WithDirectoryQuery($"/api/mcp/{Uri.EscapeDataString(name)}/disconnect", directory), "{}");
+        await SendJsonAsync(req, ct).ConfigureAwait(false);
+    }
+
+    public async Task<List<SkillInfo>> ListSkillsAsync(string? directory = null, CancellationToken ct = default)
+    {
+        using var req = CreateRequest(HttpMethod.Get, WithDirectoryQuery("/api/skill", directory));
         var root = await SendJsonAsync(req, ct).ConfigureAwait(false);
         var arr = (TryProp(root, "data") as JsonArray) ?? (root as JsonArray);
         if (arr is null) return [];
