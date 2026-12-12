@@ -971,6 +971,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             s.serverPort,
                             s.serverPassword,
                             s.workingDirectory,
+                            s.bindHost,
                         )
                         var lastErr: String = probe.message
                         repeat(15) {
@@ -1026,7 +1027,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startTermuxServer() {
+    fun startTermuxServer() = startTermuxServerWithHost(null)
+
+    private fun startTermuxServerWithHost(overrideBindHost: String?) {
         val ctx = getApplication<Application>()
         refreshTermuxStatus()
         if (!_state.value.termuxInstalled) {
@@ -1051,10 +1054,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val port = localSrv?.let { com.darkboyjyoti.opencode.data.extractPortFromUrl(it.url) } ?: s.serverPort
         val dir = localSrv?.workingDirectory?.ifBlank { s.workingDirectory } ?: s.workingDirectory
-        TermuxBridge.startOpenCodeServer(ctx, port, pass, dir)
+        val bindHost = overrideBindHost ?: s.bindHost
+        TermuxBridge.startOpenCodeServer(ctx, port, pass, dir, bindHost)
             .onSuccess {
                 feedback.hapticConfirm(s.hapticFeedback)
-                _state.update { it.copy(toastMessage = "Starting OpenCode server on :$port...") }
+                _state.update { it.copy(toastMessage = "Starting OpenCode server on $bindHost:$port...") }
                 connectAndLoad(autoStartIfDown = true, showErrors = true)
             }
             .onFailure { e ->
@@ -3831,6 +3835,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setAutoStart(enabled: Boolean) = viewModelScope.launch { prefs.setAutoStart(enabled) }
+
+    fun setAllowLanAccess(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setAllowLanAccess(enabled)
+            val nextHost = if (enabled) "0.0.0.0" else "127.0.0.1"
+            val s = _state.value.settings
+            val localSrv = s.servers.find { it.isTermuxLocal } ?: s.activeServer
+            val pass = localSrv?.password?.trim().orEmpty().ifBlank { s.serverPassword.trim() }
+            val isLocalConnected = _state.value.connection == ConnectionState.CONNECTED &&
+                (s.activeServer?.isTermuxLocal == true || com.darkboyjyoti.opencode.data.isLocalhostUrl(s.serverUrl))
+            if (isLocalConnected && _state.value.termuxInstalled && _state.value.hasTermuxPermission && pass.isNotBlank()) {
+                startTermuxServerWithHost(nextHost)
+            } else {
+                _state.update {
+                    it.copy(
+                        toastMessage = if (enabled) {
+                            "LAN access enabled (0.0.0.0). Restart Termux server to apply."
+                        } else {
+                            "LAN access disabled (127.0.0.1 only)."
+                        }
+                    )
+                }
+            }
+        }
+    }
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefs.setThemeMode(mode) }
     fun setColorTheme(theme: ColorTheme) = viewModelScope.launch { prefs.setColorTheme(theme) }
     fun setShowReasoning(enabled: Boolean) = viewModelScope.launch { prefs.setShowReasoning(enabled) }

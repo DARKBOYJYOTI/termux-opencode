@@ -137,9 +137,11 @@ object TermuxBridge {
         port: Int,
         password: String,
         workDir: String,
+        bindHost: String = "127.0.0.1",
     ): Result<Unit> {
         val safeDir = workDir.replace("'", "'\\''")
         val safePass = password.replace("'", "'\\''")
+        val safeHost = if (bindHost == "0.0.0.0") "0.0.0.0" else "127.0.0.1"
         val script = buildString {
             append("export HOME=/data/data/com.termux/files/home; ")
             append("export PREFIX=/data/data/com.termux/files/usr; ")
@@ -151,8 +153,9 @@ object TermuxBridge {
             append("cd '$safeDir' 2>/dev/null || cd \"\$HOME\"; ")
             if (password.isNotBlank()) {
                 append("export OPENCODE_PASSWORD='$safePass'; ")
+                append("export OPENCODE_SERVER_PASSWORD='$safePass'; ")
             }
-            append("exec \"\$PREFIX/bin/opencode\" serve --hostname 127.0.0.1 --port $port >\"\$HOME/.cache/opencode/serve.log\" 2>&1")
+            append("exec \"\$PREFIX/bin/opencode\" serve --hostname $safeHost --port $port >\"\$HOME/.cache/opencode/serve.log\" 2>&1")
         }
         return runCommand(
             context = context,

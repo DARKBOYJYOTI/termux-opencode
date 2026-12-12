@@ -77,6 +77,7 @@ data class UserSettings(
     val activeServerId: String = LOCAL_TERMUX_SERVER_ID,
     val defaultServerId: String = LOCAL_TERMUX_SERVER_ID,
     val autoStartTermux: Boolean = true,
+    val allowLanAccess: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val colorTheme: ColorTheme = ColorTheme.OPENCODE,
     val showReasoning: Boolean = true,
@@ -91,6 +92,9 @@ data class UserSettings(
 ) {
     val activeServer: ServerProfile?
         get() = servers.find { it.id == activeServerId } ?: servers.firstOrNull()
+
+    val bindHost: String
+        get() = if (allowLanAccess) "0.0.0.0" else "127.0.0.1"
 }
 
 class AppPrefs(private val context: Context) {
@@ -103,6 +107,7 @@ class AppPrefs(private val context: Context) {
         val ACTIVE_SERVER_ID = stringPreferencesKey("active_server_id")
         val DEFAULT_SERVER_ID = stringPreferencesKey("default_server_id")
         val AUTO_START = booleanPreferencesKey("auto_start_termux")
+        val ALLOW_LAN_ACCESS = booleanPreferencesKey("allow_lan_access")
         val LIGHT_THEME = booleanPreferencesKey("light_theme")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val COLOR_THEME = stringPreferencesKey("color_theme")
@@ -192,6 +197,7 @@ class AppPrefs(private val context: Context) {
             activeServerId = active.id,
             defaultServerId = defaultId,
             autoStartTermux = p[Keys.AUTO_START] ?: true,
+            allowLanAccess = p[Keys.ALLOW_LAN_ACCESS] ?: false,
             themeMode = resolvedTheme,
             colorTheme = resolvedColor,
             showReasoning = p[Keys.SHOW_REASONING] ?: true,
@@ -359,6 +365,7 @@ class AppPrefs(private val context: Context) {
     }
 
     suspend fun setAutoStart(enabled: Boolean) = context.dataStore.edit { it[Keys.AUTO_START] = enabled }
+    suspend fun setAllowLanAccess(enabled: Boolean) = context.dataStore.edit { it[Keys.ALLOW_LAN_ACCESS] = enabled }
     suspend fun setThemeMode(mode: ThemeMode) = context.dataStore.edit { it[Keys.THEME_MODE] = mode.name }
     suspend fun setColorTheme(theme: ColorTheme) = context.dataStore.edit { it[Keys.COLOR_THEME] = theme.name }
     suspend fun setShowReasoning(enabled: Boolean) = context.dataStore.edit { it[Keys.SHOW_REASONING] = enabled }

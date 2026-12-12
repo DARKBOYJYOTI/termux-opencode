@@ -154,6 +154,7 @@ fun SettingsScreen(
     var showRawConfig by remember { mutableStateOf(false) }
     var editingServer by remember { mutableStateOf<ServerProfile?>(null) }
     var deletingServer by remember { mutableStateOf<ServerProfile?>(null) }
+    var showLanWarningDialog by remember { mutableStateOf(false) }
     var addingServer by remember { mutableStateOf(false) }
     var phantomInfo by remember { mutableStateOf(com.darkboyjyoti.opencode.data.PhantomProcessHelper.inspect(ctx)) }
     var showPhantomGuide by remember { mutableStateOf(false) }
@@ -621,6 +622,69 @@ fun SettingsScreen(
                                         }
                                     }
                                     ToggleRow("Auto-start Termux server on launch", state.settings.autoStartTermux) { vm.setAutoStart(it) }
+                                    ToggleRow("Allow LAN access (0.0.0.0)", state.settings.allowLanAccess) { wantEnable ->
+                                        if (wantEnable) showLanWarningDialog = true
+                                        else vm.setAllowLanAccess(false)
+                                    }
+                                    if (state.settings.allowLanAccess) {
+                                        val localPort = state.settings.servers.find { it.isTermuxLocal }
+                                            ?.let { com.darkboyjyoti.opencode.data.extractPortFromUrl(it.url) }
+                                            ?: state.settings.serverPort
+                                        val lanIp = remember { detectLocalLanIpv4() }
+                                        val lanUrl = "http://${lanIp ?: "0.0.0.0"}:$localPort"
+                                        var copiedLan by remember { mutableStateOf(false) }
+                                        val warnAmber = Color(0xFFF59E0B)
+                                        Surface(
+                                            color = warnAmber.copy(alpha = 0.10f),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .border(1.dp, warnAmber.copy(alpha = 0.40f), RoundedCornerShape(12.dp)),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = "Security risk: Bound to 0.0.0.0 (all network interfaces). Use a strong password and avoid public Wi-Fi.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = warnAmber,
+                                                )
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Text(
+                                                        text = "LAN URL: $lanUrl",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = colors.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Surface(
+                                                        color = colors.surface.copy(alpha = 0.7f),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier
+                                                            .border(1.dp, colors.outline, RoundedCornerShape(8.dp))
+                                                            .clickable {
+                                                                clipboard.setText(AnnotatedString(lanUrl))
+                                                                copiedLan = true
+                                                            },
+                                                    ) {
+                                                        Text(
+                                                            text = if (copiedLan) "Copied" else "Copy",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = colors.onSurface,
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2132,6 +2196,41 @@ fun SettingsScreen(
         )
     }
 
+    if (showLanWarningDialog) {
+        val warnAmber = Color(0xFFF59E0B)
+        AlertDialog(
+            modifier = Modifier.border(1.dp, warnAmber.copy(alpha = 0.5f), RoundedCornerShape(22.dp)),
+            onDismissRequest = { showLanWarningDialog = false },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = colors.surface,
+            titleContentColor = colors.onSurface,
+            textContentColor = colors.onSurfaceVariant,
+            title = { Text("Enable LAN Access (0.0.0.0)?") },
+            text = {
+                Text(
+                    text = "Security risk: Binding to 0.0.0.0 exposes your local OpenCode server to all devices on the same Wi-Fi/LAN over unencrypted HTTP.\n\n• Keep a strong server password set.\n• Avoid public or untrusted Wi-Fi networks.\n• The Termux server will restart to apply this change.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLanWarningDialog = false
+                        vm.setAllowLanAccess(true)
+                    },
+                ) {
+                    Text("Enable & Restart", color = warnAmber, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLanWarningDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     editingCoreTarget?.let { target ->
         val isUser = target == "user"
         val maxLen = if (isUser) {
@@ -2878,3 +2977,26 @@ private fun ToggleRow(title: String, checked: Boolean, onCheckedChange: (Boolean
         Switch(checked = checked, onCheckedChange = onCheckedChange, colors = claudeSwitchColors())
     }
 }
+
+private fun detectLocalLanIpv4(): String? = runCatching {
+    val ifaces = java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+    val candidates = mutableListOf<Pair<Int, String>>()
+    for (iface in ifaces) {
+        if (!iface.isUp || iface.isLoopback || iface.isVirtual) continue
+        val name = iface.name.orEmpty().lowercase()
+        val priority = when {
+            name.startsWith("wlan") || name.startsWith("wifi") -> 0
+            name.startsWith("eth") || name.startsWith("en") -> 1
+            name.startsWith("ap") || name.startsWith("swlan") -> 2
+            else -> 3
+        }
+        val addrs = iface.inetAddresses?.toList().orEmpty()
+        for (addr in addrs) {
+            if (addr is java.net.Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                val ip = addr.hostAddress?.takeIf { it.isNotBlank() } ?: continue
+                candidates.add(priority to ip)
+            }
+        }
+    }
+    candidates.minByOrNull { it.first }?.second
+}.getOrNull()
