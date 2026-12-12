@@ -1,0 +1,101 @@
+name: Build OpenCode Windows Desktop (WinUI 3 Native AOT)
+
+on:
+  push:
+    branches:
+      - windows-desktop
+    paths:
+      - "windows-app/**"
+      - ".github/workflows/build-windows-app.yml"
+  pull_request:
+    branches:
+      - windows-desktop
+    paths:
+      - "windows-app/**"
+      - ".github/workflows/build-windows-app.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build & Test (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: x64
+            rid: win-x64
+            runner: windows-latest
+            pe_machine: "0x8664"
+          - platform: ARM64
+            rid: win-arm64
+            runner: windows-11-arm
+            pe_machine: "0xAA64"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 9 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Run OpenCode.Core Unit Tests (${{ matrix.platform }})
+        shell: pwsh
+        run: |
+          dotnet test windows-app/OpenCode.Core.Tests/OpenCode.Core.Tests.csproj `
+            --configuration Release `
+            -p:Platform=${{ matrix.platform }} `
+            --verbosity normal
+
+      - name: Publish WinUI 3 Native AOT (${{ matrix.rid }})
+        shell: pwsh
+        run: |
+          dotnet publish windows-app/OpenCode.Windows/OpenCode.Windows.csproj `
+            --configuration Release `
+            --runtime ${{ matrix.rid }} `
+            --self-contained true `
+            -p:Platform=${{ matrix.platform }} `
+            -p:PublishAot=true `
+            -p:WindowsPackageType=None `
+            -p:WindowsAppSDKSelfContained=true `
+            --output publish/${{ matrix.rid }}
+
+      - name: Verify Native PE Architecture (${{ matrix.pe_machine }})
+        shell: pwsh
+        run: |
+          $exe = "publish/${{ matrix.rid }}/OpenCode.exe"
+          if (-not (Test-Path -LiteralPath $exe)) {
+            throw "Expected native executable not found: $exe"
+          }
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+          $hex = ("0x{0:X4}" -f $machine)
+          Write-Host "Verified PE Machine for $exe : $hex (size: $([Math]::Round($bytes.Length / 1MB, 2)) MB)"
+          if ($hex -ne "${{ matrix.pe_machine }}") {
+            throw "PE architecture mismatch! Expected ${{ matrix.pe_machine }}, got $hex"
+          }
+
+      - name: Package Portable Archive & SHA-256
+        shell: pwsh
+        run: |
+          $zip = "OpenCode-Windows-${{ matrix.platform }}-portable.zip"
+          Compress-Archive -Path "publish/${{ matrix.rid }}/*" -DestinationPath $zip -Force
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zip" | Out-File -FilePath "$zip.sha256" -Encoding ascii
+          Get-Item $zip, "$zip.sha256"
+
+      - name: Upload Windows Artifact (${{ matrix.platform }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencode-windows-${{ matrix.platform }}
+          path: |
+            OpenCode-Windows-${{ matrix.platform }}-portable.zip
+            OpenCode-Windows-${{ matrix.platform }}-portable.zip.sha256
+          if-no-files-found: error

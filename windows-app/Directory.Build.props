@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>13.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <Deterministic>true</Deterministic>
+    <Platforms>x64;ARM64</Platforms>
+    <Company>DARKBOYJYOTI</Company>
+    <Product>OpenCode Desktop for Windows</Product>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+</Project>
