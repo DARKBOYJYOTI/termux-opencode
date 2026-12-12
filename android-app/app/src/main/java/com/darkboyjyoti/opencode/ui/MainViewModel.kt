@@ -1745,7 +1745,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     }
-                    if (session.title.isBlank()) {
+                    if (session.title.isNullOrBlank()) {
                         refreshSessionsOnly()
                     }
                 }
