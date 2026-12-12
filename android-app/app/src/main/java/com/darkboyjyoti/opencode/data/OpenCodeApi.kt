@@ -371,9 +371,7 @@ class OpenCodeApi(
                 val reply = msgs.lastOrNull { it.type == "assistant" }
                     ?.parts
                     ?.filterIsInstance<ChatPart.Text>()
-                    ?.joinToString("
-
-") { it.text }
+                    ?.joinToString("\n\n") { it.text }
                     ?.trim()
                     .orEmpty()
                 if (reply.isNotBlank()) return@withContext reply
