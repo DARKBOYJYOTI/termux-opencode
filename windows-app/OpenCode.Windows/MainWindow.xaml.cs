@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -30,11 +31,16 @@ public sealed partial class MainWindow : Window
     private readonly ObservableCollection<string> _renderedMessages = [];
     private readonly List<SessionInfo> _sessions = [];
     private readonly SemaphoreSlim _dialogLock = new(1, 1);
+    private readonly SemaphoreSlim _loadMessagesGate = new(1, 1);
+    private readonly ConcurrentQueue<string> _pendingLogLines = new();
+    private readonly DispatcherQueueTimer _logFlushTimer;
 
     private string? _activeSessionId;
     private bool _suppressDraftWrite;
+    private int _sseRefreshScheduled;
     private CancellationTokenSource? _sseCts;
     private CancellationTokenSource? _connectCts;
+    private CancellationTokenSource? _draftDebounceCts;
 
     public MainWindow(App app)
     {
@@ -42,19 +48,30 @@ public sealed partial class MainWindow : Window
         _dispatcher = DispatcherQueue.GetForCurrentThread();
         InitializeComponent();
 
-        ConfigureDarkTitleBar();
+        ConfigureDarkTitleBarAndIcon();
+
+        _logFlushTimer = _dispatcher.CreateTimer();
+        _logFlushTimer.Interval = TimeSpan.FromMilliseconds(300);
+        _logFlushTimer.Tick += (_, _) => FlushPendingLogs();
+        _logFlushTimer.Start();
 
         MessagesList.ItemsSource = _renderedMessages;
         Closed += MainWindow_Closed;
     }
 
-    private void ConfigureDarkTitleBar()
+    private void ConfigureDarkTitleBarAndIcon()
     {
         try
         {
             nint hwnd = WindowNative.GetWindowHandle(this);
             int useDark = 1;
             _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref useDark, sizeof(int));
+
+            string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "opencode.ico");
+            if (File.Exists(iconPath))
+            {
+                AppWindow.SetIcon(iconPath);
+            }
 
             ExtendsContentIntoTitleBar = true;
             SetTitleBar(AppTitleBar);
@@ -100,7 +117,7 @@ public sealed partial class MainWindow : Window
 
         BuildPermissionsUi();
         RestoreDraftForActiveSession();
-        _ = EnsureConnectedAsync(allowAutoStart: true);
+        _ = Task.Run(() => EnsureConnectedAsync(allowAutoStart: true));
     }
 
     private void OnKillSwitchStateChanged(bool engaged)
@@ -113,15 +130,29 @@ public sealed partial class MainWindow : Window
 
     private void OnEngineLogReceived(string line)
     {
-        _dispatcher.TryEnqueue(() =>
+        _pendingLogLines.Enqueue(line);
+        while (_pendingLogLines.Count > 300 && _pendingLogLines.TryDequeue(out _)) { }
+    }
+
+    private void FlushPendingLogs()
+    {
+        if (_pendingLogLines.IsEmpty) return;
+
+        var sb = new StringBuilder();
+        int count = 0;
+        while (count < 100 && _pendingLogLines.TryDequeue(out var line))
         {
-            if (EngineLogsBox.Text.Length > 24_000)
-            {
-                EngineLogsBox.Text = EngineLogsBox.Text[^12_000..];
-            }
-            EngineLogsBox.Text += line + Environment.NewLine;
-            EngineLogsBox.SelectionStart = EngineLogsBox.Text.Length;
-        });
+            sb.AppendLine(line);
+            count++;
+        }
+        if (sb.Length == 0) return;
+
+        string current = EngineLogsBox.Text;
+        if (current.Length + sb.Length > 24_000)
+        {
+            current = current.Length > 12_000 ? current[^12_000..] : current;
+        }
+        EngineLogsBox.Text = current + sb;
     }
 
     public async Task<AiPermissionManager.PermissionDecision> ShowPermissionApprovalAsync(
@@ -232,7 +263,7 @@ public sealed partial class MainWindow : Window
                     1 => PermissionPolicy.Ask,
                     _ => PermissionPolicy.AllowAlways,
                 };
-                _app.PermissionManager.SetPolicy(capturedCap, policy);
+                _ = Task.Run(() => _app.PermissionManager.SetPolicy(capturedCap, policy));
             };
 
             Grid.SetColumn(textStack, 0);
@@ -376,11 +407,40 @@ public sealed partial class MainWindow : Window
         {
             try
             {
-                await foreach (var _ in _app.ApiClient.StreamEventsAsync(token).ConfigureAwait(false))
+                await foreach (var evt in _app.ApiClient.StreamEventsAsync(token).ConfigureAwait(false))
                 {
-                    if (_activeSessionId is not null)
+                    string? activeSid = _activeSessionId;
+                    if (activeSid is null) continue;
+
+                    // Only refresh when the event actually references this session or message updates
+                    if (!evt.Contains(activeSid, StringComparison.Ordinal) &&
+                        !evt.Contains("message", StringComparison.OrdinalIgnoreCase))
                     {
-                        await LoadMessagesAsync(_activeSessionId, token).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    // Coalesce high-frequency streaming deltas to at most 1 refresh per 350ms (zero UI freeze!)
+                    if (Interlocked.Exchange(ref _sseRefreshScheduled, 1) == 0)
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                await Task.Delay(350, token).ConfigureAwait(false);
+                                string? sid = _activeSessionId;
+                                if (sid is not null)
+                                {
+                                    await LoadMessagesAsync(sid, token).ConfigureAwait(false);
+                                }
+                            }
+                            catch (OperationCanceledException)
+                            {
+                            }
+                            finally
+                            {
+                                Interlocked.Exchange(ref _sseRefreshScheduled, 0);
+                            }
+                        }, token);
                     }
                 }
             }
@@ -395,28 +455,57 @@ public sealed partial class MainWindow : Window
 
     private async Task LoadMessagesAsync(string sessionId, CancellationToken ct = default)
     {
+        if (!await _loadMessagesGate.WaitAsync(0, ct).ConfigureAwait(false))
+        {
+            return;
+        }
+
         try
         {
             var msgs = await _app.ApiClient.GetSessionMessagesAsync(sessionId, ct: ct).ConfigureAwait(false);
+            var formatted = new List<string>(msgs.Count);
+            foreach (var m in msgs)
+            {
+                var sb = new StringBuilder();
+                sb.Append(m.Role.Equals("user", StringComparison.OrdinalIgnoreCase) ? "You: " : "OpenCode: ");
+                if (!string.IsNullOrWhiteSpace(m.Reasoning))
+                {
+                    sb.AppendLine();
+                    sb.AppendLine("[Thinking]");
+                    sb.AppendLine(m.Reasoning);
+                    sb.AppendLine("[/Thinking]");
+                }
+                sb.Append(m.Text);
+                formatted.Add(sb.ToString());
+            }
+
             _dispatcher.TryEnqueue(() =>
             {
                 if (_activeSessionId != sessionId) return;
-                _renderedMessages.Clear();
-                foreach (var m in msgs)
+
+                // Diff-update in-place to avoid destroying ListView containers & freezing UI
+                bool changed = formatted.Count != _renderedMessages.Count;
+                int minCount = Math.Min(formatted.Count, _renderedMessages.Count);
+                for (int i = 0; i < minCount; i++)
                 {
-                    var sb = new StringBuilder();
-                    sb.Append(m.Role.Equals("user", StringComparison.OrdinalIgnoreCase) ? "You: " : "OpenCode: ");
-                    if (!string.IsNullOrWhiteSpace(m.Reasoning))
+                    if (!string.Equals(_renderedMessages[i], formatted[i], StringComparison.Ordinal))
                     {
-                        sb.AppendLine();
-                        sb.AppendLine("[Thinking]");
-                        sb.AppendLine(m.Reasoning);
-                        sb.AppendLine("[/Thinking]");
+                        _renderedMessages[i] = formatted[i];
+                        changed = true;
                     }
-                    sb.Append(m.Text);
-                    _renderedMessages.Add(sb.ToString());
                 }
-                if (_renderedMessages.Count > 0)
+                while (_renderedMessages.Count > formatted.Count)
+                {
+                    _renderedMessages.RemoveAt(_renderedMessages.Count - 1);
+                    changed = true;
+                }
+                for (int i = minCount; i < formatted.Count; i++)
+                {
+                    _renderedMessages.Add(formatted[i]);
+                    changed = true;
+                }
+
+                if (changed && _renderedMessages.Count > 0)
                 {
                     MessagesList.ScrollIntoView(_renderedMessages[^1]);
                 }
@@ -424,6 +513,10 @@ public sealed partial class MainWindow : Window
         }
         catch
         {
+        }
+        finally
+        {
+            _loadMessagesGate.Release();
         }
     }
 
@@ -443,7 +536,25 @@ public sealed partial class MainWindow : Window
     private void PromptInput_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_suppressDraftWrite) return;
-        _app.SettingsStore.SetDraft(_activeSessionId, PromptInput.Text);
+        string? sid = _activeSessionId;
+        string text = PromptInput.Text;
+
+        _draftDebounceCts?.Cancel();
+        _draftDebounceCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _draftDebounceCts = cts;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(400, cts.Token).ConfigureAwait(false);
+                _app.SettingsStore.SetDraft(sid, text);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
     }
 
     private void PromptInput_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
@@ -471,28 +582,33 @@ public sealed partial class MainWindow : Window
             if (!string.IsNullOrEmpty(sideQ))
             {
                 PromptInput.Text = string.Empty;
-                _app.SettingsStore.SetDraft(_activeSessionId, string.Empty);
+                _ = Task.Run(() => _app.SettingsStore.SetDraft(_activeSessionId, string.Empty));
                 await ShowBtwDialogAsync(_activeSessionId, sideQ);
                 return;
             }
         }
 
+        PromptInput.Text = string.Empty;
+        _renderedMessages.Add($"You: {text}");
+        MessagesList.ScrollIntoView(_renderedMessages[^1]);
+
         try
         {
+            string targetSession;
             if (_activeSessionId is null)
             {
                 var created = await _app.ApiClient.CreateSessionAsync(directory: _app.SettingsStore.Current.WorkingDirectory);
-                _app.SettingsStore.MigrateDraft(AppSettingsStore.NewChatDraftKey, created.Id);
+                _ = Task.Run(() => _app.SettingsStore.MigrateDraft(AppSettingsStore.NewChatDraftKey, created.Id));
                 _activeSessionId = created.Id;
+                targetSession = created.Id;
                 ActiveSessionHeader.Text = string.IsNullOrWhiteSpace(created.Title) ? created.Id : created.Title;
             }
+            else
+            {
+                targetSession = _activeSessionId;
+            }
 
-            string targetSession = _activeSessionId;
-            PromptInput.Text = string.Empty;
-            _app.SettingsStore.SetDraft(targetSession, string.Empty);
-            _renderedMessages.Add($"You: {text}");
-            MessagesList.ScrollIntoView(_renderedMessages[^1]);
-
+            _ = Task.Run(() => _app.SettingsStore.SetDraft(targetSession, string.Empty));
             await _app.ApiClient.SendPromptAsync(targetSession, text);
             await LoadMessagesAsync(targetSession);
         }
@@ -549,7 +665,8 @@ public sealed partial class MainWindow : Window
         SwitchPage("chat");
     }
 
-    private void RefreshServer_Click(object sender, RoutedEventArgs e) => _ = EnsureConnectedAsync(allowAutoStart: true);
+    private void RefreshServer_Click(object sender, RoutedEventArgs e) =>
+        _ = Task.Run(() => EnsureConnectedAsync(allowAutoStart: true));
 
     private void SessionsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -558,9 +675,10 @@ public sealed partial class MainWindow : Window
         var s = _sessions[idx];
         _activeSessionId = s.Id;
         ActiveSessionHeader.Text = string.IsNullOrWhiteSpace(s.Title) ? s.Id : s.Title;
+        _renderedMessages.Clear();
         RestoreDraftForActiveSession();
         SwitchPage("chat");
-        _ = LoadMessagesAsync(s.Id);
+        _ = Task.Run(() => LoadMessagesAsync(s.Id));
     }
 
     private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
@@ -585,27 +703,33 @@ public sealed partial class MainWindow : Window
     {
         var cfg = _app.SettingsStore.Current;
         int port = OpenCodeApiClient.ExtractPort(cfg.ServerUrl, OpenCodeApiClient.DefaultPort);
-        bool ok = _app.EngineService.Start(
-            port: port,
-            workingDirectory: cfg.WorkingDirectory,
-            bridgeUrl: _app.BridgeServer.BaseUrl,
-            bridgeToken: _app.BridgeServer.Token,
-            serverPassword: cfg.ServerPassword);
-
-        if (ok)
+        _ = Task.Run(async () =>
         {
-            if (!string.IsNullOrWhiteSpace(_app.EngineService.EffectivePassword))
+            bool ok = _app.EngineService.Start(
+                port: port,
+                workingDirectory: cfg.WorkingDirectory,
+                bridgeUrl: _app.BridgeServer.BaseUrl,
+                bridgeToken: _app.BridgeServer.Token,
+                serverPassword: cfg.ServerPassword);
+
+            if (ok)
             {
-                _app.ApiClient.Password = _app.EngineService.EffectivePassword;
+                if (!string.IsNullOrWhiteSpace(_app.EngineService.EffectivePassword))
+                {
+                    _app.ApiClient.Password = _app.EngineService.EffectivePassword;
+                }
+                await EnsureConnectedAsync(allowAutoStart: false).ConfigureAwait(false);
             }
-            _ = EnsureConnectedAsync(allowAutoStart: false);
-        }
+        });
     }
 
     private void StopEngine_Click(object sender, RoutedEventArgs e)
     {
-        _app.EngineService.Stop();
-        SetConnectionBadge("Offline (Engine stopped)", Color.FromArgb(255, 239, 68, 68));
+        _ = Task.Run(() =>
+        {
+            _app.EngineService.Stop();
+            SetConnectionBadge("Offline (Engine stopped)", Color.FromArgb(255, 239, 68, 68));
+        });
     }
 
     private void ClearLogs_Click(object sender, RoutedEventArgs e)
@@ -620,18 +744,21 @@ public sealed partial class MainWindow : Window
         string wd = WorkingDirBox.Text.Trim();
         bool autoStart = AutoStartToggle.IsOn;
 
-        _app.SettingsStore.Update(s => s with
-        {
-            ServerUrl = url,
-            ServerPassword = pass,
-            WorkingDirectory = wd,
-            AutoStartLocalEngine = autoStart,
-        });
-
         _app.ApiClient.BaseUrl = url;
         _app.ApiClient.Password = pass;
         SettingsStatusText.Text = $"Saved. Connecting to {url}...";
-        _ = EnsureConnectedAsync(allowAutoStart: autoStart);
+
+        _ = Task.Run(async () =>
+        {
+            _app.SettingsStore.Update(s => s with
+            {
+                ServerUrl = url,
+                ServerPassword = pass,
+                WorkingDirectory = wd,
+                AutoStartLocalEngine = autoStart,
+            });
+            await EnsureConnectedAsync(allowAutoStart: autoStart).ConfigureAwait(false);
+        });
     }
 
     private void ResetPermissions_Click(object sender, RoutedEventArgs e)
@@ -647,8 +774,12 @@ public sealed partial class MainWindow : Window
 
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
+        _logFlushTimer.Stop();
         _app.KillSwitch.StateChanged -= OnKillSwitchStateChanged;
         _app.EngineService.LogReceived -= OnEngineLogReceived;
+        _draftDebounceCts?.Cancel();
+        _draftDebounceCts?.Dispose();
+        _draftDebounceCts = null;
         _connectCts?.Cancel();
         _connectCts?.Dispose();
         _connectCts = null;
@@ -656,5 +787,6 @@ public sealed partial class MainWindow : Window
         _sseCts?.Dispose();
         _sseCts = null;
         _dialogLock.Dispose();
+        _loadMessagesGate.Dispose();
     }
 }

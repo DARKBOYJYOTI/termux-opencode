@@ -9,7 +9,7 @@ using OpenCode.Core.Models;
 namespace OpenCode.Core.Api;
 
 /// <summary>
-/// AOT-safe OpenCode HTTP + SSE API client mirroring Android's OpenCodeApi.kt.
+/// AOT-safe OpenCode v2 HTTP + SSE API client mirroring Android's OpenCodeApi.kt.
 /// Uses a single shared SocketsHttpHandler to prevent socket exhaustion and RAM leaks.
 /// </summary>
 public sealed class OpenCodeApiClient : IDisposable
@@ -169,17 +169,14 @@ public sealed class OpenCodeApiClient : IDisposable
         await SendJsonAsync(req, ct).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// OpenCode v2 prompt endpoint: POST /api/session/:id/prompt with {"text": "..."}.
+    /// </summary>
     public async Task SendPromptAsync(string sessionId, string text, CancellationToken ct = default)
     {
-        var partsArray = new JsonArray();
-        partsArray.Add((JsonNode)new JsonObject
-        {
-            ["type"] = "text",
-            ["text"] = text,
-        });
         var payload = new JsonObject
         {
-            ["parts"] = partsArray,
+            ["text"] = text,
         };
         using var req = CreateRequest(HttpMethod.Post, $"/api/session/{Uri.EscapeDataString(sessionId)}/prompt", payload.ToJsonString());
         await SendJsonAsync(req, ct).ConfigureAwait(false);
@@ -218,6 +215,10 @@ public sealed class OpenCodeApiClient : IDisposable
             ?? body;
     }
 
+    /// <summary>
+    /// Parses OpenCode v2.x messages (type="user" with top-level text, type="assistant" with content[])
+    /// while skipping non-chat lifecycle events (idle, model-switched, etc.) and sorting chronologically.
+    /// </summary>
     public async Task<List<ChatMessage>> GetSessionMessagesAsync(string sessionId, int limit = 200, CancellationToken ct = default)
     {
         using var req = CreateRequest(HttpMethod.Get, $"/api/session/{Uri.EscapeDataString(sessionId)}/message?limit={limit}");
@@ -229,28 +230,98 @@ public sealed class OpenCodeApiClient : IDisposable
         foreach (var node in arr)
         {
             if (node is not JsonObject obj) continue;
-            var info = TryProp(obj, "info") as JsonObject ?? obj;
-            string id = TryString(info, "id") ?? Guid.NewGuid().ToString("N");
-            string role = TryString(info, "role") ?? "assistant";
-            double created = TryDouble(TryProp(info, "time"), "created");
 
-            var textSb = new StringBuilder();
-            var reasoningSb = new StringBuilder();
-            if (TryProp(obj, "parts") is JsonArray parts)
+            // OpenCode v2 schema uses top-level "type" ("user", "assistant", "idle", "model-switched", ...)
+            string? msgType = TryString(obj, "type");
+            if (!string.IsNullOrEmpty(msgType))
             {
-                foreach (var p in parts)
+                if (!msgType.Equals("user", StringComparison.OrdinalIgnoreCase) &&
+                    !msgType.Equals("assistant", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (p is not JsonObject pObj) continue;
-                    string pType = TryString(pObj, "type") ?? string.Empty;
-                    string pText = TryString(pObj, "text") ?? string.Empty;
-                    if (pType == "reasoning") reasoningSb.Append(pText);
-                    else if (pType == "text") textSb.Append(pText);
+                    continue; // Skip lifecycle events (idle, model-switched, etc.)
                 }
+
+                string id = TryString(obj, "id") ?? Guid.NewGuid().ToString("N");
+                double created = TryDouble(TryProp(obj, "time"), "created");
+                var textSb = new StringBuilder();
+                var reasoningSb = new StringBuilder();
+
+                if (msgType.Equals("user", StringComparison.OrdinalIgnoreCase))
+                {
+                    string? topText = TryString(obj, "text");
+                    if (!string.IsNullOrWhiteSpace(topText))
+                    {
+                        textSb.Append(topText);
+                    }
+                }
+
+                if (TryProp(obj, "content") is JsonArray contentArr)
+                {
+                    AppendContentParts(contentArr, textSb, reasoningSb);
+                }
+                else if (TryProp(obj, "parts") is JsonArray partsArr)
+                {
+                    AppendContentParts(partsArr, textSb, reasoningSb);
+                }
+
+                if (textSb.Length == 0 && reasoningSb.Length == 0) continue;
+                results.Add(new ChatMessage(id, msgType.ToLowerInvariant(), textSb.ToString().Trim(), reasoningSb.ToString().Trim(), created));
+                continue;
             }
 
-            results.Add(new ChatMessage(id, role, textSb.ToString(), reasoningSb.ToString(), created));
+            // Legacy v1 fallback (info.role + parts[])
+            var info = TryProp(obj, "info") as JsonObject ?? obj;
+            string legacyId = TryString(info, "id") ?? Guid.NewGuid().ToString("N");
+            string legacyRole = TryString(info, "role") ?? "assistant";
+            double legacyCreated = TryDouble(TryProp(info, "time"), "created");
+            var legacyText = new StringBuilder();
+            var legacyReasoning = new StringBuilder();
+            if (TryProp(obj, "parts") is JsonArray legacyParts)
+            {
+                AppendContentParts(legacyParts, legacyText, legacyReasoning);
+            }
+            if (legacyText.Length == 0 && legacyReasoning.Length == 0) continue;
+            results.Add(new ChatMessage(legacyId, legacyRole, legacyText.ToString().Trim(), legacyReasoning.ToString().Trim(), legacyCreated));
         }
+
+        // OpenCode returns messages newest-first; sort chronologically for chat display.
+        results.Sort(static (a, b) => a.CreatedAt.CompareTo(b.CreatedAt));
         return results;
+    }
+
+    private static void AppendContentParts(JsonArray parts, StringBuilder textSb, StringBuilder reasoningSb)
+    {
+        foreach (var p in parts)
+        {
+            if (p is not JsonObject pObj) continue;
+            string pType = TryString(pObj, "type") ?? string.Empty;
+            string pText = TryString(pObj, "text") ?? string.Empty;
+
+            if (pType.Equals("reasoning", StringComparison.OrdinalIgnoreCase) ||
+                pType.Equals("thinking", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrEmpty(pText))
+                {
+                    if (reasoningSb.Length > 0) reasoningSb.AppendLine();
+                    reasoningSb.Append(pText);
+                }
+            }
+            else if (pType.Equals("text", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrEmpty(pText))
+                {
+                    if (textSb.Length > 0) textSb.AppendLine();
+                    textSb.Append(pText);
+                }
+            }
+            else if (pType.Equals("tool-call", StringComparison.OrdinalIgnoreCase) ||
+                     pType.Equals("tool_use", StringComparison.OrdinalIgnoreCase))
+            {
+                string toolName = TryString(pObj, "toolName") ?? TryString(pObj, "name") ?? "tool";
+                if (textSb.Length > 0) textSb.AppendLine();
+                textSb.Append($"[Tool: {toolName}]");
+            }
+        }
     }
 
     public async Task<List<McpServerInfo>> ListMcpServersAsync(CancellationToken ct = default)
