@@ -252,12 +252,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun getPtyChunkSeq(ptyId: String): Long = ptyChunkSeq[ptyId]?.get() ?: 0L
 
     private var sseJob: Job? = null
+    private var connectJob: Job? = null
     private var refreshJob: Job? = null
     private var loadMessagesJob: Job? = null
     private var fallbackPollJob: Job? = null
     private var oauthPollJob: Job? = null
     private var btwJob: Job? = null
     private val ptySockets = mutableMapOf<String, okhttp3.WebSocket>()
+    @Volatile private var prefsLoaded: Boolean = false
+    private val prefsReady = kotlinx.coroutines.CompletableDeferred<Unit>()
     @Volatile private var lastSseEventMs: Long = 0L
     @Volatile private var lastBackgroundMs: Long = 0L
     @Volatile private var lastResumeSyncMs: Long = 0L
@@ -433,6 +436,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     pendingAttachments = getDraftAttachments("__new_chat__"),
                 )
             }
+            prefsLoaded = true
+            prefsReady.complete(Unit)
             refreshTermuxStatus()
 
             launch {
@@ -581,7 +586,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastBackgroundMs = System.currentTimeMillis()
             return
         }
-        if (_state.value.setupStep == SetupStep.NONE) {
+        if (prefsLoaded && _state.value.setupStep == SetupStep.NONE) {
             val now = System.currentTimeMillis()
             if (now - lastResumeSyncMs < 400L) return
             lastResumeSyncMs = now
@@ -591,6 +596,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun ensureStreamingAlive() {
         viewModelScope.launch {
+            if (!prefsLoaded) return@launch
             val now = System.currentTimeMillis()
             val bgDuration = if (lastBackgroundMs > 0L) now - lastBackgroundMs else 0L
             lastBackgroundMs = 0L
@@ -629,7 +635,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-            } else if (_state.value.connection == ConnectionState.DISCONNECTED && _state.value.settings.serverUrl.isNotBlank()) {
+            } else if (_state.value.connection == ConnectionState.DISCONNECTED && _state.value.passwordPromptServer == null && _state.value.settings.serverUrl.isNotBlank()) {
                 connectAndLoad(autoStartIfDown = false)
             }
         }
@@ -919,17 +925,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ── Connection & Termux Server Control ───────────────────────────────────
 
     fun connectAndLoad(autoStartIfDown: Boolean = false, showErrors: Boolean = false) {
-        viewModelScope.launch {
-            val activeSrv = _state.value.settings.activeServer
-            val activeId = activeSrv?.id ?: _state.value.settings.activeServerId
+        connectJob?.cancel()
+        connectJob = viewModelScope.launch {
+            prefsReady.await()
+            val latestSettings = prefs.settingsFlow.first()
+            val activeSrv = latestSettings.activeServer
+            val activeId = activeSrv?.id ?: latestSettings.activeServerId
+            val targetUrl = activeSrv?.url?.takeIf { it.isNotBlank() } ?: latestSettings.serverUrl
+            val targetPass = activeSrv?.password?.ifBlank { latestSettings.serverPassword } ?: latestSettings.serverPassword
+            api.baseUrl = targetUrl
+            api.password = targetPass
             _state.update {
                 it.copy(
+                    settings = latestSettings,
                     connection = ConnectionState.CONNECTING,
                     errorMessage = null,
                     serverStatuses = it.serverStatuses + (activeId to ConnectionState.CONNECTING),
                 )
             }
-            when (val probe = api.probeServer(api.baseUrl, api.password)) {
+            when (val probe = api.probeServer(targetUrl, targetPass)) {
                 is OpenCodeApi.ProbeResult.Ok -> {
                     _state.update { it.copy(serverStatuses = it.serverStatuses + (activeId to ConnectionState.CONNECTED)) }
                     onServerConnected(probe.info)
@@ -1171,7 +1185,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun onServerConnected(info: ServerInfo) {
-        _state.update { it.copy(connection = ConnectionState.CONNECTED, serverInfo = info, errorMessage = null) }
+        _state.update {
+            it.copy(
+                connection = ConnectionState.CONNECTED,
+                serverInfo = info,
+                errorMessage = null,
+                passwordPromptServer = null,
+                passwordPromptError = null,
+                connectionErrorDialog = null,
+            )
+        }
         // Start SSE FIRST so live streaming is immediately active before any prompt!
         startSseLoop()
         refreshAllMetadata()
