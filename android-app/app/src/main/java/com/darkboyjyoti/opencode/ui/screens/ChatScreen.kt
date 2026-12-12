@@ -149,7 +149,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -304,7 +304,7 @@ fun ChatScreen(
 
     // Claude-style keyboard UX: NEVER force keyboard open on cold app start;
     // open keyboard smoothly ONLY when user explicitly triggers New Chat.
-    val newChatFocusNonce by vm.newChatFocusNonce.collectAsState()
+    val newChatFocusNonce by vm.newChatFocusNonce.collectAsStateWithLifecycle()
     var lastHandledNewChatFocusNonce by remember { mutableIntStateOf(newChatFocusNonce) }
     LaunchedEffect(newChatFocusNonce) {
         if (newChatFocusNonce > lastHandledNewChatFocusNonce) {
@@ -439,11 +439,13 @@ fun ChatScreen(
         com.darkboyjyoti.opencode.data.EdgeTtsManager.init(context)
         com.darkboyjyoti.opencode.data.VoiceInputManager.init(context)
     }
-    val autoSpeakEnabled by com.darkboyjyoti.opencode.data.EdgeTtsManager.autoSpeakEnabled.collectAsState()
-    val groqRecording by com.darkboyjyoti.opencode.data.VoiceInputManager.isRecording.collectAsState()
-    val groqTranscribing by com.darkboyjyoti.opencode.data.VoiceInputManager.isTranscribing.collectAsState()
-    val groqRecSec by com.darkboyjyoti.opencode.data.VoiceInputManager.recordingSeconds.collectAsState()
-    val groqMaxReached by com.darkboyjyoti.opencode.data.VoiceInputManager.maxDurationReached.collectAsState()
+    val autoSpeakEnabled by com.darkboyjyoti.opencode.data.EdgeTtsManager.autoSpeakEnabled.collectAsStateWithLifecycle()
+    val activeSpeakingMsgId by com.darkboyjyoti.opencode.data.EdgeTtsManager.speakingId.collectAsStateWithLifecycle()
+    val activeTtsLoading by com.darkboyjyoti.opencode.data.EdgeTtsManager.isLoading.collectAsStateWithLifecycle()
+    val groqRecording by com.darkboyjyoti.opencode.data.VoiceInputManager.isRecording.collectAsStateWithLifecycle()
+    val groqTranscribing by com.darkboyjyoti.opencode.data.VoiceInputManager.isTranscribing.collectAsStateWithLifecycle()
+    val groqRecSec by com.darkboyjyoti.opencode.data.VoiceInputManager.recordingSeconds.collectAsStateWithLifecycle()
+    val groqMaxReached by com.darkboyjyoti.opencode.data.VoiceInputManager.maxDurationReached.collectAsStateWithLifecycle()
     var micSlideDragPx by remember { mutableStateOf(0f) }
     var micSlideDragYPx by remember { mutableStateOf(0f) }
     var voiceRecordingLocked by remember { mutableStateOf(false) }
@@ -609,7 +611,7 @@ fun ChatScreen(
     // - Keyboard-absorbing canvas spacer (maxViewport - activeTurn - ime) -> 0px jump on IME open/close or reply finish
     // - Opening historical sessions starts with 0 canvas spacer and jumps straight to the bottom
     val imeBottomPx = WindowInsets.ime.getBottom(density)
-    val userSubmitNonce by vm.userSubmitNonce.collectAsState()
+    val userSubmitNonce by vm.userSubmitNonce.collectAsStateWithLifecycle()
     var lastHandledSubmitNonce by remember { mutableIntStateOf(userSubmitNonce) }
     var initialHistorySynced by remember(state.currentSession?.id) { mutableStateOf(false) }
     var bottomDockHeightPx by remember { mutableIntStateOf(0) }
@@ -866,9 +868,9 @@ fun ChatScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val globalMemOn by com.darkboyjyoti.opencode.data.MemoryManager.globalEnabled.collectAsState()
-                val disabledMemSessions by com.darkboyjyoti.opencode.data.MemoryManager.disabledSessionIds.collectAsState()
-                val newChatMemOn by com.darkboyjyoti.opencode.data.MemoryManager.newChatMemoryEnabled.collectAsState()
+                val globalMemOn by com.darkboyjyoti.opencode.data.MemoryManager.globalEnabled.collectAsStateWithLifecycle()
+                val disabledMemSessions by com.darkboyjyoti.opencode.data.MemoryManager.disabledSessionIds.collectAsStateWithLifecycle()
+                val newChatMemOn by com.darkboyjyoti.opencode.data.MemoryManager.newChatMemoryEnabled.collectAsStateWithLifecycle()
                 val activeRootSid = state.currentSession?.let { s -> s.parentID?.takeIf { it.isNotBlank() } ?: s.id }
                 val sessionMemOn = globalMemOn && (if (activeRootSid == null) newChatMemOn else activeRootSid !in disabledMemSessions)
                 CircularChromeButton(
@@ -1253,6 +1255,8 @@ fun ChatScreen(
                                                 }
                                                 MessageItem(
                                                     msg = msg,
+                                                    isThisSpeaking = activeSpeakingMsgId == msg.id,
+                                                    ttsLoading = activeTtsLoading && activeSpeakingMsgId == msg.id,
                                                     showReasoning = state.settings.showReasoning,
                                                     contextLimit = state.activeContextLimit,
                                                     models = state.models,
@@ -1341,6 +1345,8 @@ fun ChatScreen(
                                                 }
                                                 AssistantMessageFooter(
                                                     msg = row.msg,
+                                                    isThisSpeaking = activeSpeakingMsgId == row.msg.id,
+                                                    ttsLoading = activeTtsLoading && activeSpeakingMsgId == row.msg.id,
                                                     contextLimit = state.activeContextLimit,
                                                     models = state.models,
                                                     onRegenerate = if (
@@ -3752,6 +3758,8 @@ private fun InlineStepGroupRow(
 @Composable
 private fun MessageItem(
     msg: ChatMessage,
+    isThisSpeaking: Boolean = false,
+    ttsLoading: Boolean = false,
     showReasoning: Boolean,
     contextLimit: Int = 200_000,
     models: List<com.darkboyjyoti.opencode.data.ModelInfo> = emptyList(),
@@ -4454,9 +4462,7 @@ private fun MessageItem(
                             copiedReply = false
                         }
                     }
-                    val speakingMsgId by com.darkboyjyoti.opencode.data.EdgeTtsManager.speakingId.collectAsState()
-                    val ttsLoading by com.darkboyjyoti.opencode.data.EdgeTtsManager.isLoading.collectAsState()
-                    val isThisSpeaking = speakingMsgId == msg.id
+
                     val statsText = remember(msg, effectiveContextLimit) {
                         buildList {
                             msg.durationSec?.let { add(String.format("%.1fs", it)) }
@@ -5000,6 +5006,8 @@ private fun AssistantMessageHeader(
 @Composable
 private fun AssistantMessageFooter(
     msg: ChatMessage,
+    isThisSpeaking: Boolean = false,
+    ttsLoading: Boolean = false,
     contextLimit: Int,
     models: List<com.darkboyjyoti.opencode.data.ModelInfo>,
     onRegenerate: (() -> Unit)?,
@@ -5041,9 +5049,7 @@ private fun AssistantMessageFooter(
                     copiedReply = false
                 }
             }
-            val speakingMsgId by com.darkboyjyoti.opencode.data.EdgeTtsManager.speakingId.collectAsState()
-            val ttsLoading by com.darkboyjyoti.opencode.data.EdgeTtsManager.isLoading.collectAsState()
-            val isThisSpeaking = speakingMsgId == msg.id
+
             val statsText = remember(msg, effectiveContextLimit) {
                 buildList {
                     msg.durationSec?.let { add(String.format("%.1fs", it)) }

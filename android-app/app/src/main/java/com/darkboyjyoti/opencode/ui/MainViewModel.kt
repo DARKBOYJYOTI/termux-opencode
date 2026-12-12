@@ -710,6 +710,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ── Attachments (Gallery Image, Image URL, Local File) ───────────────────
 
+    private fun compressImageBytesIfNeeded(rawBytes: ByteArray, mime: String): Pair<ByteArray, String> {
+        // Keep small PNGs/WebPs/GIFs untouched; downsample & JPEG-compress large photos to prevent OOM & slow draft JSON writes.
+        if (mime.equals("image/gif", ignoreCase = true) || mime.equals("image/svg+xml", ignoreCase = true)) {
+            return rawBytes to mime
+        }
+        if (rawBytes.size <= 700 * 1024) {
+            return rawBytes to mime
+        }
+        return runCatching {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            val srcW = bounds.outWidth
+            val srcH = bounds.outHeight
+            if (srcW <= 0 || srcH <= 0) return@runCatching rawBytes to mime
+            val maxEdge = 2048
+            var sample = 1
+            while (maxOf(srcW / sample, srcH / sample) > maxEdge * 2) {
+                sample *= 2
+            }
+            val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+            }
+            val decoded = android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                ?: return@runCatching rawBytes to mime
+            val scaled = if (maxOf(decoded.width, decoded.height) > maxEdge) {
+                val ratio = maxEdge.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+                val nw = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                val nh = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                android.graphics.Bitmap.createScaledBitmap(decoded, nw, nh, true).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else decoded
+            val out = java.io.ByteArrayOutputStream()
+            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+            scaled.recycle()
+            val compressed = out.toByteArray()
+            if (compressed.size < rawBytes.size) compressed to "image/jpeg" else rawBytes to mime
+        }.getOrDefault(rawBytes to mime)
+    }
+
     fun attachContentUri(uri: Uri, displayName: String = "image.png") {
         viewModelScope.launch {
             runCatching {
@@ -721,10 +762,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (bytes.size > 15 * 1024 * 1024) {
                         throw IllegalStateException("File exceeds 15 MB limit")
                     }
-                    val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    val (finalBytes, finalMime) = compressImageBytesIfNeeded(bytes, mime)
+                    val b64 = Base64.encodeToString(finalBytes, Base64.NO_WRAP)
                     PromptAttachment(
                         id = UUID.randomUUID().toString(),
-                        uri = "data:$mime;base64,$b64",
+                        uri = "data:$finalMime;base64,$b64",
                         name = displayName,
                         kind = "image",
                     )

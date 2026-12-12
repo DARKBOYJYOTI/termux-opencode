@@ -66,7 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -166,17 +166,17 @@ fun SettingsScreen(
         vm.probeAllServers()
     }
 
-    val hubVoiceProvider by com.darkboyjyoti.opencode.data.VoiceInputManager.provider.collectAsState()
-    val hubGeminiModel by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModel.collectAsState()
-    val hubTtsEngine by com.darkboyjyoti.opencode.data.EdgeTtsManager.engine.collectAsState()
-    val memGlobalEnabled by com.darkboyjyoti.opencode.data.MemoryManager.globalEnabled.collectAsState()
-    val memRequireApproval by com.darkboyjyoti.opencode.data.MemoryManager.requireApproval.collectAsState()
-    val memUserProfile by com.darkboyjyoti.opencode.data.MemoryManager.userProfile.collectAsState()
-    val memAgentNotes by com.darkboyjyoti.opencode.data.MemoryManager.agentMemory.collectAsState()
-    val memTopics by com.darkboyjyoti.opencode.data.MemoryManager.topics.collectAsState()
-    val memPendingWrites by com.darkboyjyoti.opencode.data.MemoryManager.pendingWrites.collectAsState()
-    val scheduledTasks by com.darkboyjyoti.opencode.data.SchedulerManager.tasks.collectAsState()
-    val heartbeatConfig by com.darkboyjyoti.opencode.data.SchedulerManager.heartbeat.collectAsState()
+    val hubVoiceProvider by com.darkboyjyoti.opencode.data.VoiceInputManager.provider.collectAsStateWithLifecycle()
+    val hubGeminiModel by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModel.collectAsStateWithLifecycle()
+    val hubTtsEngine by com.darkboyjyoti.opencode.data.EdgeTtsManager.engine.collectAsStateWithLifecycle()
+    val memGlobalEnabled by com.darkboyjyoti.opencode.data.MemoryManager.globalEnabled.collectAsStateWithLifecycle()
+    val memRequireApproval by com.darkboyjyoti.opencode.data.MemoryManager.requireApproval.collectAsStateWithLifecycle()
+    val memUserProfile by com.darkboyjyoti.opencode.data.MemoryManager.userProfile.collectAsStateWithLifecycle()
+    val memAgentNotes by com.darkboyjyoti.opencode.data.MemoryManager.agentMemory.collectAsStateWithLifecycle()
+    val memTopics by com.darkboyjyoti.opencode.data.MemoryManager.topics.collectAsStateWithLifecycle()
+    val memPendingWrites by com.darkboyjyoti.opencode.data.MemoryManager.pendingWrites.collectAsStateWithLifecycle()
+    val scheduledTasks by com.darkboyjyoti.opencode.data.SchedulerManager.tasks.collectAsStateWithLifecycle()
+    val heartbeatConfig by com.darkboyjyoti.opencode.data.SchedulerManager.heartbeat.collectAsStateWithLifecycle()
 
     var editingCoreTarget by remember { mutableStateOf<String?>(null) }
     var editingCoreDraft by remember { mutableStateOf("") }
@@ -1220,7 +1220,7 @@ fun SettingsScreen(
                         // ── Voice & Speech (Gemini STT + Gemini/Edge TTS) ──
                         if (page == SettingsSubPage.VOICE) {
                         var geminiRefreshSource by remember { mutableStateOf<String?>(null) }
-                        val globalFetchingGemini by com.darkboyjyoti.opencode.data.VoiceInputManager.isFetchingGeminiModels.collectAsState()
+                        val globalFetchingGemini by com.darkboyjyoti.opencode.data.VoiceInputManager.isFetchingGeminiModels.collectAsStateWithLifecycle()
                         LaunchedEffect(globalFetchingGemini) {
                             if (!globalFetchingGemini) geminiRefreshSource = null
                         }
@@ -1232,12 +1232,12 @@ fun SettingsScreen(
                                 com.darkboyjyoti.opencode.data.EdgeTtsManager.init(ctx)
                                 com.darkboyjyoti.opencode.data.VoiceInputManager.autoFetchIfNeeded(ctx)
                             }
-                            val activeProvider by com.darkboyjyoti.opencode.data.VoiceInputManager.provider.collectAsState()
-                            val savedGeminiKey by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiApiKey.collectAsState()
-                            val savedGeminiModel by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModel.collectAsState()
-                            val geminiModels by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModels.collectAsState()
-                            val geminiErr by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiFetchError.collectAsState()
-                            val savedLang by com.darkboyjyoti.opencode.data.VoiceInputManager.language.collectAsState()
+                            val activeProvider by com.darkboyjyoti.opencode.data.VoiceInputManager.provider.collectAsStateWithLifecycle()
+                            val savedGeminiKey by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiApiKey.collectAsStateWithLifecycle()
+                            val savedGeminiModel by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModel.collectAsStateWithLifecycle()
+                            val geminiModels by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiModels.collectAsStateWithLifecycle()
+                            val geminiErr by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiFetchError.collectAsStateWithLifecycle()
+                            val savedLang by com.darkboyjyoti.opencode.data.VoiceInputManager.language.collectAsStateWithLifecycle()
 
                             var geminiKeyDraft by remember(savedGeminiKey) { mutableStateOf(savedGeminiKey) }
                             var showGeminiKey by remember { mutableStateOf(false) }
@@ -1498,12 +1498,12 @@ fun SettingsScreen(
 
                         // ── Voice Output (TTS: Gemini 3.8 TTS + Edge Neural + Android) ──
                         SectionCard("Voice Output (TTS)") {
-                            val ttsEngine by com.darkboyjyoti.opencode.data.EdgeTtsManager.engine.collectAsState()
-                            val edgeVoice by com.darkboyjyoti.opencode.data.EdgeTtsManager.preferredVoice.collectAsState()
-                            val savedGeminiKey by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiApiKey.collectAsState()
-                            val savedTtsModel by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsModel.collectAsState()
-                            val geminiTtsModels by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsModels.collectAsState()
-                            val savedTtsVoice by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsVoice.collectAsState()
+                            val ttsEngine by com.darkboyjyoti.opencode.data.EdgeTtsManager.engine.collectAsStateWithLifecycle()
+                            val edgeVoice by com.darkboyjyoti.opencode.data.EdgeTtsManager.preferredVoice.collectAsStateWithLifecycle()
+                            val savedGeminiKey by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiApiKey.collectAsStateWithLifecycle()
+                            val savedTtsModel by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsModel.collectAsStateWithLifecycle()
+                            val geminiTtsModels by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsModels.collectAsStateWithLifecycle()
+                            val savedTtsVoice by com.darkboyjyoti.opencode.data.VoiceInputManager.geminiTtsVoice.collectAsStateWithLifecycle()
 
                             var ttsModelMenuOpen by remember { mutableStateOf(false) }
                             var ttsVoiceMenuOpen by remember { mutableStateOf(false) }

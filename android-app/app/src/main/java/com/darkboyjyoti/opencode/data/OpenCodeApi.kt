@@ -50,7 +50,7 @@ class OpenCodeApi(
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private val sseClient = OkHttpClient.Builder()
+    private val sseClient = client.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)

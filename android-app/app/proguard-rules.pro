@@ -1,4 +1,11 @@
--keep class com.darkboyjyoti.opencode.data.** { *; }
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,JavascriptInterface
+-keep,includedescriptorclasses class com.darkboyjyoti.opencode.data.**$$serializer { *; }
+-keepclassmembers class com.darkboyjyoti.opencode.data.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.darkboyjyoti.opencode.data.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 -keepattributes *Annotation*,JavascriptInterface
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
