@@ -2204,7 +2204,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 api.generateSideQuestion(
                     sessionId = session.id,
                     question = question,
-                    directory = session.directory,
+                    directory = session.location?.directory,
                 )
             }.onSuccess { answer ->
                 _state.update {
