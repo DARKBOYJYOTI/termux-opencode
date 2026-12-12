@@ -12,7 +12,6 @@ using OpenCode.Core.Api;
 using OpenCode.Core.Models;
 using OpenCode.Core.Security;
 using OpenCode.Core.Storage;
-using Windows.System;
 using Windows.UI;
 using Windows.UI.Core;
 using WinRT.Interop;
@@ -449,9 +448,9 @@ public sealed partial class MainWindow : Window
 
     private void PromptInput_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Enter)
+        if (e.Key == Windows.System.VirtualKey.Enter)
         {
-            var shiftState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift);
+            var shiftState = InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift);
             if (!shiftState.HasFlag(CoreVirtualKeyStates.Down))
             {
                 e.Handled = true;
