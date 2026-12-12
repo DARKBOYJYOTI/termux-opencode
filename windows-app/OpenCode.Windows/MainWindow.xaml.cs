@@ -1,17 +1,31 @@
 using System.Collections.ObjectModel;
+using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.UI;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using OpenCode.Core.Api;
 using OpenCode.Core.Models;
 using OpenCode.Core.Security;
 using OpenCode.Core.Storage;
+using Windows.System;
+using Windows.UI;
+using Windows.UI.Core;
+using WinRT.Interop;
 
 namespace OpenCode.Windows;
 
 public sealed partial class MainWindow : Window
 {
+    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+
+    [LibraryImport("dwmapi.dll")]
+    private static partial int DwmSetWindowAttribute(nint hwnd, int attr, ref int attrValue, int attrSize);
+
     private readonly App _app;
     private readonly DispatcherQueue _dispatcher;
     private readonly ObservableCollection<string> _renderedMessages = [];
@@ -21,6 +35,7 @@ public sealed partial class MainWindow : Window
     private string? _activeSessionId;
     private bool _suppressDraftWrite;
     private CancellationTokenSource? _sseCts;
+    private CancellationTokenSource? _connectCts;
 
     public MainWindow(App app)
     {
@@ -28,8 +43,47 @@ public sealed partial class MainWindow : Window
         _dispatcher = DispatcherQueue.GetForCurrentThread();
         InitializeComponent();
 
+        ConfigureDarkTitleBar();
+
         MessagesList.ItemsSource = _renderedMessages;
         Closed += MainWindow_Closed;
+    }
+
+    private void ConfigureDarkTitleBar()
+    {
+        try
+        {
+            nint hwnd = WindowNative.GetWindowHandle(this);
+            int useDark = 1;
+            _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref useDark, sizeof(int));
+
+            ExtendsContentIntoTitleBar = true;
+            SetTitleBar(AppTitleBar);
+
+            var tb = AppWindow.TitleBar;
+            tb.ButtonBackgroundColor = Colors.Transparent;
+            tb.ButtonInactiveBackgroundColor = Colors.Transparent;
+            tb.ButtonForegroundColor = Colors.White;
+            tb.ButtonHoverForegroundColor = Colors.White;
+            tb.ButtonHoverBackgroundColor = Color.FromArgb(28, 255, 255, 255);
+            tb.ButtonPressedForegroundColor = Colors.White;
+            tb.ButtonPressedBackgroundColor = Color.FromArgb(48, 255, 255, 255);
+            tb.ButtonInactiveForegroundColor = Color.FromArgb(160, 255, 255, 255);
+        }
+        catch
+        {
+            // Fallback gracefully on older Windows builds
+        }
+    }
+
+    private void SetConnectionBadge(string statusText, Color dotColor)
+    {
+        _dispatcher.TryEnqueue(() =>
+        {
+            ConnectionStatusText.Text = statusText;
+            TitleBarStatusText.Text = statusText;
+            TitleBarStatusDot.Fill = new SolidColorBrush(dotColor);
+        });
     }
 
     public void InitializeServices()
@@ -38,6 +92,7 @@ public sealed partial class MainWindow : Window
         ServerUrlBox.Text = cfg.ServerUrl;
         ServerPasswordBox.Password = cfg.ServerPassword;
         WorkingDirBox.Text = cfg.WorkingDirectory;
+        AutoStartToggle.IsOn = cfg.AutoStartLocalEngine;
 
         BridgeStatusText.Text = $"Bridge: 127.0.0.1:{_app.BridgeServer.Port}";
 
@@ -46,7 +101,7 @@ public sealed partial class MainWindow : Window
 
         BuildPermissionsUi();
         RestoreDraftForActiveSession();
-        _ = ConnectAndSyncAsync();
+        _ = EnsureConnectedAsync(allowAutoStart: true);
     }
 
     private void OnKillSwitchStateChanged(bool engaged)
@@ -66,6 +121,7 @@ public sealed partial class MainWindow : Window
                 EngineLogsBox.Text = EngineLogsBox.Text[^12_000..];
             }
             EngineLogsBox.Text += line + Environment.NewLine;
+            EngineLogsBox.SelectionStart = EngineLogsBox.Text.Length;
         });
     }
 
@@ -189,19 +245,103 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task ConnectAndSyncAsync()
+    private async Task EnsureConnectedAsync(bool allowAutoStart)
+    {
+        _connectCts?.Cancel();
+        _connectCts?.Dispose();
+        _connectCts = new CancellationTokenSource();
+        var ct = _connectCts.Token;
+
+        var cfg = _app.SettingsStore.Current;
+        SetConnectionBadge("Connecting...", Color.FromArgb(255, 245, 158, 11));
+
+        ServerInfo? info = null;
+        try
+        {
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            probeCts.CancelAfter(TimeSpan.FromMilliseconds(2500));
+            info = await _app.ApiClient.GetServerInfoAsync(probeCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return;
+        }
+        catch
+        {
+            // Not reachable yet — try local auto-start if enabled
+        }
+
+        if (info is null && allowAutoStart && cfg.AutoStartLocalEngine && OpenCodeApiClient.IsLocalUrl(cfg.ServerUrl))
+        {
+            int port = OpenCodeApiClient.ExtractPort(cfg.ServerUrl, OpenCodeApiClient.DefaultPort);
+            SetConnectionBadge($"Starting local OpenCode :{port}...", Color.FromArgb(255, 245, 158, 11));
+
+            bool started = _app.EngineService.Start(
+                port: port,
+                workingDirectory: cfg.WorkingDirectory,
+                bridgeUrl: _app.BridgeServer.BaseUrl,
+                bridgeToken: _app.BridgeServer.Token,
+                serverPassword: cfg.ServerPassword);
+
+            if (started)
+            {
+                if (!string.IsNullOrWhiteSpace(_app.EngineService.EffectivePassword))
+                {
+                    _app.ApiClient.Password = _app.EngineService.EffectivePassword;
+                }
+
+                for (int attempt = 0; attempt < 30 && !ct.IsCancellationRequested; attempt++)
+                {
+                    await Task.Delay(500, ct).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(_app.EngineService.EffectivePassword))
+                    {
+                        _app.ApiClient.Password = _app.EngineService.EffectivePassword;
+                    }
+                    try
+                    {
+                        using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        pollCts.CancelAfter(TimeSpan.FromSeconds(2));
+                        info = await _app.ApiClient.GetServerInfoAsync(pollCts.Token).ConfigureAwait(false);
+                        break;
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    catch
+                    {
+                        if (!_app.EngineService.IsRunning) break;
+                    }
+                }
+            }
+        }
+
+        if (info is null)
+        {
+            try
+            {
+                info = await _app.ApiClient.GetServerInfoAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                SetConnectionBadge($"Offline: {ex.Message}", Color.FromArgb(255, 239, 68, 68));
+                return;
+            }
+        }
+
+        await SyncConnectedStateAsync(info, ct).ConfigureAwait(false);
+    }
+
+    private async Task SyncConnectedStateAsync(ServerInfo info, CancellationToken ct)
     {
         try
         {
-            var info = await _app.ApiClient.GetServerInfoAsync();
-            _dispatcher.TryEnqueue(() =>
-            {
-                ConnectionStatusText.Text = $"Connected (v{info.Version})";
-            });
+            int port = OpenCodeApiClient.ExtractPort(_app.ApiClient.BaseUrl, OpenCodeApiClient.DefaultPort);
+            SetConnectionBadge($"Connected v{info.Version} (:{port})", Color.FromArgb(255, 34, 197, 94));
 
-            var sessions = await _app.ApiClient.ListSessionsAsync();
-            var mcps = await _app.ApiClient.ListMcpServersAsync();
-            var skills = await _app.ApiClient.ListSkillsAsync();
+            var sessions = await _app.ApiClient.ListSessionsAsync(ct: ct).ConfigureAwait(false);
+            var mcps = await _app.ApiClient.ListMcpServersAsync(ct).ConfigureAwait(false);
+            var skills = await _app.ApiClient.ListSkillsAsync(ct).ConfigureAwait(false);
 
             _dispatcher.TryEnqueue(() =>
             {
@@ -222,10 +362,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            _dispatcher.TryEnqueue(() =>
-            {
-                ConnectionStatusText.Text = $"Offline: {ex.Message}";
-            });
+            SetConnectionBadge($"Sync Error: {ex.Message}", Color.FromArgb(255, 239, 68, 68));
         }
     }
 
@@ -280,6 +417,10 @@ public sealed partial class MainWindow : Window
                     sb.Append(m.Text);
                     _renderedMessages.Add(sb.ToString());
                 }
+                if (_renderedMessages.Count > 0)
+                {
+                    MessagesList.ScrollIntoView(_renderedMessages[^1]);
+                }
             });
         }
         catch
@@ -304,6 +445,19 @@ public sealed partial class MainWindow : Window
     {
         if (_suppressDraftWrite) return;
         _app.SettingsStore.SetDraft(_activeSessionId, PromptInput.Text);
+    }
+
+    private void PromptInput_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            var shiftState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift);
+            if (!shiftState.HasFlag(CoreVirtualKeyStates.Down))
+            {
+                e.Handled = true;
+                SendPrompt_Click(sender, e);
+            }
+        }
     }
 
     private async void SendPrompt_Click(object sender, RoutedEventArgs e)
@@ -338,6 +492,7 @@ public sealed partial class MainWindow : Window
             PromptInput.Text = string.Empty;
             _app.SettingsStore.SetDraft(targetSession, string.Empty);
             _renderedMessages.Add($"You: {text}");
+            MessagesList.ScrollIntoView(_renderedMessages[^1]);
 
             await _app.ApiClient.SendPromptAsync(targetSession, text);
             await LoadMessagesAsync(targetSession);
@@ -395,7 +550,7 @@ public sealed partial class MainWindow : Window
         SwitchPage("chat");
     }
 
-    private void RefreshServer_Click(object sender, RoutedEventArgs e) => _ = ConnectAndSyncAsync();
+    private void RefreshServer_Click(object sender, RoutedEventArgs e) => _ = EnsureConnectedAsync(allowAutoStart: true);
 
     private void SessionsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -429,20 +584,34 @@ public sealed partial class MainWindow : Window
 
     private void StartEngine_Click(object sender, RoutedEventArgs e)
     {
+        var cfg = _app.SettingsStore.Current;
+        int port = OpenCodeApiClient.ExtractPort(cfg.ServerUrl, OpenCodeApiClient.DefaultPort);
         bool ok = _app.EngineService.Start(
-            port: 4097,
-            workingDirectory: _app.SettingsStore.Current.WorkingDirectory,
+            port: port,
+            workingDirectory: cfg.WorkingDirectory,
             bridgeUrl: _app.BridgeServer.BaseUrl,
-            bridgeToken: _app.BridgeServer.Token);
-        EngineLogsBox.Text += ok
-            ? "[engine] Local OpenCode server started on 127.0.0.1:4097" + Environment.NewLine
-            : "[engine] Could not start local 'opencode' binary (ensure opencode is on PATH)." + Environment.NewLine;
+            bridgeToken: _app.BridgeServer.Token,
+            serverPassword: cfg.ServerPassword);
+
+        if (ok)
+        {
+            if (!string.IsNullOrWhiteSpace(_app.EngineService.EffectivePassword))
+            {
+                _app.ApiClient.Password = _app.EngineService.EffectivePassword;
+            }
+            _ = EnsureConnectedAsync(allowAutoStart: false);
+        }
     }
 
     private void StopEngine_Click(object sender, RoutedEventArgs e)
     {
         _app.EngineService.Stop();
-        EngineLogsBox.Text += "[engine] Local OpenCode server stopped." + Environment.NewLine;
+        SetConnectionBadge("Offline (Engine stopped)", Color.FromArgb(255, 239, 68, 68));
+    }
+
+    private void ClearLogs_Click(object sender, RoutedEventArgs e)
+    {
+        EngineLogsBox.Text = string.Empty;
     }
 
     private void SaveSettings_Click(object sender, RoutedEventArgs e)
@@ -450,18 +619,20 @@ public sealed partial class MainWindow : Window
         string url = OpenCodeApiClient.NormalizeUrl(ServerUrlBox.Text);
         string pass = ServerPasswordBox.Password;
         string wd = WorkingDirBox.Text.Trim();
+        bool autoStart = AutoStartToggle.IsOn;
 
         _app.SettingsStore.Update(s => s with
         {
             ServerUrl = url,
             ServerPassword = pass,
             WorkingDirectory = wd,
+            AutoStartLocalEngine = autoStart,
         });
 
         _app.ApiClient.BaseUrl = url;
         _app.ApiClient.Password = pass;
         SettingsStatusText.Text = $"Saved. Connecting to {url}...";
-        _ = ConnectAndSyncAsync();
+        _ = EnsureConnectedAsync(allowAutoStart: autoStart);
     }
 
     private void ResetPermissions_Click(object sender, RoutedEventArgs e)
@@ -479,6 +650,9 @@ public sealed partial class MainWindow : Window
     {
         _app.KillSwitch.StateChanged -= OnKillSwitchStateChanged;
         _app.EngineService.LogReceived -= OnEngineLogReceived;
+        _connectCts?.Cancel();
+        _connectCts?.Dispose();
+        _connectCts = null;
         _sseCts?.Cancel();
         _sseCts?.Dispose();
         _sseCts = null;

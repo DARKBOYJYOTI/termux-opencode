@@ -97,7 +97,7 @@ public sealed record MemoryEntry(
     [property: JsonPropertyName("updatedAtUtc")] string UpdatedAtUtc);
 
 public sealed record AppSettingsData(
-    [property: JsonPropertyName("serverUrl")] string ServerUrl = "http://127.0.0.1:4097",
+    [property: JsonPropertyName("serverUrl")] string ServerUrl = "http://127.0.0.1:4096",
     [property: JsonPropertyName("serverPassword")] string ServerPassword = "",
     [property: JsonPropertyName("autoStartLocalEngine")] bool AutoStartLocalEngine = true,
     [property: JsonPropertyName("workingDirectory")] string WorkingDirectory = "",

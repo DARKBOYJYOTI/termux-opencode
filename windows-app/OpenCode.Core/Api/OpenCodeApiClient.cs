@@ -14,6 +14,9 @@ namespace OpenCode.Core.Api;
 /// </summary>
 public sealed class OpenCodeApiClient : IDisposable
 {
+    public const int DefaultPort = 4096;
+    public const string DefaultBaseUrl = "http://127.0.0.1:4096";
+
     private readonly SocketsHttpHandler _handler;
     private readonly HttpClient _client;
     private readonly HttpClient _sseClient;
@@ -22,7 +25,7 @@ public sealed class OpenCodeApiClient : IDisposable
     public string BaseUrl { get; set; }
     public string Password { get; set; }
 
-    public OpenCodeApiClient(string baseUrl = "http://127.0.0.1:4097", string password = "")
+    public OpenCodeApiClient(string baseUrl = DefaultBaseUrl, string password = "")
     {
         BaseUrl = NormalizeUrl(baseUrl);
         Password = password;
@@ -49,7 +52,7 @@ public sealed class OpenCodeApiClient : IDisposable
     public static string NormalizeUrl(string raw)
     {
         string trimmed = (raw ?? string.Empty).Trim().TrimEnd('/');
-        if (string.IsNullOrEmpty(trimmed)) return "http://127.0.0.1:4097";
+        if (string.IsNullOrEmpty(trimmed)) return DefaultBaseUrl;
         if (!trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
             !trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
@@ -57,6 +60,32 @@ public sealed class OpenCodeApiClient : IDisposable
         }
         return trimmed;
     }
+
+    public static bool IsLocalUrl(string url)
+    {
+        if (!Uri.TryCreate(NormalizeUrl(url), UriKind.Absolute, out var uri)) return false;
+        return uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("::1", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static int ExtractPort(string url, int fallback = DefaultPort)
+    {
+        if (Uri.TryCreate(NormalizeUrl(url), UriKind.Absolute, out var uri) && uri.Port > 0)
+        {
+            return uri.Port;
+        }
+        return fallback;
+    }
+
+    private static JsonNode? TryProp(JsonNode? node, string name) =>
+        node is JsonObject obj && obj.TryGetPropertyValue(name, out var val) ? val : null;
+
+    private static string? TryString(JsonNode? node, string name) =>
+        TryProp(node, name) is JsonValue val && val.TryGetValue<string>(out var s) ? s : null;
+
+    private static double TryDouble(JsonNode? node, string name) =>
+        TryProp(node, name) is JsonValue val && val.TryGetValue<double>(out var d) ? d : 0;
 
     private HttpRequestMessage CreateRequest(HttpMethod method, string path, string? jsonBody = null)
     {
@@ -104,7 +133,7 @@ public sealed class OpenCodeApiClient : IDisposable
     {
         using var req = CreateRequest(HttpMethod.Get, $"/api/session?limit={limit}&order=desc&archived=false");
         var root = await SendJsonAsync(req, ct).ConfigureAwait(false);
-        var dataArr = root?["data"] as JsonArray;
+        var dataArr = (TryProp(root, "data") as JsonArray) ?? (root as JsonArray);
         if (dataArr is null) return [];
 
         var list = new List<SessionInfo>(dataArr.Count);
@@ -128,7 +157,7 @@ public sealed class OpenCodeApiClient : IDisposable
 
         using var req = CreateRequest(HttpMethod.Post, "/api/session", payload.ToJsonString());
         var root = await SendJsonAsync(req, ct).ConfigureAwait(false);
-        var dataNode = root?["data"] ?? root;
+        var dataNode = TryProp(root, "data") ?? root;
         if (dataNode is null) throw new InvalidOperationException("Empty create session response");
         return JsonSerializer.Deserialize(dataNode.ToJsonString(), OpenCodeJsonContext.Default.SessionInfo)
             ?? throw new InvalidOperationException("Invalid session response");
@@ -184,8 +213,8 @@ public sealed class OpenCodeApiClient : IDisposable
         }
 
         var root = JsonNode.Parse(body);
-        return root?["data"]?["text"]?.GetValue<string>()
-            ?? root?["text"]?.GetValue<string>()
+        return TryString(TryProp(root, "data"), "text")
+            ?? TryString(root, "text")
             ?? body;
     }
 
@@ -193,27 +222,27 @@ public sealed class OpenCodeApiClient : IDisposable
     {
         using var req = CreateRequest(HttpMethod.Get, $"/api/session/{Uri.EscapeDataString(sessionId)}/message?limit={limit}");
         var root = await SendJsonAsync(req, ct).ConfigureAwait(false);
-        var arr = (root?["data"] as JsonArray) ?? (root as JsonArray);
+        var arr = (TryProp(root, "data") as JsonArray) ?? (root as JsonArray);
         if (arr is null) return [];
 
         var results = new List<ChatMessage>(arr.Count);
         foreach (var node in arr)
         {
             if (node is not JsonObject obj) continue;
-            var info = obj["info"] as JsonObject ?? obj;
-            string id = info["id"]?.GetValue<string>() ?? Guid.NewGuid().ToString("N");
-            string role = info["role"]?.GetValue<string>() ?? "assistant";
-            double created = info["time"]?["created"]?.GetValue<double>() ?? 0;
+            var info = TryProp(obj, "info") as JsonObject ?? obj;
+            string id = TryString(info, "id") ?? Guid.NewGuid().ToString("N");
+            string role = TryString(info, "role") ?? "assistant";
+            double created = TryDouble(TryProp(info, "time"), "created");
 
             var textSb = new StringBuilder();
             var reasoningSb = new StringBuilder();
-            if (obj["parts"] is JsonArray parts)
+            if (TryProp(obj, "parts") is JsonArray parts)
             {
                 foreach (var p in parts)
                 {
                     if (p is not JsonObject pObj) continue;
-                    string pType = pObj["type"]?.GetValue<string>() ?? string.Empty;
-                    string pText = pObj["text"]?.GetValue<string>() ?? string.Empty;
+                    string pType = TryString(pObj, "type") ?? string.Empty;
+                    string pText = TryString(pObj, "text") ?? string.Empty;
                     if (pType == "reasoning") reasoningSb.Append(pText);
                     else if (pType == "text") textSb.Append(pText);
                 }
@@ -228,15 +257,35 @@ public sealed class OpenCodeApiClient : IDisposable
     {
         using var req = CreateRequest(HttpMethod.Get, "/api/mcp");
         var root = await SendJsonAsync(req, ct).ConfigureAwait(false);
-        var dataObj = (root?["data"] as JsonObject) ?? (root as JsonObject);
-        if (dataObj is null) return [];
+        var dataNode = TryProp(root, "data") ?? root;
 
         var list = new List<McpServerInfo>();
-        foreach (var kv in dataObj)
+        if (dataNode is JsonArray arr)
         {
-            string status = kv.Value?["status"]?.GetValue<string>() ?? "unknown";
-            string? err = kv.Value?["error"]?.GetValue<string>();
-            list.Add(new McpServerInfo(kv.Key, kv.Key, new McpStatus(status, err)));
+            foreach (var item in arr)
+            {
+                if (item is not JsonObject obj) continue;
+                string name = TryString(obj, "name") ?? TryString(obj, "id") ?? "unknown";
+                string? title = TryString(obj, "title") ?? name;
+                var statusNode = TryProp(obj, "status");
+                string status = statusNode is JsonValue sv && sv.TryGetValue<string>(out var sStr)
+                    ? sStr
+                    : TryString(statusNode, "status") ?? "unknown";
+                string? err = TryString(statusNode, "error") ?? TryString(obj, "error");
+                list.Add(new McpServerInfo(name, title, new McpStatus(status, err)));
+            }
+            return list;
+        }
+
+        if (dataNode is JsonObject dataObj)
+        {
+            foreach (var kv in dataObj)
+            {
+                if (kv.Value is not JsonObject valObj) continue;
+                string status = TryString(valObj, "status") ?? "unknown";
+                string? err = TryString(valObj, "error");
+                list.Add(new McpServerInfo(kv.Key, kv.Key, new McpStatus(status, err)));
+            }
         }
         return list;
     }
@@ -245,7 +294,7 @@ public sealed class OpenCodeApiClient : IDisposable
     {
         using var req = CreateRequest(HttpMethod.Get, "/api/skill");
         var root = await SendJsonAsync(req, ct).ConfigureAwait(false);
-        var arr = (root?["data"] as JsonArray) ?? (root as JsonArray);
+        var arr = (TryProp(root, "data") as JsonArray) ?? (root as JsonArray);
         if (arr is null) return [];
 
         var list = new List<SkillInfo>(arr.Count);

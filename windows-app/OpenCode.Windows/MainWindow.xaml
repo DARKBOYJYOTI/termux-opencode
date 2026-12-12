@@ -8,16 +8,43 @@
         <MicaBackdrop />
     </Window.SystemBackdrop>
 
-    <Grid>
+    <Grid RequestedTheme="Dark">
         <Grid.RowDefinitions>
+            <RowDefinition Height="36" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
+        <!-- Native Dark Custom Title Bar -->
+        <Grid
+            x:Name="AppTitleBar"
+            Grid.Row="0"
+            Background="Transparent"
+            Padding="14,0,148,0">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <FontIcon Glyph="&#xE756;" FontSize="14" Foreground="#A78BFA" />
+                <TextBlock
+                    Text="OpenCode Desktop"
+                    FontSize="12"
+                    FontWeight="SemiBold"
+                    VerticalAlignment="Center" />
+                <Border
+                    Padding="8,2"
+                    CornerRadius="10"
+                    Background="#22FFFFFF"
+                    VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Ellipse x:Name="TitleBarStatusDot" Width="7" Height="7" Fill="#F59E0B" VerticalAlignment="Center" />
+                        <TextBlock x:Name="TitleBarStatusText" Text="Connecting..." FontSize="11" Opacity="0.9" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Grid>
+
         <!-- Hardware Kill-Switch & Live Status Banner -->
         <InfoBar
             x:Name="KillSwitchBanner"
-            Grid.Row="0"
+            Grid.Row="1"
             IsOpen="False"
             IsClosable="False"
             Severity="Error"
@@ -30,7 +57,7 @@
 
         <NavigationView
             x:Name="NavView"
-            Grid.Row="1"
+            Grid.Row="2"
             IsBackButtonVisible="Collapsed"
             IsSettingsVisible="False"
             PaneDisplayMode="Left"
@@ -48,8 +75,9 @@
 
             <NavigationView.PaneFooter>
                 <StackPanel Padding="12,8" Spacing="6">
-                    <TextBlock x:Name="ConnectionStatusText" Text="Disconnected" FontSize="12" Opacity="0.8" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="ConnectionStatusText" Text="Connecting..." FontSize="12" Opacity="0.85" TextTrimming="CharacterEllipsis" />
                     <TextBlock x:Name="BridgeStatusText" Text="Bridge: starting..." FontSize="11" Opacity="0.65" TextTrimming="CharacterEllipsis" />
+                    <Button Content="Reconnect" HorizontalAlignment="Stretch" Click="RefreshServer_Click" />
                     <Button Content="Kill Switch (Ctrl+Alt+Esc)" HorizontalAlignment="Stretch" Click="TriggerKillSwitch_Click" />
                 </StackPanel>
             </NavigationView.PaneFooter>
@@ -69,7 +97,7 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="ActiveSessionHeader" Text="New Chat" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock x:Name="ActiveSessionHeader" Text="New Chat" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                         <Button Grid.Column="1" Content="+ New Chat" Click="NewChat_Click" />
                         <Button Grid.Column="2" Content="Refresh" Click="RefreshServer_Click" />
                     </Grid>
@@ -96,11 +124,12 @@
                         </Grid.ColumnDefinitions>
                         <TextBox
                             x:Name="PromptInput"
-                            PlaceholderText="Ask OpenCode... (use /btw for ephemeral side question)"
+                            PlaceholderText="Ask OpenCode... (Enter to send, Shift+Enter for newline, /btw for side question)"
                             AcceptsReturn="True"
                             TextWrapping="Wrap"
                             MaxHeight="140"
-                            TextChanged="PromptInput_TextChanged" />
+                            TextChanged="PromptInput_TextChanged"
+                            PreviewKeyDown="PromptInput_PreviewKeyDown" />
                         <Button Grid.Column="1" Content="Send" Style="{StaticResource AccentButtonStyle}" Click="SendPrompt_Click" VerticalAlignment="Bottom" />
                         <Button Grid.Column="2" Content="Stop" Click="AbortSession_Click" VerticalAlignment="Bottom" />
                     </Grid>
@@ -163,6 +192,7 @@
                     <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
                         <Button Content="Start Local Engine" Style="{StaticResource AccentButtonStyle}" Click="StartEngine_Click" />
                         <Button Content="Stop Local Engine" Click="StopEngine_Click" />
+                        <Button Content="Clear Logs" Click="ClearLogs_Click" />
                     </StackPanel>
                     <TextBox
                         x:Name="EngineLogsBox"
@@ -178,9 +208,10 @@
                 <ScrollViewer x:Name="SettingsPage" Visibility="Collapsed">
                     <StackPanel Spacing="12" MaxWidth="560" HorizontalAlignment="Left">
                         <TextBlock Text="Connection &amp; Workspace Settings" FontSize="20" FontWeight="SemiBold" />
-                        <TextBox x:Name="ServerUrlBox" Header="OpenCode Server URL" PlaceholderText="http://127.0.0.1:4097" />
-                        <PasswordBox x:Name="ServerPasswordBox" Header="Server Password (optional)" />
+                        <TextBox x:Name="ServerUrlBox" Header="OpenCode Server URL" PlaceholderText="http://127.0.0.1:4096" />
+                        <PasswordBox x:Name="ServerPasswordBox" Header="Server Password (optional for local auto-start)" />
                         <TextBox x:Name="WorkingDirBox" Header="Default Working Directory" PlaceholderText="C:\Users\..." />
+                        <ToggleSwitch x:Name="AutoStartToggle" Header="Auto-start local OpenCode server on launch" IsOn="True" />
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Button Content="Save &amp; Connect" Style="{StaticResource AccentButtonStyle}" Click="SaveSettings_Click" />
                             <Button Content="Reset Permission Defaults" Click="ResetPermissions_Click" />
