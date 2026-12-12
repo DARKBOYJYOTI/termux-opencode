@@ -266,6 +266,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var btwJob: Job? = null
     private val ptySockets = mutableMapOf<String, okhttp3.WebSocket>()
     @Volatile private var lastSseEventMs: Long = 0L
+    @Volatile private var lastBackgroundMs: Long = 0L
+    @Volatile private var lastResumeSyncMs: Long = 0L
 
     // Per-session prompt & attachment draft persistence (Gemini/OpenCode Workbench style)
     private val draftJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
@@ -597,22 +599,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setForeground(inForeground: Boolean) {
         feedback.isAppInForeground = inForeground
-        if (inForeground && _state.value.setupStep == SetupStep.NONE) {
+        if (!inForeground) {
+            lastBackgroundMs = System.currentTimeMillis()
+            return
+        }
+        if (_state.value.setupStep == SetupStep.NONE) {
+            val now = System.currentTimeMillis()
+            if (now - lastResumeSyncMs < 400L) return
+            lastResumeSyncMs = now
             ensureStreamingAlive()
         }
     }
 
     private fun ensureStreamingAlive() {
         viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val bgDuration = if (lastBackgroundMs > 0L) now - lastBackgroundMs else 0L
+            lastBackgroundMs = 0L
+
             if (_state.value.connection == ConnectionState.CONNECTED) {
-                if (sseJob?.isActive != true) {
+                val sseStale = sseJob?.isActive != true ||
+                    bgDuration > 3000L ||
+                    (lastSseEventMs > 0L && now - lastSseEventMs > 20_000L)
+                if (sseStale) {
                     startSseLoop()
                 }
+
+                val active = runCatching { api.getActiveSessionIds() }.getOrNull()
+                if (active != null) {
+                    _state.update { it.copy(activeSessionIds = active) }
+                }
+                refreshSessionsOnly()
+
                 val sid = _state.value.currentSession?.id
                 if (sid != null) {
                     loadMessages(sid)
+                    val isRunningOnServer = active?.contains(sid) == true || sid in _state.value.activeSessionIds
+                    if (isRunningOnServer) {
+                        startActivePollingFallback(sid, initialDelayMs = 1000L)
+                    } else {
+                        _liveStream.value = "" to ""
+                        _state.update { it.copy(streamingText = "", streamingReasoning = "") }
+                        val hasStaleRunningTool = _state.value.messages.lastOrNull()?.parts
+                            ?.filterIsInstance<ChatPart.ToolCall>()
+                            ?.any { it.status == "running" || it.status == "streaming" } == true
+                        if (hasStaleRunningTool) {
+                            delay(600)
+                            if (_state.value.currentSession?.id == sid) {
+                                loadMessages(sid)
+                            }
+                        }
+                    }
                 }
-            } else if (_state.value.connection == ConnectionState.DISCONNECTED && _state.value.settings.serverPassword.isNotBlank()) {
+            } else if (_state.value.connection == ConnectionState.DISCONNECTED && _state.value.settings.serverUrl.isNotBlank()) {
                 connectAndLoad(autoStartIfDown = false)
             }
         }
@@ -1430,6 +1469,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (current != null) {
             loadMessages(current.id)
+            if (current.id in active) {
+                startActivePollingFallback(current.id, initialDelayMs = 1000L)
+            }
         }
         if (sessions.isEmpty()) {
             viewModelScope.launch {
@@ -1463,16 +1505,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun startActivePollingFallback(sessionId: String) {
+    private fun startActivePollingFallback(sessionId: String, initialDelayMs: Long = 3000L) {
         fallbackPollJob?.cancel()
         fallbackPollJob = viewModelScope.launch {
             // Give SSE plenty of room to stream cleanly without mid-stream list replacements
-            delay(3000)
+            delay(initialDelayMs)
             var idleChecks = 0
             while (isActive && _state.value.currentSession?.id == sessionId) {
                 val active = runCatching { api.getActiveSessionIds() }.getOrDefault(emptySet())
                 val isStillActive = sessionId in active
-                val sseQuiet = System.currentTimeMillis() - lastSseEventMs > 4500L
+                if (isStillActive && sessionId !in _state.value.activeSessionIds) {
+                    _state.update { it.copy(activeSessionIds = it.activeSessionIds + sessionId) }
+                }
+                val sseQuiet = System.currentTimeMillis() - lastSseEventMs > 2500L
 
                 if (!isStillActive || sseQuiet) {
                     loadMessages(sessionId)
@@ -1521,6 +1566,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (ev.type) {
             "session.text.delta" -> {
                 if (evSessionId == currentId) {
+                    if (evSessionId != null && evSessionId !in _state.value.activeSessionIds) {
+                        _state.update { it.copy(activeSessionIds = it.activeSessionIds + evSessionId) }
+                    }
                     val delta = ev.data["delta"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     if (delta.isNotEmpty()) {
                         _liveStream.update { (txt, reas) -> (txt + delta) to reas }
@@ -1533,6 +1581,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             "session.reasoning.delta" -> {
                 if (evSessionId == currentId) {
+                    if (evSessionId != null && evSessionId !in _state.value.activeSessionIds) {
+                        _state.update { it.copy(activeSessionIds = it.activeSessionIds + evSessionId) }
+                    }
                     val delta = ev.data["delta"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     if (delta.isNotEmpty()) {
                         _liveStream.update { (txt, reas) -> txt to (reas + delta) }
@@ -1647,7 +1698,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     scheduleMessageRefresh(currentId, clearStreamAfterLoad = true)
                 }
             }
-            "session.created", "session.deleted", "session.renamed",
+            "session.created", "session.deleted", "session.renamed", "session.updated",
             "session.agent.selected", "session.model.selected" -> {
                 refreshSessionsOnly()
             }
@@ -1895,7 +1946,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         loadMessagesJob = viewModelScope.launch {
             try {
+                val activeDef = async { runCatching { api.getActiveSessionIds() }.getOrNull() }
                 loadMessages(session.id)
+                val active = activeDef.await()
+                if (active != null) {
+                    _state.update { it.copy(activeSessionIds = active) }
+                }
+                if (_state.value.currentSession?.id == session.id) {
+                    val isRunning = active?.contains(session.id) == true || session.id in _state.value.activeSessionIds
+                    if (isRunning) {
+                        startActivePollingFallback(session.id, initialDelayMs = 1000L)
+                    } else {
+                        val hasStaleRunningTool = _state.value.messages.lastOrNull()?.parts
+                            ?.filterIsInstance<ChatPart.ToolCall>()
+                            ?.any { it.status == "running" || it.status == "streaming" } == true
+                        if (hasStaleRunningTool) {
+                            delay(600)
+                            if (_state.value.currentSession?.id == session.id) {
+                                loadMessages(session.id)
+                            }
+                        }
+                    }
+                    if (session.title.isBlank()) {
+                        refreshSessionsOnly()
+                    }
+                }
             } finally {
                 if (_state.value.currentSession?.id == session.id) {
                     _state.update { it.copy(isLoadingMessages = false) }
