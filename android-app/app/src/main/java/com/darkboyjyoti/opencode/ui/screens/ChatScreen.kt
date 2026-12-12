@@ -219,6 +219,7 @@ private val CHAT_LIST_ITEM_SPACING = 20.dp
 private val CHAT_LIST_BASE_BOTTOM_PADDING = 14.dp
 private val CHAT_BOTTOM_SNAP_THRESHOLD = 56.dp
 private val SKILL_MENTION_REGEX = Regex("(?:^|\\s)@([^\\s@]*)$")
+private val LINKED_MENTION_REGEX = Regex("(?:^|\\s)@([^\\s@]+)")
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1013,26 +1014,37 @@ fun ChatScreen(
                                     val last = baseMessages.last()
                                     val persistedReas = last.parts.filterIsInstance<ChatPart.Reasoning>().joinToString("") { it.text }.trim()
                                     val persistedTxt = last.parts.filterIsInstance<ChatPart.Text>().joinToString("") { it.text }.trim()
-                                    val extraParts = buildList {
-                                        val liveReasTrim = pacedStreamingReasoning.trim()
-                                        if (
-                                            liveReasTrim.isNotEmpty() &&
-                                            persistedReas != liveReasTrim &&
-                                            !persistedReas.contains(liveReasTrim)
-                                        ) {
-                                            add(ChatPart.Reasoning(pacedStreamingReasoning))
+                                    val mergedParts = last.parts.toMutableList()
+                                    val liveReasTrim = pacedStreamingReasoning.trim()
+                                    if (
+                                        liveReasTrim.isNotEmpty() &&
+                                        persistedReas != liveReasTrim &&
+                                        !persistedReas.contains(liveReasTrim)
+                                    ) {
+                                        val lastReasIdx = mergedParts.indexOfLast { it is ChatPart.Reasoning }
+                                        val lastReasText = (mergedParts.getOrNull(lastReasIdx) as? ChatPart.Reasoning)?.text?.trim().orEmpty()
+                                        if (lastReasIdx >= 0 && lastReasText.isNotEmpty() && liveReasTrim.startsWith(lastReasText)) {
+                                            mergedParts[lastReasIdx] = ChatPart.Reasoning(pacedStreamingReasoning)
+                                        } else {
+                                            mergedParts.add(ChatPart.Reasoning(pacedStreamingReasoning))
                                         }
-                                        val liveTxtTrim = pacedStreamingText.trim()
-                                        if (
-                                            liveTxtTrim.isNotEmpty() &&
-                                            persistedTxt != liveTxtTrim &&
-                                            !persistedTxt.contains(liveTxtTrim)
-                                        ) {
-                                            add(ChatPart.Text(pacedStreamingText))
+                                    }
+                                    val liveTxtTrim = pacedStreamingText.trim()
+                                    if (
+                                        liveTxtTrim.isNotEmpty() &&
+                                        persistedTxt != liveTxtTrim &&
+                                        !persistedTxt.contains(liveTxtTrim)
+                                    ) {
+                                        val lastTxtIdx = mergedParts.indexOfLast { it is ChatPart.Text }
+                                        val lastTxtText = (mergedParts.getOrNull(lastTxtIdx) as? ChatPart.Text)?.text?.trim().orEmpty()
+                                        if (lastTxtIdx >= 0 && lastTxtText.isNotEmpty() && liveTxtTrim.startsWith(lastTxtText)) {
+                                            mergedParts[lastTxtIdx] = ChatPart.Text(pacedStreamingText)
+                                        } else {
+                                            mergedParts.add(ChatPart.Text(pacedStreamingText))
                                         }
                                     }
                                     baseMessages.dropLast(1) + last.copy(
-                                        parts = last.parts + extraParts,
+                                        parts = mergedParts,
                                         isStreaming = state.isCurrentSessionBusy,
                                     )
                                 }
@@ -1443,19 +1455,38 @@ fun ChatScreen(
                         }
                     }
 
-                    val filteredSkills = remember(showSkillMenu, skillQuery, state.skills) {
-                        if (!showSkillMenu) emptyList()
-                        else state.skills.filter {
-                            it.name.lowercase().contains(skillQuery) ||
-                                (it.description?.lowercase()?.contains(skillQuery) == true)
+                    // Extract @mentions already linked earlier in the composer (excluding the active trailing @query)
+                    // so linked MCP servers and skills are never suggested twice.
+                    val alreadyLinkedMentions = remember(inputText, skillMentionMatch) {
+                        if (skillMentionMatch == null) emptySet()
+                        else {
+                            val prefixBeforeActive = inputText.substring(0, skillMentionMatch.range.first)
+                            LINKED_MENTION_REGEX.findAll(prefixBeforeActive)
+                                .map { it.groupValues[1].trimEnd(',', '.', ':', ';', '!', '?', ')', ']').lowercase() }
+                                .filter { it.isNotEmpty() }
+                                .toSet()
                         }
                     }
-                    val filteredConnectedMcps = remember(showSkillMenu, skillQuery, state.mcpServers) {
+
+                    val filteredSkills = remember(showSkillMenu, skillQuery, alreadyLinkedMentions, state.skills) {
+                        if (!showSkillMenu) emptyList()
+                        else state.skills.filter { skill ->
+                            skill.name.lowercase() !in alreadyLinkedMentions && (
+                                skill.name.lowercase().contains(skillQuery) ||
+                                    (skill.description?.lowercase()?.contains(skillQuery) == true)
+                            )
+                        }
+                    }
+                    val filteredConnectedMcps = remember(showSkillMenu, skillQuery, alreadyLinkedMentions, state.mcpServers) {
                         if (!showSkillMenu) emptyList()
                         else state.mcpServers.filter { srv ->
-                            srv.status.status.equals("connected", ignoreCase = true) && (
-                                srv.name.lowercase().contains(skillQuery) ||
-                                    (srv.title?.lowercase()?.contains(skillQuery) == true)
+                            val nameLower = srv.name.lowercase()
+                            val titleLower = srv.title?.lowercase()
+                            srv.status.status.equals("connected", ignoreCase = true) &&
+                                nameLower !in alreadyLinkedMentions &&
+                                (titleLower == null || titleLower !in alreadyLinkedMentions) && (
+                                nameLower.contains(skillQuery) ||
+                                    (titleLower?.contains(skillQuery) == true)
                             )
                         }
                     }
@@ -2758,6 +2789,273 @@ fun ChatScreen(
             dismissButton = { TextButton(onClick = { showFileDialog = false }) { Text("Cancel") } },
         )
     }
+
+    if (state.btwModal.visible) {
+        BtwSideQuestionModal(
+            btwState = state.btwModal,
+            onAsk = { q -> vm.askBtwQuestion(q) },
+            onAskAnother = { vm.resetBtwToInput() },
+            onDismiss = { vm.dismissBtwModal() },
+        )
+    }
+}
+
+@Composable
+private fun BtwSideQuestionModal(
+    btwState: com.darkboyjyoti.opencode.ui.BtwModalState,
+    onAsk: (String) -> Unit,
+    onAskAnother: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    var draftQuestion by remember(btwState.question, btwState.visible) {
+        mutableStateOf(if (btwState.question.isBlank()) "" else btwState.question)
+    }
+    val hasSubmitted = btwState.question.isNotBlank() && (btwState.isLoading || btwState.answer.isNotBlank() || btwState.error != null)
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnClickOutside = !btwState.isLoading,
+        ),
+    ) {
+        ConfigureEdgeToEdgeDialogWindow()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { if (!btwState.isLoading) onDismiss() },
+                )
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                color = colors.surface,
+                shape = RoundedCornerShape(22.dp),
+                shadowElevation = 12.dp,
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .heightIn(max = 560.dp)
+                    .border(1.dp, colors.outline, RoundedCornerShape(22.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    // Header: /btw badge + Side Question + Close
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.primary.copy(alpha = 0.14f))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = "/btw",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.primary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = "Side Question",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.onSurface,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Uses current context · not saved to chat",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+
+                    if (!hasSubmitted) {
+                        OutlinedTextField(
+                            value = draftQuestion,
+                            onValueChange = { draftQuestion = it },
+                            placeholder = {
+                                Text(
+                                    "Ask a quick side question...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            },
+                            singleLine = false,
+                            minLines = 2,
+                            maxLines = 5,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(onClick = onDismiss) {
+                                Text("Cancel")
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Button(
+                                onClick = { onAsk(draftQuestion) },
+                                enabled = draftQuestion.isNotBlank(),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text("Ask")
+                            }
+                        }
+                    } else {
+                        // Submitted question subtitle card
+                        Surface(
+                            color = colors.surfaceVariant.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = btwState.question,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurface,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        }
+
+                        // Answer / Loading / Error body
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .heightIn(min = 96.dp, max = 340.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            when {
+                                btwState.isLoading -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 24.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        ClaudeWaveDots(
+                                            color = colors.primary,
+                                            dotSize = 5.dp,
+                                            spacing = 3.dp,
+                                            travelDistance = 3.dp,
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            text = "Answering side question...",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                btwState.error != null -> {
+                                    Surface(
+                                        color = CoralError.copy(alpha = 0.12f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = btwState.error,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = CoralError,
+                                            modifier = Modifier.padding(12.dp),
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    MarkdownText(
+                                        markdown = btwState.answer,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
+
+                        // Footer actions
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (btwState.answer.isNotBlank() && !btwState.isLoading) {
+                                TextButton(
+                                    onClick = {
+                                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(btwState.answer))
+                                        android.widget.Toast.makeText(context, "Copied /btw answer", android.widget.Toast.LENGTH_SHORT).show()
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Copy")
+                                }
+                            } else {
+                                Spacer(Modifier.width(1.dp))
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (btwState.error != null) {
+                                    TextButton(onClick = { onAsk(btwState.question) }) {
+                                        Text("Retry")
+                                    }
+                                } else if (!btwState.isLoading) {
+                                    TextButton(onClick = onAskAnother) {
+                                        Text("Ask another")
+                                    }
+                                }
+                                Button(
+                                    onClick = onDismiss,
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text(if (btwState.isLoading) "Cancel" else "Done")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -3408,6 +3706,7 @@ private fun InlineStepGroupRow(
             visible = expanded,
             enter = fadeIn(tween(160, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
                 expandVertically(
+                    expandFrom = Alignment.Top,
                     animationSpec = androidx.compose.animation.core.spring(
                         dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
                         stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
@@ -3415,6 +3714,7 @@ private fun InlineStepGroupRow(
                 ),
             exit = fadeOut(tween(130, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
                 shrinkVertically(
+                    shrinkTowards = Alignment.Top,
                     animationSpec = androidx.compose.animation.core.spring(
                         dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
                         stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
@@ -4081,6 +4381,7 @@ private fun MessageItem(
                             visible = headerStepsExpanded,
                             enter = fadeIn(tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
                                 expandVertically(
+                                    expandFrom = Alignment.Top,
                                     animationSpec = androidx.compose.animation.core.spring(
                                         dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
                                         stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
@@ -4088,6 +4389,7 @@ private fun MessageItem(
                                 ),
                             exit = fadeOut(tween(140, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
                                 shrinkVertically(
+                                    shrinkTowards = Alignment.Top,
                                     animationSpec = androidx.compose.animation.core.spring(
                                         dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
                                         stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
@@ -4652,6 +4954,7 @@ private fun AssistantMessageHeader(
                 visible = headerStepsExpanded,
                 enter = fadeIn(tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
                     expandVertically(
+                        expandFrom = Alignment.Top,
                         animationSpec = androidx.compose.animation.core.spring(
                             dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
                             stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
@@ -4659,6 +4962,7 @@ private fun AssistantMessageHeader(
                     ),
                 exit = fadeOut(tween(140, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
                     shrinkVertically(
+                        shrinkTowards = Alignment.Top,
                         animationSpec = androidx.compose.animation.core.spring(
                             dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
                             stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
@@ -5076,12 +5380,14 @@ private fun InlineReasoningContent(
         AnimatedVisibility(
             visible = expanded,
             enter = fadeIn(tween(150)) + expandVertically(
+                expandFrom = Alignment.Top,
                 animationSpec = androidx.compose.animation.core.spring(
                     dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
                     stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
                 ),
             ),
             exit = fadeOut(tween(120)) + shrinkVertically(
+                shrinkTowards = Alignment.Top,
                 animationSpec = androidx.compose.animation.core.spring(
                     dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
                     stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
@@ -5288,8 +5594,8 @@ private fun ToolCallCard(
         }
         AnimatedVisibility(
             visible = expanded,
-            enter = fadeIn(tween(150)) + expandVertically(tween(200)),
-            exit = fadeOut(tween(120)) + shrinkVertically(tween(160)),
+            enter = fadeIn(tween(150)) + expandVertically(tween(200), expandFrom = Alignment.Top),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(160), shrinkTowards = Alignment.Top),
         ) {
             Column(
                 modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),

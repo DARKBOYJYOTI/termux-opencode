@@ -76,6 +76,14 @@ enum class SetupStep {
 }
 
 @Immutable
+data class BtwModalState(
+    val visible: Boolean = false,
+    val question: String = "",
+    val answer: String = "",
+    val isLoading: Boolean = false,
+    val error: String? = null,
+)
+
 data class AppUiState(
     val screen: AppScreen = AppScreen.CHAT,
     val previousScreen: AppScreen = AppScreen.CHAT,
@@ -132,6 +140,7 @@ data class AppUiState(
     val setupStep: SetupStep = SetupStep.NONE,
     val openedChatFromAllSessions: Boolean = false,
     val pendingComposerInsert: String? = null,
+    val btwModal: BtwModalState = BtwModalState(),
     val rawConfigJson: String = "",
     val serverStatuses: Map<String, ConnectionState> = emptyMap(),
     val passwordPromptServer: com.darkboyjyoti.opencode.data.ServerProfile? = null,
@@ -204,6 +213,7 @@ data class AppUiState(
         get() {
             val builtIns = listOf(
                 CommandInfo("new", "Start a brand new session", true),
+                CommandInfo("btw", "Ask a quick side question in a modal (no chat history)", true),
                 CommandInfo("undo", "Choose a message to undo & revert file changes", true),
                 CommandInfo("redo", "Restore the last undone / staged revert", true),
                 CommandInfo("connect", "Connect AI providers (OAuth / API key)", true),
@@ -252,6 +262,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var loadMessagesJob: Job? = null
     private var fallbackPollJob: Job? = null
     private var oauthPollJob: Job? = null
+    private var btwJob: Job? = null
     private val ptySockets = mutableMapOf<String, okhttp3.WebSocket>()
     @Volatile private var lastSseEventMs: Long = 0L
 
@@ -2143,6 +2154,107 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ── Sending Prompts & / Slash Commands ───────────────────────────────────
 
+    fun openBtwModal(initialQuestion: String = "") {
+        val session = _state.value.currentSession
+        if (session == null) {
+            _state.update { it.copy(toastMessage = "Open a session first to use /btw") }
+            return
+        }
+        val clean = initialQuestion.trim()
+        if (clean.isNotEmpty()) {
+            askBtwQuestion(clean)
+        } else {
+            btwJob?.cancel()
+            _state.update {
+                it.copy(
+                    btwModal = BtwModalState(
+                        visible = true,
+                        question = "",
+                        answer = "",
+                        isLoading = false,
+                        error = null,
+                    )
+                )
+            }
+        }
+    }
+
+    fun askBtwQuestion(rawQuestion: String) {
+        val question = rawQuestion.trim()
+        if (question.isEmpty()) return
+        val session = _state.value.currentSession
+        if (session == null) {
+            _state.update { it.copy(toastMessage = "Open a session first to use /btw") }
+            return
+        }
+        btwJob?.cancel()
+        _state.update {
+            it.copy(
+                btwModal = BtwModalState(
+                    visible = true,
+                    question = question,
+                    answer = "",
+                    isLoading = true,
+                    error = null,
+                )
+            )
+        }
+        btwJob = viewModelScope.launch {
+            runCatching {
+                api.generateSideQuestion(
+                    sessionId = session.id,
+                    question = question,
+                    directory = session.directory,
+                )
+            }.onSuccess { answer ->
+                _state.update {
+                    it.copy(
+                        btwModal = it.btwModal.copy(
+                            visible = true,
+                            question = question,
+                            answer = answer.ifBlank { "_(Empty response)_" },
+                            isLoading = false,
+                            error = null,
+                        )
+                    )
+                }
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _state.update {
+                    it.copy(
+                        btwModal = it.btwModal.copy(
+                            visible = true,
+                            question = question,
+                            isLoading = false,
+                            error = e.message ?: "Failed to answer /btw question",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun resetBtwToInput() {
+        btwJob?.cancel()
+        _state.update {
+            it.copy(
+                btwModal = BtwModalState(
+                    visible = true,
+                    question = "",
+                    answer = "",
+                    isLoading = false,
+                    error = null,
+                )
+            )
+        }
+    }
+
+    fun dismissBtwModal() {
+        btwJob?.cancel()
+        btwJob = null
+        _state.update { it.copy(btwModal = BtwModalState(visible = false)) }
+    }
+
     fun submitInput(rawInput: String) {
         val text = rawInput.trim()
         val attachments = _state.value.pendingAttachments
@@ -2221,6 +2333,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         when (cmd) {
             "new" -> createNewSession(arg.ifBlank { null })
+            "btw" -> openBtwModal(arg)
             "undo", "revert" -> openUndoPicker()
             "redo" -> redoRevert()
             "connect", "auth", "login" -> navigate(AppScreen.CONNECT)

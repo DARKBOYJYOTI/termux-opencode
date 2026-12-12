@@ -299,6 +299,96 @@ class OpenCodeApi(
         )
     }
 
+    suspend fun generateSideQuestion(
+        sessionId: String,
+        question: String,
+        directory: String? = null,
+    ): String = withContext(Dispatchers.IO) {
+        val cleanQuestion = question.trim()
+        val btwPrompt = buildString {
+            append("You are answering a quick side question (/btw) using the current session context. ")
+            append("Answer directly and concisely in Markdown. ")
+            append("Do NOT call tools, run shell commands, or modify files.\n\n")
+            append(cleanQuestion)
+        }
+        val payload = buildJsonObject {
+            put("prompt", btwPrompt)
+        }
+        val genClient = client.newBuilder()
+            .readTimeout(120, TimeUnit.SECONDS)
+            .build()
+        val req = buildRequest("/api/session/$sessionId/generate", locQuery(directory))
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        val (code, bodyStr) = genClient.newCall(req).execute().use { resp ->
+            resp.code to resp.body?.string().orEmpty()
+        }
+
+        if (code in 200..299) {
+            val parsed = runCatching { json.parseToJsonElement(bodyStr) }.getOrNull()
+            val obj = parsed as? JsonObject
+            val dataObj = obj?.get("data") as? JsonObject
+            val text = dataObj?.get("text")?.jsonPrimitive?.contentOrNull
+                ?: obj?.get("text")?.jsonPrimitive?.contentOrNull
+                ?: dataObj?.get("output")?.jsonPrimitive?.contentOrNull
+                ?: obj?.get("output")?.jsonPrimitive?.contentOrNull
+                ?: bodyStr
+            return@withContext text.trim()
+        }
+
+        // Fallback for older OpenCode servers that do not expose /api/session/:id/generate
+        if (code == 404 || code == 405 || code == 501) {
+            val childPayload = buildJsonObject {
+                put("title", "btw: ${cleanQuestion.take(40)}")
+                put("parentID", sessionId)
+                if (!directory.isNullOrBlank()) {
+                    put("location", buildJsonObject { put("directory", directory) })
+                }
+            }
+            val childEl = executeJson(
+                buildRequest("/api/session")
+                    .post(childPayload.toString().toRequestBody(jsonMediaType))
+                    .build()
+            ) ?: throw IOException("Failed to create temporary /btw session")
+            val childData = childEl.jsonObject["data"] ?: childEl
+            val childSession: SessionInfo = json.decodeFromJsonElement(childData)
+            try {
+                sendPrompt(childSession.id, btwPrompt)
+                val deadline = System.currentTimeMillis() + 90_000L
+                var idleStreak = 0
+                while (System.currentTimeMillis() < deadline) {
+                    kotlinx.coroutines.delay(700)
+                    val active = runCatching { getActiveSessionIds() }.getOrDefault(emptySet())
+                    if (childSession.id !in active) {
+                        idleStreak++
+                        if (idleStreak >= 2) break
+                    } else {
+                        idleStreak = 0
+                    }
+                }
+                val msgs = getSessionMessages(childSession.id, limit = 20)
+                val reply = msgs.lastOrNull { it.type == "assistant" }
+                    ?.parts
+                    ?.filterIsInstance<ChatPart.Text>()
+                    ?.joinToString("
+
+") { it.text }
+                    ?.trim()
+                    .orEmpty()
+                if (reply.isNotBlank()) return@withContext reply
+                throw IOException("No answer returned from side question")
+            } finally {
+                runCatching { deleteSession(childSession.id) }
+            }
+        }
+
+        val errMsg = runCatching {
+            json.parseToJsonElement(bodyStr).jsonObject["message"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull()
+        throw IOException("HTTP $code: ${errMsg ?: bodyStr.take(200)}")
+    }
+
     suspend fun runShell(sessionId: String, command: String) {
         val payload = buildJsonObject { put("command", command) }
         executeJson(
