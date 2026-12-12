@@ -32,9 +32,4 @@ namespace OpenCode.Core.Models;
 [JsonSerializable(typeof(Dictionary<string, string>))]
 public sealed partial class OpenCodeJsonContext : JsonSerializerContext
 {
-    public static readonly JsonSerializerOptions IndentedOptions = new(Default.Options)
-    {
-        WriteIndented = true,
-        TypeInfoResolver = Default,
-    };
 }

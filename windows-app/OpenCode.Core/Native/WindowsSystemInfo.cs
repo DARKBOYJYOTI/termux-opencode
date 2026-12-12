@@ -47,7 +47,7 @@ public static class WindowsSystemInfo
     public static unsafe List<WindowSummary> EnumerateVisibleWindows(int maxCount = 80)
     {
         var results = new List<WindowSummary>(32);
-        NativeMethods.EnumWindows((hwnd, _) =>
+        NativeMethods.EnumWindows((hwnd, lParam) =>
         {
             if (results.Count >= maxCount) return false;
             if (!NativeMethods.IsWindowVisible(hwnd)) return true;

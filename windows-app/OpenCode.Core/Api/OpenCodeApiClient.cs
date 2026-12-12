@@ -142,16 +142,15 @@ public sealed class OpenCodeApiClient : IDisposable
 
     public async Task SendPromptAsync(string sessionId, string text, CancellationToken ct = default)
     {
+        var partsArray = new JsonArray();
+        partsArray.Add((JsonNode)new JsonObject
+        {
+            ["type"] = "text",
+            ["text"] = text,
+        });
         var payload = new JsonObject
         {
-            ["parts"] = new JsonArray
-            {
-                new JsonObject
-                {
-                    ["type"] = "text",
-                    ["text"] = text,
-                },
-            },
+            ["parts"] = partsArray,
         };
         using var req = CreateRequest(HttpMethod.Post, $"/api/session/{Uri.EscapeDataString(sessionId)}/prompt", payload.ToJsonString());
         await SendJsonAsync(req, ct).ConfigureAwait(false);
