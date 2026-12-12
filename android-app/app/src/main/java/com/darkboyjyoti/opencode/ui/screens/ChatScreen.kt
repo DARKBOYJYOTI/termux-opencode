@@ -75,6 +75,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -210,6 +211,7 @@ import com.darkboyjyoti.opencode.ui.theme.VioletSkill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -230,34 +232,29 @@ fun ChatScreen(
     onOpenDrawer: () -> Unit,
     onRequestTermuxPermission: () -> Unit,
 ) {
-    val textFieldState = rememberTextFieldState()
-    val inputText = textFieldState.text.toString()
+    // Strictly isolate composer state per session (or "__new_chat__") via keyed TextFieldState:
+    // - Switching sessions immediately instantiates a clean TextFieldState hydrated on frame 0 with that
+    //   session's exact saved draft (zero cross-session bleed, zero rememberSaveable carryover across tabs).
+    // - drop(1) skips the initial snapshot emission so hydration/session switches never overwrite disk drafts.
+    // - Explicit __new_chat__ -> new session migration is handled atomically inside MainViewModel.ensureActiveSession().
     val draftKey = state.currentSession?.id ?: "__new_chat__"
-    var hydratedDraftKey by remember { mutableStateOf<String?>(null) }
+    val textFieldState = remember(draftKey) {
+        TextFieldState(initialText = vm.getDraftText(draftKey))
+    }
+    val inputText = textFieldState.text.toString()
 
-    // Restore per-session saved prompt draft when switching chats (never wipe what user is actively typing in a New Chat!)
-    LaunchedEffect(draftKey) {
-        val saved = vm.getDraftText(draftKey)
-        val current = textFieldState.text.toString()
-        val prevKey = hydratedDraftKey
-        when {
-            // First composition on launch: if user already started typing before hydration, keep their text
-            prevKey == null && current.isNotEmpty() && saved.isEmpty() -> {
-                vm.updateDraftText(draftKey, current)
-            }
-            // Migrating from New Blank Chat -> newly created session (e.g. picking model/agent before send): keep text!
-            prevKey == "__new_chat__" && draftKey != "__new_chat__" && saved.isEmpty() && current.isNotEmpty() -> {
-                vm.updateDraftText(draftKey, current)
-            }
-            current != saved -> {
-                textFieldState.edit { replace(0, length, saved) }
+    // Hydrate once if async disk draft load finishes shortly after cold start while composer is still empty.
+    LaunchedEffect(draftKey, state.draftsLoadedVersion) {
+        if (state.draftsLoadedVersion > 0 && textFieldState.text.isEmpty()) {
+            val saved = vm.getDraftText(draftKey)
+            if (saved.isNotEmpty()) {
+                textFieldState.setTextAndPlaceCursorAtEnd(saved)
             }
         }
-        hydratedDraftKey = draftKey
     }
-    LaunchedEffect(draftKey, hydratedDraftKey) {
-        if (hydratedDraftKey != draftKey) return@LaunchedEffect
+    LaunchedEffect(draftKey, textFieldState) {
         androidx.compose.runtime.snapshotFlow { textFieldState.text.toString() }
+            .drop(1)
             .collect { currentText ->
                 vm.updateDraftText(draftKey, currentText)
             }
@@ -321,7 +318,7 @@ fun ChatScreen(
     }
 
     // Consume @skill inserts triggered from the Skills screen
-    LaunchedEffect(state.pendingComposerInsert) {
+    LaunchedEffect(state.pendingComposerInsert, textFieldState) {
         val insert = state.pendingComposerInsert ?: return@LaunchedEffect
         val cur = textFieldState.text.toString()
         val sep = if (cur.isNotEmpty() && !cur.endsWith(" ") && !cur.endsWith("\n")) " " else ""

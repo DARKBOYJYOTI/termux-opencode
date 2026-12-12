@@ -141,6 +141,7 @@ data class AppUiState(
     val openedChatFromAllSessions: Boolean = false,
     val pendingComposerInsert: String? = null,
     val btwModal: BtwModalState = BtwModalState(),
+    val draftsLoadedVersion: Int = 0,
     val rawConfigJson: String = "",
     val serverStatuses: Map<String, ConnectionState> = emptyMap(),
     val passwordPromptServer: com.darkboyjyoti.opencode.data.ServerProfile? = null,
@@ -348,6 +349,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (removed) schedulePersistDrafts()
     }
 
+    private fun migrateDraft(fromKey: String, toKey: String) {
+        if (fromKey == toKey) return
+        val moved = synchronized(draftsLock) {
+            val src = promptDrafts.remove(fromKey) ?: return@synchronized false
+            if (!promptDrafts.containsKey(toKey) && (src.text.isNotEmpty() || src.attachments.isNotEmpty())) {
+                promptDrafts[toKey] = src
+            }
+            true
+        }
+        if (moved) schedulePersistDrafts()
+    }
+
     private fun schedulePersistDrafts() {
         saveDraftsJob?.cancel()
         saveDraftsJob = viewModelScope.launch(Dispatchers.IO) {
@@ -380,8 +393,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     raw,
                 )
                 synchronized(draftsLock) {
-                    promptDrafts.clear()
-                    promptDrafts.putAll(decoded)
+                    decoded.forEach { (k, v) ->
+                        if (!promptDrafts.containsKey(k)) {
+                            promptDrafts[k] = v
+                        }
+                    }
+                }
+                _state.update { st ->
+                    val curKey = activeDraftKey(st.currentSession?.id)
+                    st.copy(
+                        draftsLoadedVersion = st.draftsLoadedVersion + 1,
+                        pendingAttachments = if (st.pendingAttachments.isEmpty()) {
+                            getDraftAttachments(curKey)
+                        } else {
+                            st.pendingAttachments
+                        },
+                    )
                 }
             }
         }
@@ -2414,6 +2441,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 created
             }
+            migrateDraft("__new_chat__", synced.id)
             _state.update { it.copy(sessions = listOf(synced) + it.sessions, currentSession = synced) }
         }.onFailure { e ->
             _state.update { it.copy(errorMessage = "Could not create session: ${e.message}") }
