@@ -46,17 +46,20 @@ jobs:
           dotnet-version: "9.0.x"
 
       - name: Run OpenCode.Core Unit Tests (${{ matrix.platform }})
+        working-directory: windows-app
         shell: pwsh
         run: |
-          dotnet test windows-app/OpenCode.Core.Tests/OpenCode.Core.Tests.csproj `
+          dotnet --version
+          dotnet test OpenCode.Core.Tests/OpenCode.Core.Tests.csproj `
             --configuration Release `
             -p:Platform=${{ matrix.platform }} `
             --verbosity normal
 
       - name: Publish WinUI 3 Native AOT (${{ matrix.rid }})
+        working-directory: windows-app
         shell: pwsh
         run: |
-          dotnet publish windows-app/OpenCode.Windows/OpenCode.Windows.csproj `
+          dotnet publish OpenCode.Windows/OpenCode.Windows.csproj `
             --configuration Release `
             --runtime ${{ matrix.rid }} `
             --self-contained true `
@@ -64,7 +67,7 @@ jobs:
             -p:PublishAot=true `
             -p:WindowsPackageType=None `
             -p:WindowsAppSDKSelfContained=true `
-            --output publish/${{ matrix.rid }}
+            --output ../publish/${{ matrix.rid }}
 
       - name: Verify Native PE Architecture (${{ matrix.pe_machine }})
         shell: pwsh
