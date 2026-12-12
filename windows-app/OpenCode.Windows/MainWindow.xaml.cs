@@ -448,9 +448,9 @@ public sealed partial class MainWindow : Window
 
     private void PromptInput_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == Windows.System.VirtualKey.Enter)
+        if (e.Key == global::Windows.System.VirtualKey.Enter)
         {
-            var shiftState = InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift);
+            var shiftState = InputKeyboardSource.GetKeyStateForCurrentThread(global::Windows.System.VirtualKey.Shift);
             if (!shiftState.HasFlag(CoreVirtualKeyStates.Down))
             {
                 e.Handled = true;
