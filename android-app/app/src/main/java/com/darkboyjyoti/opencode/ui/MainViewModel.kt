@@ -993,6 +993,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             getApplication(),
                             s.serverPort,
                             s.serverPassword,
+                            s.bindHost,
                         )
                         var lastErr: String = probe.message
                         repeat(15) {
@@ -1331,7 +1332,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startTermuxServer() {
+    fun startTermuxServer() = startTermuxServerWithHost(null)
+
+    private fun startTermuxServerWithHost(overrideBindHost: String?) {
         val ctx = getApplication<Application>()
         val s = _state.value.settings
         val localSrv = s.servers.find { it.isTermuxLocal } ?: s.activeServer
@@ -1346,6 +1349,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val port = localSrv?.let { com.darkboyjyoti.opencode.data.extractPortFromUrl(it.url) } ?: s.serverPort
+        val bindHost = overrideBindHost ?: s.bindHost
 
         // Standalone app ONLY manages its own built-in Termux runtime (never touches external Termux)
         if (!standaloneRuntime.isBootstrapped() || !standaloneRuntime.isOpenCodeInstalled()) {
@@ -1360,13 +1364,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         sseJob?.cancel()
         fallbackPollJob?.cancel()
-        com.darkboyjyoti.opencode.data.StandaloneEngineService.start(ctx, port, pass)
+        com.darkboyjyoti.opencode.data.StandaloneEngineService.start(ctx, port, pass, bindHost)
         feedback.hapticConfirm(s.hapticFeedback)
         _state.update {
             it.copy(
                 connection = ConnectionState.CONNECTING,
                 standaloneEngineRunning = true,
-                toastMessage = "Restarting built-in OpenCode server on :$port...",
+                toastMessage = "Restarting built-in OpenCode server on $bindHost:$port...",
             )
         }
         viewModelScope.launch {
@@ -4055,6 +4059,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setAutoStart(enabled: Boolean) = viewModelScope.launch { prefs.setAutoStart(enabled) }
+
+    fun setAllowLanAccess(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setAllowLanAccess(enabled)
+            val nextHost = if (enabled) "0.0.0.0" else "127.0.0.1"
+            val s = _state.value.settings
+            val localSrv = s.servers.find { it.isTermuxLocal } ?: s.activeServer
+            val pass = localSrv?.password?.trim().orEmpty().ifBlank { s.serverPassword.trim() }
+            val isLocalRunning = _state.value.standaloneEngineRunning ||
+                (_state.value.connection == ConnectionState.CONNECTED &&
+                    (s.activeServer?.isTermuxLocal == true || com.darkboyjyoti.opencode.data.isLocalhostUrl(s.serverUrl)))
+            val builtInReady = standaloneRuntime.isBootstrapped() && standaloneRuntime.isOpenCodeInstalled()
+            if (isLocalRunning && builtInReady && pass.isNotBlank()) {
+                startTermuxServerWithHost(nextHost)
+            } else {
+                _state.update {
+                    it.copy(
+                        toastMessage = if (enabled) {
+                            "LAN access enabled (0.0.0.0). Start server to apply."
+                        } else {
+                            "LAN access disabled (127.0.0.1 only)."
+                        }
+                    )
+                }
+            }
+        }
+    }
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefs.setThemeMode(mode) }
     fun setColorTheme(theme: ColorTheme) = viewModelScope.launch { prefs.setColorTheme(theme) }
     fun setShowReasoning(enabled: Boolean) = viewModelScope.launch { prefs.setShowReasoning(enabled) }

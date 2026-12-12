@@ -31,6 +31,7 @@ class StandaloneEngineService : Service() {
         const val ACTION_STOP = "com.darkboyjyoti.opencode.standalone.STOP"
         const val EXTRA_PORT = "port"
         const val EXTRA_PASSWORD = "password"
+        const val EXTRA_BIND_HOST = "bind_host"
 
         const val ENGINE_CHANNEL_ID = "opencode_standalone_engine_v2"
         private const val LEGACY_CHANNEL_ID = "opencode_standalone_engine"
@@ -42,11 +43,13 @@ class StandaloneEngineService : Service() {
         private val _lastLog = MutableStateFlow("")
         val lastLog: StateFlow<String> = _lastLog.asStateFlow()
 
-        fun start(context: Context, port: Int, password: String) {
+        fun start(context: Context, port: Int, password: String, bindHost: String = "127.0.0.1") {
+            val safeHost = if (bindHost == "0.0.0.0") "0.0.0.0" else "127.0.0.1"
             val intent = Intent(context, StandaloneEngineService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_PORT, port)
                 putExtra(EXTRA_PASSWORD, password)
+                putExtra(EXTRA_BIND_HOST, safeHost)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -82,9 +85,12 @@ class StandaloneEngineService : Service() {
             else -> {
                 val port = intent?.getIntExtra(EXTRA_PORT, 4097) ?: 4097
                 val password = intent?.getStringExtra(EXTRA_PASSWORD).orEmpty()
-                startForegroundCompat(buildNotification(port))
+                val bindHost = intent?.getStringExtra(EXTRA_BIND_HOST)
+                    ?.takeIf { it == "0.0.0.0" || it == "127.0.0.1" }
+                    ?: "127.0.0.1"
+                startForegroundCompat(buildNotification(port, bindHost))
                 StandaloneNotificationListener.ensureBound(this)
-                startEngine(port, password)
+                startEngine(port, password, bindHost)
                 return START_STICKY
             }
         }
@@ -98,7 +104,8 @@ class StandaloneEngineService : Service() {
         }
     }
 
-    private fun startEngine(port: Int, password: String) {
+    private fun startEngine(port: Int, password: String, bindHost: String = "127.0.0.1") {
+        val safeHost = if (bindHost == "0.0.0.0") "0.0.0.0" else "127.0.0.1"
         stopEngine()
         val runtime = StandaloneRuntime(applicationContext)
         if (!runtime.isBootstrapped() || !runtime.isOpenCodeInstalled()) {
@@ -145,14 +152,14 @@ class StandaloneEngineService : Service() {
                     command = listOf(
                         "/bin/bash",
                         "-lc",
-                        "exec opencode serve --hostname 127.0.0.1 --port $port",
+                        "exec opencode serve --hostname $safeHost --port $port",
                     ),
                     extraEnv = extraEnv,
                 )
                 proc = pb.start()
                 serverProcess = proc
                 _isRunning.value = true
-                _lastLog.value = "OpenCode server started on 127.0.0.1:$port"
+                _lastLog.value = "OpenCode server started on $safeHost:$port"
 
                 BufferedReader(InputStreamReader(proc!!.inputStream)).use { reader ->
                     var line: String?
@@ -229,7 +236,7 @@ class StandaloneEngineService : Service() {
         }
     }
 
-    private fun buildNotification(port: Int): Notification {
+    private fun buildNotification(port: Int, bindHost: String = "127.0.0.1"): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
             runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
@@ -261,7 +268,10 @@ class StandaloneEngineService : Service() {
 
         return NotificationCompat.Builder(this, ENGINE_CHANNEL_ID)
             .setContentTitle("OpenCode Local Engine")
-            .setContentText("Running on 127.0.0.1:$port")
+            .setContentText(
+                if (bindHost == "0.0.0.0") "Running on 0.0.0.0:$port (LAN enabled)"
+                else "Running on 127.0.0.1:$port"
+            )
             .setSmallIcon(com.darkboyjyoti.opencode.R.drawable.ic_stat_opencode)
             .setOngoing(false)
             .setSilent(true)
