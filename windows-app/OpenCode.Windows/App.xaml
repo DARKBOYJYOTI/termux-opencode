@@ -8,6 +8,87 @@
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
+
+            <!-- Bundled UI & Code Fonts -->
+            <FontFamily x:Key="UiFontFamily">/Assets/Fonts/Inter.ttf#Inter</FontFamily>
+            <FontFamily x:Key="MonoFontFamily">/Assets/Fonts/JetBrainsMono.ttf#JetBrains Mono</FontFamily>
+            <FontFamily x:Key="ContentControlThemeFontFamily">/Assets/Fonts/Inter.ttf#Inter</FontFamily>
+
+            <!-- Ghost Navigation / Toolbar Button (smooth dark lift on hover, zero ugly gray flash) -->
+            <Style x:Key="GhostButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Foreground" Value="#EEECE2" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="FontFamily" Value="{StaticResource UiFontFamily}" />
+                <Setter Property="Padding" Value="10,7" />
+                <Setter Property="HorizontalContentAlignment" Value="Left" />
+                <Style.Resources>
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#2C2B28" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#34332F" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#3A3834" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#45433E" />
+                    <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#EEECE2" />
+                </Style.Resources>
+            </Style>
+
+            <!-- Surface Pill Button -->
+            <Style x:Key="SurfaceButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="#2A2926" />
+                <Setter Property="BorderBrush" Value="#3A3834" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Foreground" Value="#EEECE2" />
+                <Setter Property="CornerRadius" Value="9" />
+                <Setter Property="FontFamily" Value="{StaticResource UiFontFamily}" />
+                <Setter Property="Padding" Value="12,7" />
+                <Style.Resources>
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#353430" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#3D3B36" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#4C4A44" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#56544D" />
+                    <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#EEECE2" />
+                </Style.Resources>
+            </Style>
+
+            <!-- Accent Primary Action Button -->
+            <Style x:Key="AccentActionButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="#D97757" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Foreground" Value="#FFFFFF" />
+                <Setter Property="CornerRadius" Value="9" />
+                <Setter Property="FontFamily" Value="{StaticResource UiFontFamily}" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Padding" Value="14,7" />
+                <Style.Resources>
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#E48667" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#C8694B" />
+                    <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#FFFFFF" />
+                </Style.Resources>
+            </Style>
+
+            <!-- Danger Ghost Button -->
+            <Style x:Key="DangerButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="#2C1A19" />
+                <Setter Property="BorderBrush" Value="#5C2B29" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Foreground" Value="#F87171" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="FontFamily" Value="{StaticResource UiFontFamily}" />
+                <Setter Property="Padding" Value="10,5" />
+                <Style.Resources>
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#3F2120" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#4E2725" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#7F3936" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#99423E" />
+                    <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FCA5A5" />
+                    <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#FCA5A5" />
+                </Style.Resources>
+            </Style>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

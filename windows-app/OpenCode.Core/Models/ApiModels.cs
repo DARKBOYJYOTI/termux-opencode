@@ -112,6 +112,7 @@ public sealed record AppSettingsData(
     [property: JsonPropertyName("serverPassword")] string ServerPassword = "",
     [property: JsonPropertyName("autoStartLocalEngine")] bool AutoStartLocalEngine = true,
     [property: JsonPropertyName("workingDirectory")] string WorkingDirectory = "",
+    [property: JsonPropertyName("colorTheme")] string ColorTheme = "claude",
     [property: JsonPropertyName("permissionPolicies")] Dictionary<string, string>? PermissionPolicies = null,
     [property: JsonPropertyName("sessionDrafts")] Dictionary<string, string>? SessionDrafts = null);
 
