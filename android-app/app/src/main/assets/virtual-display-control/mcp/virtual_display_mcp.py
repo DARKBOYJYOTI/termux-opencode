@@ -300,11 +300,21 @@ def tool_wa_message(args):
     return tool_open_url({"url": url, "package": "com.whatsapp"})
 
 
+def _dismiss_vd_ime_snippet(display_id):
+    """Dismiss fallback IME on primary display ONLY when owned by this virtual display."""
+    return (
+        f'sleep 0.25; _im="$(dumpsys input_method 2>/dev/null)"; '
+        f'printf "%s" "$_im" | grep -q "mCurClient=.*displayId={display_id}}}" && '
+        f'printf "%s" "$_im" | grep -qE "mInputShown=true|mShowRequested=true" && '
+        f'input -d {display_id} keyevent 4 || true'
+    )
+
+
 def tool_tap(args):
     x = as_int(args, "x", required=True)
     y = as_int(args, "y", required=True)
     i = need_id()
-    sh(f"input -d {i} tap {x} {y}")
+    sh(f"input -d {i} tap {x} {y}; {_dismiss_vd_ime_snippet(i)}")
     return f"tap {x} {y} (display {i})"
 
 
@@ -324,7 +334,7 @@ def tool_text(args):
     if not text:
         raise ValueError("missing required argument: text")
     i = need_id()
-    sh(f"input -d {i} text {shlex.quote(text)}")
+    sh(f"input -d {i} text {shlex.quote(text)}; {_dismiss_vd_ime_snippet(i)}")
     return f"text sent to display {i} ({len(text)} chars)"
 
 

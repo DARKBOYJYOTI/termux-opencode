@@ -288,11 +288,21 @@ cmd_wa() {
   cmd_open "$url" com.whatsapp
 }
 
+dismiss_vd_ime_snippet() {
+  # Android untrusted virtual displays default to DISPLAY_IME_POLICY_FALLBACK_DISPLAY,
+  # which pops up the soft keyboard on the primary screen (display 0) whenever an
+  # EditText on the VD gets focused. Strictly check BOTH that the current IME client
+  # belongs to our VD (never display 0!) AND that IME is shown/requested, then send
+  # KEYCODE_BACK (4) to the VD to dismiss only the VD's fallback keyboard.
+  local id="$1"
+  printf 'sleep 0.25; _im="$(dumpsys input_method 2>/dev/null)"; printf "%%s" "$_im" | grep -q "mCurClient=.*displayId=%s}" && printf "%%s" "$_im" | grep -qE "mInputShown=true|mShowRequested=true" && input -d %s keyevent 4 || true' "$id" "$id"
+}
+
 cmd_tap() {
   is_int "${1:-}" || err "usage: vd.sh tap <x> <y>"
   is_int "${2:-}" || err "usage: vd.sh tap <x> <y>"
   require_id
-  shizuku "input -d $ID tap $1 $2"
+  shizuku "input -d $ID tap $1 $2; $(dismiss_vd_ime_snippet "$ID")"
   echo "tap $1 $2 (display $ID)"
 }
 
@@ -314,7 +324,7 @@ cmd_text() {
   require_id
   local q
   q="$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$text")"
-  shizuku "input -d $ID text $q"
+  shizuku "input -d $ID text $q; $(dismiss_vd_ime_snippet "$ID")"
   echo "text sent to display $ID"
 }
 

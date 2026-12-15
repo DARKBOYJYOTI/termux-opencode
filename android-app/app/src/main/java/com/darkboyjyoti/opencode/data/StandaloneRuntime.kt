@@ -1026,12 +1026,10 @@ esac
             copyAssetTree("virtual-display-control", skillDir)
 
             val sdcardDex = File(Environment.getExternalStorageDirectory(), "OpenCode/vd.dex")
-            if (!sdcardDex.exists()) {
-                val localDex = File(skillDir, "vd.dex")
-                if (localDex.exists()) {
-                    sdcardDex.parentFile?.mkdirs()
-                    localDex.copyTo(sdcardDex, overwrite = false)
-                }
+            val localDex = File(skillDir, "vd.dex")
+            if (localDex.exists() && (!sdcardDex.exists() || sdcardDex.length() != localDex.length())) {
+                sdcardDex.parentFile?.mkdirs()
+                localDex.copyTo(sdcardDex, overwrite = true)
             }
 
             val configFile = File(rootfsDir, "root/.config/opencode/opencode.json")
