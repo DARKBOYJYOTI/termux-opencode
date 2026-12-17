@@ -4,7 +4,7 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/install.sh | bash
-#   curl -fsSL .../install.sh | bash -s -- -v 2.4.5
+#   curl -fsSL .../install.sh | bash -s -- -v 2.6.1
 #
 # Upgrade-only policy: downgrading to an older version than what is currently
 # installed is not supported. `--reinstall` forces a reinstall of the same
@@ -181,7 +181,7 @@ usage() {
 	echo "Usage: install.sh [-v <version>] [-r|--reinstall]   (default: latest release)"
 	echo "  -v: install a specific v2 version (upgrade-only; downgrades are blocked)"
 	echo "  -r: reinstall even when already on the same version"
-	echo "Example: install.sh -v 2.4.5"
+	echo "Example: install.sh -v 2.6.1"
 }
 
 VERSION=""

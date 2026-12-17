@@ -17,9 +17,9 @@
 </div>
 
 Run **[OpenCode](https://opencode.ai) v2** natively on **Termux / Android (arm64 / AArch64)** with a single command.
-The runtime links directly against Android's Bionic `libc.so` and ships a CI-rebuilt Bionic `libopentui.so` (**0.9.13**) for the full terminal UI.
+The runtime links directly against Android's Bionic `libc.so` and ships a CI-rebuilt Bionic `libopentui.so` (**0.9.18**) for the full terminal UI.
 
-**Latest release:** [opencode 2.4.5](https://github.com/DARKBOYJYOTI/termux-opencode/releases/latest) · Tested on Android 12 through Android 16 (Termux, AArch64).
+**Latest release:** [opencode 2.6.1](https://github.com/DARKBOYJYOTI/termux-opencode/releases/latest) · Tested on Android 12 through Android 16 (Termux, AArch64).
 
 ## Install OpenCode on Termux
 
@@ -42,14 +42,14 @@ The installer features a responsive Termux CLI with live progress indicators, ve
 | --- | --- | --- | --- |
 | Runs directly in Termux | No (`libm.so.6` / glibc error) | Needs container layer | **Yes — pure native Bionic** |
 | Startup & I/O speed | N/A | Slower (`proot` syscall overhead) | **Native speed** |
-| Full interactive TUI | Broken on Android | Extra setup required | **Works out of the box** (`libopentui` 0.9.13) |
+| Full interactive TUI | Broken on Android | Extra setup required | **Works out of the box** (`libopentui` 0.9.18) |
 | Root required | No | No | **No** |
 | Standard `~/.config/opencode` layout | Yes | Isolated inside container | **Yes — plugins & MCP work unmodified** |
 
 ### Key highlights
 
 - **Pure Bionic runtime** — links `/system/bin/linker64` and `libc.so` directly, with zero glibc dependencies or `PATH`/`LD_LIBRARY_PATH` hacks.
-- **Full TUI on Android** — `libopentui.so` **0.9.13** is cross-compiled for `aarch64-linux-android` in CI (Zig `0.17.1` + NDK `r30`) and grafted into the payload with FFI safety guards verified at build time.
+- **Full TUI on Android** — `libopentui.so` **0.9.18** is cross-compiled for `aarch64-linux-android` in CI (Zig `0.17.1` + NDK `r30`) and grafted into the payload with FFI safety guards verified at build time.
 - **Android TBI-safe pointers** — heap tagging is disabled at startup so the TUI's FFI layer stays within `Number.MAX_SAFE_INTEGER` on Android 12+.
 - **Smart interactive updater** — checks this repository's releases at most once a day on launch and prompts `Upgrade now before opening? [y/N]` (`y` upgrades and immediately opens `opencode`; `n`/Enter opens right away). Official upstream update checks are disabled by default so an incompatible glibc binary can never overwrite your install.
 - **v1 keybind parity** — `Tab` cycles the agent (`plan`/`build`) out of the box; override anytime via `keybinds.agent.cycle` in `~/.config/opencode/cli.json`.

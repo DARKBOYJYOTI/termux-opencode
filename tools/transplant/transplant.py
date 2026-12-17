@@ -1417,7 +1417,7 @@ def cmd_all(args) -> int:
     # 8. swap bionic libopentui + post-swap TUI pty gate (W7c2)
     print("== swap + tui_probe ==")
     bionic_candidates = [
-        repo_root() / "artifacts" / "transplant" / "opentui-0.9.13" / "libopentui.so",
+        repo_root() / "artifacts" / "transplant" / "opentui-0.9.18" / "libopentui.so",
         repo_root() / "artifacts" / "transplant" / "opentui-bionic" / "libopentui.embed.so",
         repo_root() / "artifacts" / "transplant" / "opentui-bionic" / "libopentui.so",
     ]

@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/i
 Install a specific v2 version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/install.sh | bash -s -- -v 2.4.5
+curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/install.sh | bash -s -- -v 2.6.1
 ```
 
 Force reinstall of the same version:
@@ -132,7 +132,7 @@ Packaging never moves or deletes user data.
 ```mermaid
 flowchart LR
     A["Upstream npm tarball\n@opencode/cli-linux-arm64"] --> B["transplant.py + revive_patch.py\nGraft .bun graph onto Android Bun 1.4.4"]
-    C["OpenTUI 0.9.13 + Bionic Patch\nZig 0.17.1 + NDK r30 (API 31)"] --> D["swap_tui.py\nGuard-verified Bionic libopentui.so swap"]
+    C["OpenTUI 0.9.18 + Bionic Patch\nZig 0.17.1 + NDK r30 (API 31)"] --> D["swap_tui.py\nGuard-verified Bionic libopentui.so swap"]
     B --> D
     D --> E["package_deb_native.sh\nLauncher guards + install.sh + control"]
     E --> F["opencode_<ver>_aarch64.deb\n+ .sha256"]
@@ -140,7 +140,7 @@ flowchart LR
 
 1. The official `@opencode/cli-linux-arm64` release tarball supplies the byte-identical JavaScript module graph.
 2. `transplant.py` and `revive_patch.py` graft that module graph onto the pinned official Android Bun (`1.4.4`) ELF with BSS-safe placement.
-3. `build-libopentui-0.9.13.sh` cross-compiles OpenTUI `0.9.13` for `aarch64-linux-android.31` (with TBI untagging and FFI guards), and `swap_tui.py` swaps it into the embedded asset slot.
+3. `build-libopentui-0.9.18.sh` cross-compiles OpenTUI `0.9.18` for `aarch64-linux-android.31` (with TBI untagging and FFI guards), and `swap_tui.py` swaps it into the embedded asset slot.
 4. `package_deb_native.sh` builds the `.deb` and fails closed if the launcher is missing its update-channel guards.
 
 Final runtime acceptance always happens on a real Termux device.
@@ -153,11 +153,11 @@ Final runtime acceptance always happens on a real Termux device.
 
 ```bash
 npm pack "@opencode/cli-linux-arm64@<ver>" --pack-destination "$TMPDIR"
-tools/transplant/build-libopentui-0.9.13.sh
+tools/transplant/build-libopentui-0.9.18.sh
 python3 tools/transplant/transplant.py all --ver <ver> --tgz "$TMPDIR/opencode-cli-linux-arm64-<ver>.tgz"
 python3 tools/transplant/swap_tui.py \
   --binary artifacts/transplant/<ver>/opencode-native-revived \
-  --tui-lib artifacts/transplant/opentui-0.9.13/libopentui.so \
+  --tui-lib artifacts/transplant/opentui-0.9.18/libopentui.so \
   --out artifacts/transplant/<ver>/opencode-native-tui
 ARCH_DEB=aarch64 VERSION=<ver> TRANSPLANT_ROOT="$PWD/artifacts/transplant" \
   bash ./scripts/package/package_deb_native.sh
