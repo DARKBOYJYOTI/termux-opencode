@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PushPin
@@ -1977,6 +1978,8 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
     var showHidden by remember { mutableStateOf(false) }
     var showPathInput by remember { mutableStateOf(false) }
+    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
     var customPath by remember(state.folderBrowsePath) { mutableStateOf(state.folderBrowsePath) }
 
     val allSubdirs = remember(state.folderBrowseEntries) {
@@ -2070,6 +2073,32 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                 )
             }
             Surface(
+                onClick = {
+                    newFolderName = ""
+                    showNewFolderDialog = true
+                },
+                shape = RoundedCornerShape(10.dp),
+                color = colors.primaryContainer,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CreateNewFolder,
+                        contentDescription = "New Folder",
+                        tint = colors.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "New",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.primary,
+                    )
+                }
+            }
+            Surface(
                 onClick = { showPathInput = !showPathInput },
                 shape = RoundedCornerShape(10.dp),
                 color = if (showPathInput) colors.primaryContainer else colors.surfaceVariant,
@@ -2081,6 +2110,54 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                 )
             }
+        }
+
+        if (showNewFolderDialog) {
+            val cleanName = newFolderName.trim()
+            val invalidName = cleanName.isBlank() || cleanName.contains("..") || cleanName.startsWith("/") || cleanName.startsWith("\\")
+            AlertDialog(
+                onDismissRequest = { showNewFolderDialog = false },
+                shape = RoundedCornerShape(22.dp),
+                containerColor = colors.surface,
+                titleContentColor = colors.onSurface,
+                textContentColor = colors.onSurfaceVariant,
+                title = { Text("Create New Folder") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Inside: ${currentPath.ifBlank { "(server default)" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        OutlinedTextField(
+                            value = newFolderName,
+                            onValueChange = { newFolderName = it },
+                            label = { Text("Folder name") },
+                            placeholder = { Text("my-project") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            vm.createFolderInBrowser(currentPath, cleanName)
+                            showNewFolderDialog = false
+                            newFolderName = ""
+                        },
+                        enabled = !invalidName,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text("Create") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel") }
+                },
+            )
         }
 
         // Main Surface with list + sticky bottom Open Folder CTA

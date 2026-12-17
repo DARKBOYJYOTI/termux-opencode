@@ -3012,6 +3012,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun createFolderInBrowser(parentPath: String, folderName: String) {
+        val cleanName = folderName.trim()
+        if (cleanName.isBlank() || cleanName.contains("..") || cleanName.startsWith("/") || cleanName.startsWith("\\")) {
+            _state.update { it.copy(toastMessage = "Invalid folder name") }
+            return
+        }
+        val effectiveParent = parentPath.trim().ifBlank { effectiveDir() }
+        val isWindows = effectiveParent.contains("\\")
+        val sep = if (isWindows) "\\" else "/"
+        val targetPath = when {
+            effectiveParent.isBlank() -> cleanName
+            effectiveParent.endsWith("/") || effectiveParent.endsWith("\\") -> "$effectiveParent$cleanName"
+            else -> "$effectiveParent$sep$cleanName"
+        }
+        val mkdirCmd = if (isWindows) {
+            val safeWin = targetPath.replace("\"", "")
+            "mkdir \"$safeWin\""
+        } else {
+            val safePosix = targetPath.replace("'", "'\\''")
+            "mkdir -p '$safePosix'"
+        }
+        viewModelScope.launch {
+            try {
+                val dirArg = effectiveParent.takeIf { it.isNotBlank() }
+                val run = api.createShellCommand(
+                    command = mkdirCmd,
+                    cwd = dirArg,
+                    directory = dirArg,
+                    timeoutMs = 15_000L,
+                )
+                var info: OpenCodeApi.ShellRunInfo? = run
+                repeat(25) {
+                    if (info?.status != "running") return@repeat
+                    delay(150)
+                    info = api.getShellInfo(run.id, directory = dirArg) ?: info
+                }
+                val code = info?.exitCode
+                if (code == null || code == 0) {
+                    feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                    _state.update { it.copy(toastMessage = "Created folder: $cleanName") }
+                    browseFolder(effectiveParent)
+                } else {
+                    val out = api.getShellOutput(run.id, 0L, directory = dirArg)?.output?.trim().orEmpty()
+                    val reason = out.lineSequence().firstOrNull { it.isNotBlank() } ?: "exit $code"
+                    _state.update { it.copy(toastMessage = "Could not create folder: $reason") }
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(toastMessage = "Create folder failed: ${e.message ?: "error"}") }
+            }
+        }
+    }
+
     fun startNewChatInFolder(folderPath: String) {
         val clean = folderPath.trim()
         if (clean.isBlank()) return
