@@ -259,6 +259,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var oauthPollJob: Job? = null
     private var btwJob: Job? = null
     private val ptySockets = mutableMapOf<String, okhttp3.WebSocket>()
+    private val localBridgeServer = com.darkboyjyoti.opencode.data.TermuxBridgeServer(application)
+    @Volatile private var bridgeToolsSyncedPort: Int = 0
     @Volatile private var prefsLoaded: Boolean = false
     private val prefsReady = kotlinx.coroutines.CompletableDeferred<Unit>()
     @Volatile private var lastSseEventMs: Long = 0L
@@ -443,6 +445,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             launch {
                 com.darkboyjyoti.opencode.data.MemoryManager.init(getApplication())
                 com.darkboyjyoti.opencode.data.SchedulerManager.init(getApplication())
+                runCatching { localBridgeServer.start() }
+                syncBridgeToolsIfReady()
                 var lastRootSid: String? = null
                 _state.collect { st ->
                     val rootSid = st.currentSession?.let { s -> s.parentID?.takeIf { it.isNotBlank() } ?: s.id }
@@ -643,12 +647,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshTermuxStatus() {
         val ctx = getApplication<Application>()
+        val installed = TermuxBridge.isTermuxInstalled(ctx)
+        val hasPerm = TermuxBridge.hasRunCommandPermission(ctx)
         _state.update {
             it.copy(
-                termuxInstalled = TermuxBridge.isTermuxInstalled(ctx),
-                hasTermuxPermission = TermuxBridge.hasRunCommandPermission(ctx),
+                termuxInstalled = installed,
+                hasTermuxPermission = hasPerm,
             )
         }
+        if (installed && hasPerm) {
+            syncBridgeToolsIfReady()
+        }
+    }
+
+    private fun syncBridgeToolsIfReady() {
+        val ctx = getApplication<Application>()
+        if (!TermuxBridge.isTermuxInstalled(ctx) || !TermuxBridge.hasRunCommandPermission(ctx)) return
+        val port = localBridgeServer.port
+        val url = localBridgeServer.baseUrl
+        if (port <= 0 || url.isBlank()) return
+        if (bridgeToolsSyncedPort == port) return
+        bridgeToolsSyncedPort = port
+        TermuxBridge.syncBridgeTools(ctx, url, localBridgeServer.token)
     }
 
     private val primaryTabScreens = setOf(
@@ -966,12 +986,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val isTermuxLocal = activeSrv?.isTermuxLocal == true ||
                         com.darkboyjyoti.opencode.data.isLocalhostUrl(s.serverUrl)
                     if (autoStartIfDown && isTermuxLocal && _state.value.termuxInstalled && _state.value.hasTermuxPermission && s.serverPassword.isNotBlank()) {
+                        syncBridgeToolsIfReady()
                         TermuxBridge.startOpenCodeServer(
                             getApplication(),
                             s.serverPort,
                             s.serverPassword,
                             s.workingDirectory,
                             s.bindHost,
+                            bridgeUrl = localBridgeServer.baseUrl,
+                            bridgeToken = localBridgeServer.token,
                         )
                         var lastErr: String = probe.message
                         repeat(15) {
@@ -1055,7 +1078,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val port = localSrv?.let { com.darkboyjyoti.opencode.data.extractPortFromUrl(it.url) } ?: s.serverPort
         val dir = localSrv?.workingDirectory?.ifBlank { s.workingDirectory } ?: s.workingDirectory
         val bindHost = overrideBindHost ?: s.bindHost
-        TermuxBridge.startOpenCodeServer(ctx, port, pass, dir, bindHost)
+        syncBridgeToolsIfReady()
+        TermuxBridge.startOpenCodeServer(
+            ctx,
+            port,
+            pass,
+            dir,
+            bindHost,
+            bridgeUrl = localBridgeServer.baseUrl,
+            bridgeToken = localBridgeServer.token,
+        )
             .onSuccess {
                 feedback.hapticConfirm(s.hapticFeedback)
                 _state.update { it.copy(toastMessage = "Starting OpenCode server on $bindHost:$port...") }
@@ -2789,6 +2821,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun createFolderInBrowser(parentPath: String, folderName: String) {
+        val cleanName = folderName.trim()
+        if (cleanName.isBlank() || cleanName.contains("..") || cleanName.startsWith("/") || cleanName.startsWith("\\")) {
+            _state.update { it.copy(toastMessage = "Invalid folder name") }
+            return
+        }
+        val effectiveParent = parentPath.trim().ifBlank { effectiveDir() }
+        val isWindows = effectiveParent.contains("\\")
+        val sep = if (isWindows) "\\" else "/"
+        val targetPath = when {
+            effectiveParent.isBlank() -> cleanName
+            effectiveParent.endsWith("/") || effectiveParent.endsWith("\\") -> "$effectiveParent$cleanName"
+            else -> "$effectiveParent$sep$cleanName"
+        }
+        val mkdirCmd = if (isWindows) {
+            val safeWin = targetPath.replace("\"", "")
+            "mkdir \"$safeWin\""
+        } else {
+            val safePosix = targetPath.replace("'", "'\\''")
+            "mkdir -p '$safePosix'"
+        }
+        viewModelScope.launch {
+            try {
+                val dirArg = effectiveParent.takeIf { it.isNotBlank() }
+                val run = api.createShellCommand(
+                    command = mkdirCmd,
+                    cwd = dirArg,
+                    directory = dirArg,
+                    timeoutMs = 15_000L,
+                )
+                var info: OpenCodeApi.ShellRunInfo? = run
+                repeat(25) {
+                    if (info?.status != "running") return@repeat
+                    delay(150)
+                    info = api.getShellInfo(run.id, directory = dirArg) ?: info
+                }
+                val code = info?.exitCode
+                if (code == null || code == 0) {
+                    feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                    _state.update { it.copy(toastMessage = "Created folder: $cleanName") }
+                    browseFolder(effectiveParent)
+                } else {
+                    val out = api.getShellOutput(run.id, 0L, directory = dirArg)?.output?.trim().orEmpty()
+                    val reason = out.lineSequence().firstOrNull { it.isNotBlank() } ?: "exit $code"
+                    _state.update { it.copy(toastMessage = "Could not create folder: $reason") }
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(toastMessage = "Create folder failed: ${e.message ?: "error"}") }
+            }
+        }
+    }
+
     fun startNewChatInFolder(folderPath: String) {
         val clean = folderPath.trim()
         if (clean.isBlank()) return
@@ -3601,6 +3685,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        runCatching { localBridgeServer.stop() }
         ptySockets.values.forEach { runCatching { it.close(1000, "cleared") } }
         ptySockets.clear()
     }

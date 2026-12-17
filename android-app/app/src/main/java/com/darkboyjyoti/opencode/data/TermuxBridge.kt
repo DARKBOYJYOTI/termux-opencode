@@ -129,6 +129,205 @@ object TermuxBridge {
     }
 
     /**
+     * Installs/refreshes `$PREFIX/bin/opencode-memory`, `opencode-cron`, and `opencode-heartbeat`
+     * plus `~/.cache/opencode/bridge.env` in Termux so OpenCode (whether launched by the app
+     * or manually in Termux) can talk to the app's localhost bridge server.
+     */
+    fun syncBridgeTools(
+        context: Context,
+        bridgeUrl: String,
+        bridgeToken: String,
+    ): Result<Unit> {
+        if (bridgeUrl.isBlank() || bridgeToken.isBlank()) return Result.success(Unit)
+        val safeUrl = bridgeUrl.replace("'", "'\\''")
+        val safeTok = bridgeToken.replace("'", "'\\''")
+        val script = """
+            export HOME=/data/data/com.termux/files/home
+            export PREFIX=/data/data/com.termux/files/usr
+            mkdir -p "${'$'}HOME/.cache/opencode" "${'$'}PREFIX/bin"
+            cat > "${'$'}HOME/.cache/opencode/bridge.env" <<'EOF_ENV'
+            export OPENCODE_ANDROID_BRIDGE_URL='$safeUrl'
+            export OPENCODE_ANDROID_BRIDGE_TOKEN='$safeTok'
+            EOF_ENV
+            chmod 600 "${'$'}HOME/.cache/opencode/bridge.env"
+
+            cat > "${'$'}PREFIX/bin/opencode-memory" <<'EOF_MEM'
+            #!/data/data/com.termux/files/usr/bin/bash
+            set -euo pipefail
+            [ -f "${'$'}HOME/.cache/opencode/bridge.env" ] && . "${'$'}HOME/.cache/opencode/bridge.env"
+            URL="${'$'}{OPENCODE_ANDROID_BRIDGE_URL:-}"
+            TOK="${'$'}{OPENCODE_ANDROID_BRIDGE_TOKEN:-}"
+            if [ -z "${'$'}URL" ] || [ -z "${'$'}TOK" ]; then
+              echo "Error: OpenCode Android bridge is not configured. Open the OpenCode app first." >&2
+              exit 1
+            fi
+            CMD="${'$'}{1:-view}"
+            shift || true
+            case "${'$'}CMD" in
+              view)
+                TARGET="${'$'}{1:-}"
+                if [ -n "${'$'}TARGET" ]; then
+                  curl -fsS -G -H "X-Bridge-Token: ${'$'}TOK" --data-urlencode "target=${'$'}TARGET" "${'$'}URL/memory/view"
+                else
+                  curl -fsS -H "X-Bridge-Token: ${'$'}TOK" "${'$'}URL/memory/view"
+                fi
+                ;;
+              save)
+                APPEND="false"
+                if [ "${'$'}{1:-}" = "--append" ] || [ "${'$'}{1:-}" = "-a" ]; then
+                  APPEND="true"
+                  shift
+                fi
+                TARGET="${'$'}{1:-memory}"
+                shift || true
+                TEXT="${'$'}*"
+                if [ -z "${'$'}TEXT" ] && [ ! -t 0 ]; then
+                  TEXT="$(cat)"
+                fi
+                curl -fsS -X POST -H "X-Bridge-Token: ${'$'}TOK" \
+                  --url-query "target=${'$'}TARGET" \
+                  --url-query "append=${'$'}APPEND" \
+                  --data-binary "${'$'}TEXT" \
+                  "${'$'}URL/memory/save"
+                ;;
+              patch)
+                TARGET="${'$'}{1:-memory}"
+                OLD="${'$'}{2:-}"
+                NEW="${'$'}{3:-}"
+                curl -fsS -X POST -H "X-Bridge-Token: ${'$'}TOK" \
+                  --url-query "target=${'$'}TARGET" \
+                  --url-query "old=${'$'}OLD" \
+                  --url-query "new=${'$'}NEW" \
+                  "${'$'}URL/memory/patch"
+                ;;
+              remove)
+                TARGET="${'$'}{1:-memory}"
+                shift || true
+                MATCH="${'$'}*"
+                curl -fsS -X POST -H "X-Bridge-Token: ${'$'}TOK" \
+                  --url-query "target=${'$'}TARGET" \
+                  --data-binary "${'$'}MATCH" \
+                  "${'$'}URL/memory/remove"
+                ;;
+              search)
+                QUERY="${'$'}*"
+                curl -fsS -G -H "X-Bridge-Token: ${'$'}TOK" \
+                  --data-urlencode "q=${'$'}QUERY" \
+                  "${'$'}URL/memory/search"
+                ;;
+              delete)
+                TARGET="${'$'}{1:-}"
+                curl -fsS -X POST -H "X-Bridge-Token: ${'$'}TOK" \
+                  --url-query "target=${'$'}TARGET" \
+                  "${'$'}URL/memory/delete"
+                ;;
+              *)
+                echo "Usage: opencode-memory {view|save|patch|remove|search|delete} ..." >&2
+                exit 2
+                ;;
+            esac
+            echo ""
+            EOF_MEM
+            chmod 755 "${'$'}PREFIX/bin/opencode-memory"
+
+            cat > "${'$'}PREFIX/bin/opencode-cron" <<'EOF_CRON'
+            #!/data/data/com.termux/files/usr/bin/bash
+            set -euo pipefail
+            [ -f "${'$'}HOME/.cache/opencode/bridge.env" ] && . "${'$'}HOME/.cache/opencode/bridge.env"
+            URL="${'$'}{OPENCODE_ANDROID_BRIDGE_URL:-}"
+            TOK="${'$'}{OPENCODE_ANDROID_BRIDGE_TOKEN:-}"
+            if [ -z "${'$'}URL" ] || [ -z "${'$'}TOK" ]; then
+              echo "Error: OpenCode Android bridge is not configured. Open the OpenCode app first." >&2
+              exit 1
+            fi
+            CMD="${'$'}{1:-list}"
+            shift || true
+            case "${'$'}CMD" in
+              list)
+                curl -fsS -H "X-Bridge-Token: ${'$'}TOK" "${'$'}URL/cron/list"
+                ;;
+              add)
+                MODE="reminder"
+                if [ "${'$'}{1:-}" = "--agent" ]; then
+                  MODE="agent"
+                  shift
+                elif [ "${'$'}{1:-}" = "--reminder" ]; then
+                  MODE="reminder"
+                  shift
+                fi
+                KIND="${'$'}{1:-}"
+                VAL="${'$'}{2:-}"
+                shift 2 || true
+                MSG="${'$'}*"
+                if [ -z "${'$'}MSG" ] && [ ! -t 0 ]; then
+                  MSG="$(cat)"
+                fi
+                curl -fsS -X POST -H "X-Bridge-Token: ${'$'}TOK" \
+                  --url-query "kind=${'$'}KIND" \
+                  --url-query "val=${'$'}VAL" \
+                  --url-query "mode=${'$'}MODE" \
+                  --data-binary "${'$'}MSG" \
+                  "${'$'}URL/cron/add"
+                ;;
+              delete|rm|remove)
+                ID="${'$'}{1:-}"
+                curl -fsS -X POST -H "X-Bridge-Token: ${'$'}TOK" \
+                  --url-query "id=${'$'}ID" \
+                  "${'$'}URL/cron/delete"
+                ;;
+              *)
+                echo "Usage: opencode-cron {list|add [--agent] <in|interval|at|daily> <val> <msg>|delete <id>}" >&2
+                exit 2
+                ;;
+            esac
+            echo ""
+            EOF_CRON
+            chmod 755 "${'$'}PREFIX/bin/opencode-cron"
+
+            cat > "${'$'}PREFIX/bin/opencode-heartbeat" <<'EOF_HB'
+            #!/data/data/com.termux/files/usr/bin/bash
+            set -euo pipefail
+            [ -f "${'$'}HOME/.cache/opencode/bridge.env" ] && . "${'$'}HOME/.cache/opencode/bridge.env"
+            URL="${'$'}{OPENCODE_ANDROID_BRIDGE_URL:-}"
+            TOK="${'$'}{OPENCODE_ANDROID_BRIDGE_TOKEN:-}"
+            if [ -z "${'$'}URL" ] || [ -z "${'$'}TOK" ]; then
+              echo "Error: OpenCode Android bridge is not configured. Open the OpenCode app first." >&2
+              exit 1
+            fi
+            CMD="${'$'}{1:-view}"
+            shift || true
+            case "${'$'}CMD" in
+              view)
+                curl -fsS -H "X-Bridge-Token: ${'$'}TOK" "${'$'}URL/heartbeat/view"
+                ;;
+              save)
+                TEXT="${'$'}*"
+                if [ -z "${'$'}TEXT" ] && [ ! -t 0 ]; then
+                  TEXT="$(cat)"
+                fi
+                curl -fsS -X POST -H "X-Bridge-Token: ${'$'}TOK" \
+                  --data-binary "${'$'}TEXT" \
+                  "${'$'}URL/heartbeat/save"
+                ;;
+              *)
+                echo "Usage: opencode-heartbeat {view|save <markdown>}" >&2
+                exit 2
+                ;;
+            esac
+            echo ""
+            EOF_HB
+            chmod 755 "${'$'}PREFIX/bin/opencode-heartbeat"
+        """.trimIndent()
+        return runCommand(
+            context = context,
+            script = script,
+            workDir = "/data/data/com.termux/files/home",
+            background = true,
+            label = "Sync OpenCode Bridge CLI"
+        )
+    }
+
+    /**
      * Starts `opencode serve` directly inside Termux's background AppShell task
      * using `exec` so Termux keeps the server alive cleanly.
      */
@@ -138,10 +337,14 @@ object TermuxBridge {
         password: String,
         workDir: String,
         bindHost: String = "127.0.0.1",
+        bridgeUrl: String = "",
+        bridgeToken: String = "",
     ): Result<Unit> {
         val safeDir = workDir.replace("'", "'\\''")
         val safePass = password.replace("'", "'\\''")
         val safeHost = if (bindHost == "0.0.0.0") "0.0.0.0" else "127.0.0.1"
+        val safeBridgeUrl = bridgeUrl.replace("'", "'\\''")
+        val safeBridgeToken = bridgeToken.replace("'", "'\\''")
         val script = buildString {
             append("export HOME=/data/data/com.termux/files/home; ")
             append("export PREFIX=/data/data/com.termux/files/usr; ")
@@ -150,6 +353,11 @@ object TermuxBridge {
             append("pkill -f '[l]ib/opencode2/runtime/opencode serve' 2>/dev/null || true; ")
             append("sleep 0.2; ")
             append("mkdir -p \"\$HOME/.cache/opencode\"; ")
+            if (bridgeUrl.isNotBlank() && bridgeToken.isNotBlank()) {
+                append("export OPENCODE_ANDROID_BRIDGE_URL='$safeBridgeUrl'; ")
+                append("export OPENCODE_ANDROID_BRIDGE_TOKEN='$safeBridgeToken'; ")
+                append("printf \"export OPENCODE_ANDROID_BRIDGE_URL='%s'\\nexport OPENCODE_ANDROID_BRIDGE_TOKEN='%s'\\n\" '$safeBridgeUrl' '$safeBridgeToken' >\"\$HOME/.cache/opencode/bridge.env\" && chmod 600 \"\$HOME/.cache/opencode/bridge.env\"; ")
+            }
             append("cd '$safeDir' 2>/dev/null || cd \"\$HOME\"; ")
             if (password.isNotBlank()) {
                 append("export OPENCODE_PASSWORD='$safePass'; ")

@@ -50,7 +50,7 @@ object MemoryManager {
     private const val MAX_TRACKED_SESSIONS = 200
 
     private val INTERNAL_PREFIX_REGEX = Regex(
-        pattern = """^(?:\s*(?:<device_clock>.*?</device_clock>|<user_memory>.*?</user_memory>)\s*)+""",
+        pattern = """^(?:\s*(?:<device_clock>.*?</device_clock>|<android_tools>.*?</android_tools>|<user_memory>.*?</user_memory>)\s*)+""",
         options = setOf(RegexOption.DOT_MATCHES_ALL),
     )
 
@@ -207,15 +207,41 @@ object MemoryManager {
         synchronized(lock) {
             if (sessionId in injectedSessionIds) return null
             val clockBlock = DeviceTimeHelper.buildTurnOneClockTag(context)
-            if (!isEnabledForSession(sessionId)) return clockBlock
+            val memEnabled = isEnabledForSession(sessionId)
+
+            val toolsBlock = buildString {
+                appendLine("<android_tools>")
+                appendLine("You are running inside OpenCode Termux on Android with built-in CLI tools available in PATH:")
+                if (memEnabled) {
+                    appendLine("- Persistent memory (`opencode-memory`):")
+                    appendLine("  - `opencode-memory view [user|memory|topic:<slug>]` — view saved user profile, notes, or a topic")
+                    appendLine("  - `opencode-memory save [--append] <user|memory|topic:<slug>> <text>` — save (or append) a fact/note")
+                    appendLine("  - `opencode-memory patch <user|memory|topic:<slug>> <old> <new>` — update an existing line")
+                    appendLine("  - `opencode-memory remove <user|memory|topic:<slug>> <substring>` — remove matching lines")
+                    appendLine("  - `opencode-memory search <query>` — search across all memories")
+                    appendLine("  - `opencode-memory delete <user|memory|topic:<slug>>` — clear/delete a target")
+                }
+                appendLine("- Scheduled tasks / reminders (`opencode-cron`):")
+                appendLine("  - `opencode-cron list` — list scheduled tasks")
+                appendLine("  - `opencode-cron add [--agent] <in|interval|at|daily> <minutes_or_time> <message>` — schedule a reminder (or autonomous agent run with `--agent`); e.g. `opencode-cron add in 30 \"Take a break\"`, `opencode-cron add daily 09:00AM \"Morning brief\"`, `opencode-cron add interval 60 \"Check server\"`")
+                appendLine("  - `opencode-cron delete <id>` — delete a scheduled task")
+                appendLine("- Heartbeat checklist (`opencode-heartbeat`):")
+                appendLine("  - `opencode-heartbeat view` — view the periodic heartbeat checklist")
+                appendLine("  - `opencode-heartbeat save <markdown>` — replace the heartbeat checklist")
+                appendLine("Use these commands via your bash tool whenever the user asks you to remember/recall something, manage reminders/scheduled tasks, or update heartbeat checks.")
+                append("</android_tools>\n\n")
+            }
+
+            if (!memEnabled) return clockBlock + toolsBlock
 
             val userTxt = _userProfile.value.trim()
             val memTxt = _agentMemory.value.trim()
             val topicNames = _topics.value.map { it.name }
-            if (userTxt.isEmpty() && memTxt.isEmpty() && topicNames.isEmpty()) return clockBlock
+            if (userTxt.isEmpty() && memTxt.isEmpty() && topicNames.isEmpty()) return clockBlock + toolsBlock
 
             return buildString {
                 append(clockBlock)
+                append(toolsBlock)
                 appendLine("<user_memory>")
                 if (userTxt.isNotEmpty()) {
                     val uPct = (userTxt.length * 100) / USER_MAX_CHARS
@@ -267,7 +293,7 @@ object MemoryManager {
     }
 
     fun stripMemoryBlock(text: String): String {
-        if (!text.contains("<user_memory>") && !text.contains("<device_clock>")) return text
+        if (!text.contains("<user_memory>") && !text.contains("<device_clock>") && !text.contains("<android_tools>")) return text
         return INTERNAL_PREFIX_REGEX.replaceFirst(text, "")
     }
 
