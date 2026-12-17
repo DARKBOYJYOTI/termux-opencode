@@ -10,7 +10,6 @@ on:
   push:
     branches:
       - main
-      - v2-opentui-0.9.18-ci
     paths:
       - "patches/opentui/android-bionic-0.9.18.patch"
       - "tools/transplant/build-libopentui-0.9.18.sh"
