@@ -168,7 +168,7 @@ class TermuxBridgeServer(private val context: Context) {
     }
 
     private fun checkMemoryEnabled(s: Socket): Boolean {
-        if (!MemoryManager.isEnabledForActiveSession(context)) {
+        if (!MemoryManager.isEnabledForActiveSession()) {
             writeResponse(s, 403, "Persistent memory is disabled for this session.")
             return false
         }
