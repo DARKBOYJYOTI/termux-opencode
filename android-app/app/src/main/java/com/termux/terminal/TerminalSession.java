@@ -6,6 +6,7 @@ import android.os.Looper;
 import android.os.Message;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.UUID;
 
 /**
@@ -21,11 +22,14 @@ public final class TerminalSession extends TerminalOutput {
 
     private static final int MSG_NEW_INPUT = 1;
     private static final int MSG_RESET_AND_INPUT = 2;
+    private static final int MAX_PENDING_BYTES = 2 * 1024 * 1024;
 
     public final String mHandle = UUID.randomUUID().toString();
     TerminalEmulator mEmulator;
 
-    final ByteQueue mProcessToTerminalIOQueue = new ByteQueue(64 * 1024);
+    private final Object mQueueLock = new Object();
+    private final ArrayDeque<byte[]> mRemoteOutputQueue = new ArrayDeque<>();
+    private int mQueuedBytes = 0;
     private final byte[] mUtf8InputBuffer = new byte[5];
 
     TerminalSessionClient mClient;
@@ -93,11 +97,23 @@ public final class TerminalSession extends TerminalOutput {
         }
     }
 
-    /** Feed incoming remote PTY / shell bytes into Termux's native TerminalEmulator. */
+    /** Feed incoming remote PTY / shell bytes into Termux's native TerminalEmulator (never blocks caller/main thread). */
     public void appendRemoteOutput(byte[] bytes) {
         if (bytes == null || bytes.length == 0) return;
-        mProcessToTerminalIOQueue.write(bytes, 0, bytes.length);
-        mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT);
+        byte[] copy = new byte[bytes.length];
+        System.arraycopy(bytes, 0, copy, 0, bytes.length);
+        synchronized (mQueueLock) {
+            if (!mRunning) return;
+            mRemoteOutputQueue.addLast(copy);
+            mQueuedBytes += copy.length;
+            while (mQueuedBytes > MAX_PENDING_BYTES && mRemoteOutputQueue.size() > 1) {
+                byte[] dropped = mRemoteOutputQueue.removeFirst();
+                mQueuedBytes -= dropped.length;
+            }
+        }
+        if (!mMainThreadHandler.hasMessages(MSG_NEW_INPUT)) {
+            mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT);
+        }
     }
 
     public void appendRemoteText(String text) {
@@ -167,7 +183,11 @@ public final class TerminalSession extends TerminalOutput {
 
     public void finishIfRunning() {
         mRunning = false;
-        mProcessToTerminalIOQueue.close();
+        synchronized (mQueueLock) {
+            mRemoteOutputQueue.clear();
+            mQueuedBytes = 0;
+        }
+        mMainThreadHandler.removeCallbacksAndMessages(null);
     }
 
     @Override
@@ -213,8 +233,6 @@ public final class TerminalSession extends TerminalOutput {
 
     @SuppressLint("HandlerLeak")
     class MainThreadHandler extends Handler {
-        final byte[] mReceiveBuffer = new byte[16 * 1024];
-
         MainThreadHandler() {
             super(Looper.getMainLooper());
         }
@@ -227,9 +245,10 @@ public final class TerminalSession extends TerminalOutput {
                     mPendingResetText = full != null ? full : "";
                     return;
                 }
-                // Drain any pending queued bytes before resetting
-                while (mProcessToTerminalIOQueue.read(mReceiveBuffer, false) > 0) {
-                    // discard stale queued bytes
+                // Discard any pending queued bytes before resetting
+                synchronized (mQueueLock) {
+                    mRemoteOutputQueue.clear();
+                    mQueuedBytes = 0;
                 }
                 mEmulator.reset();
                 byte[] clearSeq = "\u001B[2J\u001B[3J\u001B[H".getBytes(StandardCharsets.UTF_8);
@@ -245,9 +264,15 @@ public final class TerminalSession extends TerminalOutput {
             if (msg.what == MSG_NEW_INPUT) {
                 boolean updated = false;
                 while (true) {
-                    int bytesRead = mProcessToTerminalIOQueue.read(mReceiveBuffer, false);
-                    if (bytesRead <= 0) break;
-                    mEmulator.append(mReceiveBuffer, bytesRead);
+                    byte[] chunk;
+                    synchronized (mQueueLock) {
+                        chunk = mRemoteOutputQueue.pollFirst();
+                        if (chunk != null) {
+                            mQueuedBytes -= chunk.length;
+                        }
+                    }
+                    if (chunk == null) break;
+                    mEmulator.append(chunk, chunk.length);
                     updated = true;
                 }
                 if (updated) {

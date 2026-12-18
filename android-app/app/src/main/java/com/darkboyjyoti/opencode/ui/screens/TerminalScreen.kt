@@ -243,8 +243,10 @@ fun TerminalScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        vm.ensureTerminalReady()
+    LaunchedEffect(state.connection) {
+        if (state.connection == com.darkboyjyoti.opencode.ui.ConnectionState.CONNECTED) {
+            vm.ensureTerminalReady()
+        }
     }
 
     // Automatically focus TerminalView & open soft keyboard when opening Terminal, creating a session, or switching tabs

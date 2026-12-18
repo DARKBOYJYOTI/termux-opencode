@@ -3376,7 +3376,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val ws = ptySockets[ptyId]
         if (ws != null) {
-            ws.send(data)
+            if (!ws.send(data)) {
+                ptySockets.remove(ptyId)
+                runCatching { ws.cancel() }
+                connectPtyIfNeeded(ptyId)
+            }
         } else {
             connectPtyIfNeeded(ptyId)
         }
