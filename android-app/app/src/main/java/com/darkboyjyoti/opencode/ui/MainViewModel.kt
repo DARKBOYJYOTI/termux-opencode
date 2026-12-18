@@ -1218,6 +1218,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun onServerConnected(info: ServerInfo) {
+        ptyFallbackUntilMs = 0L
         _state.update {
             it.copy(
                 connection = ConnectionState.CONNECTED,
@@ -3123,7 +3124,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val shellTabInputBuf = mutableMapOf<String, StringBuilder>()
     private val shellTabCursorPos = mutableMapOf<String, Int>()
     private val activeShellRunIds = mutableMapOf<String, String>()
-    private var ptyUnsupportedOnServer = false
+    private var ptyFallbackUntilMs = 0L
+    private fun isPtyInFallbackCooldown(): Boolean = System.currentTimeMillis() < ptyFallbackUntilMs
     private var terminalInitJob: Job? = null
     private var isCreatingPty = false
     private val ptyCursorControlRegex = Regex("""^\u0000?\s*\{\s*"cursor"\s*:\s*\d+\s*\}\s*$""")
@@ -3177,7 +3179,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (terminalInitJob?.isActive == true) return
         terminalInitJob = viewModelScope.launch {
-            val existing = if (ptyUnsupportedOnServer) emptyList()
+            val existing = if (isPtyInFallbackCooldown()) emptyList()
             else runCatching {
                 kotlinx.coroutines.withTimeoutOrNull(8_000L) { api.listPtys(effectiveDir()) } ?: emptyList()
             }.getOrDefault(emptyList())
@@ -3286,7 +3288,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val dir = effectiveDir()
                 val idx = _state.value.ptySessions.size + 1
-                if (ptyUnsupportedOnServer) {
+                if (isPtyInFallbackCooldown()) {
                     feedback.hapticTick(_state.value.settings.hapticFeedback)
                     createVirtualShellTab(dir)
                     return@launch
@@ -3297,6 +3299,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                     .onSuccess { created ->
+                        ptyFallbackUntilMs = 0L
                         feedback.hapticTick(_state.value.settings.hapticFeedback)
                         _state.update { st ->
                             st.copy(
@@ -3308,9 +3311,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         connectPtyIfNeeded(created.id)
                     }
                     .onFailure {
-                        // OpenCode v2 Termux native binary returns HTTP 500 on /api/pty (musl librust_pty dlopen on bionic).
-                        // Automatically fall back to OpenCode v2's native /api/shell engine with zero error!
-                        ptyUnsupportedOnServer = true
+                        // Briefly cool down real-PTY attempts and fall back to /api/shell;
+                        // cooldown expires automatically (and resets on reconnect) so upgrading/restarting opencode restores real PTY.
+                        ptyFallbackUntilMs = System.currentTimeMillis() + 15_000L
                         feedback.hapticTick(_state.value.settings.hapticFeedback)
                         createVirtualShellTab(dir)
                     }
@@ -3408,7 +3411,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val curTyped = buf.toString()
             val back = (curTyped.length - cur).coerceAtLeast(0)
             val backSeq = if (back > 0) "\u001B[${back}D" else ""
-            _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (tabId to "${shellPromptFor(tabId)}$curTyped$backSeq")) }
+            clearAndResetPtyOutput(tabId, "${shellPromptFor(tabId)}$curTyped$backSeq")
             return
         }
         // CTRL+U (\u0015) -> erase current line
@@ -3610,7 +3613,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (cmd == "clear" || cmd == "cls") {
-            _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (tabId to shellPromptFor(tabId))) }
+            clearAndResetPtyOutput(tabId, shellPromptFor(tabId))
             return
         }
         if (cmd == "exit") {
@@ -3760,12 +3763,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             ""
         }
-        _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (ptyId to resetContent)) }
-        _ptyClearEvents.tryEmit(ptyId)
-        if (resetContent.isNotEmpty()) {
-            val seq = ptyChunkSeq.computeIfAbsent(ptyId) { java.util.concurrent.atomic.AtomicLong(0L) }.incrementAndGet()
-            _ptyLiveChunks.tryEmit(Triple(ptyId, seq, resetContent))
-        }
+        clearAndResetPtyOutput(ptyId, resetContent)
+    }
+
+    private fun clearAndResetPtyOutput(ptyId: String, initialText: String) {
+        val seq = ptyChunkSeq.computeIfAbsent(ptyId) { java.util.concurrent.atomic.AtomicLong(0L) }.incrementAndGet()
+        // RIS (\u001Bc) atomically clears scrollback + viewport + homes cursor inside the exact same
+        // ordered chunk stream as initialText, avoiding any clear/prompt race between separate flows.
+        _ptyLiveChunks.tryEmit(Triple(ptyId, seq, "\u001Bc$initialText"))
+        _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (ptyId to initialText)) }
     }
 
     private fun handleRemotePtyExited(ptyId: String, deleteOnServer: Boolean = false) {
@@ -3899,7 +3905,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         shellTabInputBuf.clear()
         shellTabCursorPos.clear()
         activeShellRunIds.clear()
-        ptyUnsupportedOnServer = false
+        ptyFallbackUntilMs = 0L
 
         _state.update {
             it.copy(
