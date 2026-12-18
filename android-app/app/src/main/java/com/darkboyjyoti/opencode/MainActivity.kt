@@ -504,6 +504,20 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) {
                     vm.externalOpenEvents.collect { req ->
                         runCatching {
+                            val isApkInstall = !req.share &&
+                                req.mimeType.equals("application/vnd.android.package-archive", ignoreCase = true)
+                            if (isApkInstall &&
+                                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                                !externalCtx.packageManager.canRequestPackageInstalls()
+                            ) {
+                                vm.showToast("Enable 'Install unknown apps', then tap the APK again")
+                                val settingsIntent = Intent(
+                                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    android.net.Uri.parse("package:${externalCtx.packageName}"),
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                externalCtx.startActivity(settingsIntent)
+                                return@collect
+                            }
                             val uri = FileProvider.getUriForFile(
                                 externalCtx,
                                 "${externalCtx.packageName}.fileprovider",
@@ -513,16 +527,19 @@ class MainActivity : ComponentActivity() {
                                 Intent(Intent.ACTION_SEND).apply {
                                     type = req.mimeType
                                     putExtra(Intent.EXTRA_STREAM, uri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    clipData = android.content.ClipData.newRawUri(req.file.name, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                                 }
                             } else {
                                 Intent(Intent.ACTION_VIEW).apply {
                                     setDataAndType(uri, req.mimeType)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    clipData = android.content.ClipData.newRawUri(req.file.name, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                                 }
                             }
                             val launch = if (req.chooser || req.share) {
                                 Intent.createChooser(intent, if (req.share) "Share file" else "Open with")
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                             } else {
                                 intent
                             }
