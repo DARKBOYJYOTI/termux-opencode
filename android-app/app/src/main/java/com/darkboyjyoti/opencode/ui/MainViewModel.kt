@@ -3305,7 +3305,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(showFolderPicker = false, screen = AppScreen.CHAT) }
     }
 
-    fun browseFolder(path: String) {
+    private val folderScrollPositions = HashMap<String, Pair<Int, Int>>()
+
+    fun saveFolderScrollPosition(path: String, firstVisibleIndex: Int, firstVisibleOffset: Int) {
+        val key = path.trim()
+        if (key.isNotBlank()) {
+            folderScrollPositions[key] = firstVisibleIndex to firstVisibleOffset
+        }
+    }
+
+    fun getFolderScrollPosition(path: String): Pair<Int, Int> {
+        return folderScrollPositions[path.trim()] ?: (0 to 0)
+    }
+
+    fun browseFolder(path: String, showRefreshedToast: Boolean = false) {
         val clean = path.trim().ifBlank { effectiveDir() }
         val switchingDir = _state.value.folderBrowsePath.trim() != clean
         _state.update {
@@ -3327,6 +3340,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     folderBrowsePath = nextPath,
                     folderBrowseEntries = entries,
                     isRefreshingFolder = false,
+                    toastMessage = if (showRefreshedToast) "Refreshed" else st.toastMessage,
                 )
             }
             if (resolvedTarget.isNotBlank() && entries.isNotEmpty()) {
