@@ -93,6 +93,8 @@ data class UserSettings(
     val terminalFontSizePx: Int = 0,
     val displayName: String = "",
     val onlineHeroQuotes: Boolean = true,
+    val cleanPreviewCacheOnStartup: Boolean = true,
+    val previewCacheMaxAgeMinutes: Int = 30,
 ) {
     val activeServer: ServerProfile?
         get() = servers.find { it.id == activeServerId } ?: servers.firstOrNull()
@@ -128,6 +130,8 @@ class AppPrefs(private val context: Context) {
         val TERMINAL_FONT_SIZE = intPreferencesKey("terminal_font_size_px")
         val DISPLAY_NAME = stringPreferencesKey("display_name")
         val ONLINE_HERO_QUOTES = booleanPreferencesKey("online_hero_quotes")
+        val CLEAN_PREVIEW_CACHE_ON_STARTUP = booleanPreferencesKey("clean_preview_cache_on_startup")
+        val PREVIEW_CACHE_MAX_AGE_MINUTES = intPreferencesKey("preview_cache_max_age_minutes")
     }
 
     private fun resolveServers(p: Preferences): Triple<List<ServerProfile>, String, String> {
@@ -221,6 +225,8 @@ class AppPrefs(private val context: Context) {
             terminalFontSizePx = p[Keys.TERMINAL_FONT_SIZE] ?: 0,
             displayName = p[Keys.DISPLAY_NAME] ?: "",
             onlineHeroQuotes = p[Keys.ONLINE_HERO_QUOTES] ?: true,
+            cleanPreviewCacheOnStartup = p[Keys.CLEAN_PREVIEW_CACHE_ON_STARTUP] ?: true,
+            previewCacheMaxAgeMinutes = p[Keys.PREVIEW_CACHE_MAX_AGE_MINUTES] ?: 30,
         )
     }
 
@@ -390,6 +396,8 @@ class AppPrefs(private val context: Context) {
     suspend fun setKeepScreenOnWholeApp(enabled: Boolean) = context.dataStore.edit { it[Keys.KEEP_SCREEN_ON_WHOLE_APP] = enabled }
     suspend fun setDisplayName(name: String) = context.dataStore.edit { it[Keys.DISPLAY_NAME] = name.trim().take(24) }
     suspend fun setOnlineHeroQuotes(enabled: Boolean) = context.dataStore.edit { it[Keys.ONLINE_HERO_QUOTES] = enabled }
+    suspend fun setCleanPreviewCacheOnStartup(enabled: Boolean) = context.dataStore.edit { it[Keys.CLEAN_PREVIEW_CACHE_ON_STARTUP] = enabled }
+    suspend fun setPreviewCacheMaxAgeMinutes(minutes: Int) = context.dataStore.edit { it[Keys.PREVIEW_CACHE_MAX_AGE_MINUTES] = minutes.coerceAtLeast(0) }
 
     suspend fun togglePinSession(sessionId: String) {
         context.dataStore.edit { p ->

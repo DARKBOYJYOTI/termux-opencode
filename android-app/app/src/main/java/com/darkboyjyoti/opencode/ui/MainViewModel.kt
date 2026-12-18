@@ -493,6 +493,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.value.activeWorkingDir.ifBlank { _state.value.settings.workingDirectory }
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            // Delayed low-priority cleanup so cold startup and first-frame render stay 100% instant
+            delay(3_000L)
+            runCatching {
+                val cfg = prefs.settingsFlow.first()
+                if (cfg.cleanPreviewCacheOnStartup && cfg.previewCacheMaxAgeMinutes > 0) {
+                    cleanStalePreviewCache(cfg.previewCacheMaxAgeMinutes)
+                }
+            }
+        }
         viewModelScope.launch {
             loadDraftsFromDisk()
             var s = prefs.settingsFlow.first()
@@ -3750,9 +3760,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun preparePreviewDirAndCheckSpace(requiredBytes: Long): Pair<File?, String?> {
         val dir = File(getApplication<Application>().cacheDir, "preview")
         if (!dir.exists()) dir.mkdirs()
-        val cutoff = System.currentTimeMillis() - 2 * 60 * 60 * 1000L
-        dir.listFiles()?.forEach { f ->
-            if (f.lastModified() < cutoff) f.deleteRecursively()
+        val maxAgeMins = _state.value.settings.previewCacheMaxAgeMinutes
+        if (maxAgeMins > 0) {
+            val cutoff = System.currentTimeMillis() - maxAgeMins.toLong() * 60_000L
+            dir.listFiles()?.forEach { f ->
+                if (f.lastModified() < cutoff) f.deleteRecursively()
+            }
         }
         if (requiredBytes > 0L) {
             var avail = runCatching { StatFs(dir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
@@ -5776,4 +5789,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun setDisplayName(name: String) = viewModelScope.launch { prefs.setDisplayName(name) }
     fun setOnlineHeroQuotes(enabled: Boolean) = viewModelScope.launch { prefs.setOnlineHeroQuotes(enabled) }
+
+    fun setCleanPreviewCacheOnStartup(enabled: Boolean) =
+        viewModelScope.launch { prefs.setCleanPreviewCacheOnStartup(enabled) }
+
+    fun setPreviewCacheMaxAgeMinutes(minutes: Int) =
+        viewModelScope.launch { prefs.setPreviewCacheMaxAgeMinutes(minutes) }
+
+    private fun dirSizeRecursive(dir: File): Long {
+        if (!dir.exists()) return 0L
+        if (dir.isFile) return dir.length()
+        var total = 0L
+        dir.listFiles()?.forEach { child ->
+            total += if (child.isDirectory) dirSizeRecursive(child) else child.length()
+        }
+        return total
+    }
+
+    private fun cleanStalePreviewCache(maxAgeMinutes: Int): Long {
+        val dir = File(getApplication<Application>().cacheDir, "preview")
+        if (!dir.exists()) return 0L
+        val cutoff = System.currentTimeMillis() - maxAgeMinutes.toLong() * 60_000L
+        var freed = 0L
+        dir.listFiles()?.forEach { f ->
+            val newestMtime = if (f.isDirectory) {
+                f.listFiles()?.maxOfOrNull { it.lastModified() } ?: f.lastModified()
+            } else f.lastModified()
+            if (newestMtime < cutoff) {
+                freed += dirSizeRecursive(f)
+                f.deleteRecursively()
+            }
+        }
+        return freed
+    }
+
+    suspend fun getPreviewCacheSizeBytes(): Long = withContext(Dispatchers.IO) {
+        val dir = File(getApplication<Application>().cacheDir, "preview")
+        dirSizeRecursive(dir)
+    }
+
+    fun clearPreviewCacheNow(onDone: (Long) -> Unit = {}) {
+        viewModelScope.launch {
+            val freed = withContext(Dispatchers.IO) {
+                val dir = File(getApplication<Application>().cacheDir, "preview")
+                val sz = dirSizeRecursive(dir)
+                dir.listFiles()?.forEach { it.deleteRecursively() }
+                sz
+            }
+            _state.update {
+                it.copy(
+                    toastMessage = if (freed > 0L) "Cleared preview cache (${formatTransferBytes(freed)})"
+                    else "Preview cache is already empty"
+                )
+            }
+            onDone(freed)
+        }
+    }
 }

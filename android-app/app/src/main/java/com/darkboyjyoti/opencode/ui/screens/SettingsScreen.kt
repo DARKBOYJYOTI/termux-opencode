@@ -2312,6 +2312,94 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                        SectionCard("Smart Preview Cache") {
+                            var previewCacheBytes by remember { mutableStateOf<Long?>(null) }
+                            LaunchedEffect(page) {
+                                previewCacheBytes = vm.getPreviewCacheSizeBytes()
+                            }
+                            val cacheSizeLabel = previewCacheBytes?.let { bytes ->
+                                when {
+                                    bytes < 1024L -> "$bytes B"
+                                    bytes < 1024L * 1024L -> String.format("%.1f KB", bytes / 1024.0)
+                                    bytes < 1024L * 1024L * 1024L -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+                                    else -> String.format("%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+                                }
+                            } ?: "Calculating..."
+
+                            Text(
+                                text = "Temporary files opened via File Manager are cached here. Cleanup runs in the background after launch without slowing startup.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                            SettingsToggleRow(
+                                title = "Clean on app startup",
+                                subtitle = "Automatically remove expired preview files after launch",
+                                checked = state.settings.cleanPreviewCacheOnStartup,
+                                onCheckedChange = { vm.setCleanPreviewCacheOnStartup(it) },
+                            )
+                            Text(
+                                text = "Auto-clean files older than",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.onSurfaceVariant,
+                            )
+                            val ageOptions = listOf(
+                                15 to "15m",
+                                30 to "30m",
+                                60 to "1h",
+                                120 to "2h",
+                                1440 to "24h",
+                                0 to "Never",
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                ageOptions.forEach { (mins, label) ->
+                                    val selected = state.settings.previewCacheMaxAgeMinutes == mins
+                                    Surface(
+                                        onClick = { vm.setPreviewCacheMaxAgeMinutes(mins) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) colors.primaryContainer else colors.surfaceVariant,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (selected) colors.primary else colors.outline,
+                                        ),
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (selected) colors.primary else colors.onSurface,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Current cache: $cacheSizeLabel",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        vm.clearPreviewCacheNow {
+                                            previewCacheBytes = 0L
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text("Clear Now")
+                                }
+                            }
+                        }
+
                         } // end SYSTEM
 
                         // ── Appearance & Feedback ──────────────────────────────
