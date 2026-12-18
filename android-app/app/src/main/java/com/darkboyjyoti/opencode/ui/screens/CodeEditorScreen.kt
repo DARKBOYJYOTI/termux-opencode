@@ -54,6 +54,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,7 +104,6 @@ internal fun shortenHomePath(path: String): String {
 }
 
 private val CODING_SYMBOLS = listOf(
-    "Tab" to "    ",
     "{" to "{",
     "}" to "}",
     "(" to "(",
@@ -456,6 +463,10 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
     var canUndo by remember { mutableStateOf(false) }
     var canRedo by remember { mutableStateOf(false) }
     var wordWrap by remember { mutableStateOf(false) }
+    var ctrlActive by remember { mutableStateOf(false) }
+    var shiftActive by remember { mutableStateOf(false) }
+    var altActive by remember { mutableStateOf(false) }
+    val repeatScope = rememberCoroutineScope()
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
@@ -924,6 +935,8 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                                 typefaceLineNumber = Typeface.MONOSPACE
                                 setTextSize(13.5f)
                                 isLineNumberEnabled = true
+                                val dp = ctx.resources.displayMetrics.density
+                                setDividerMargin(6f * dp, 10f * dp)
                                 isWordwrap = wordWrap
                                 applyThemeToEditor(this)
                                 setEditorLanguage(UniversalCodeLanguage(editorState.fileName))
@@ -951,40 +964,192 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
             }
         }
 
-        // Bottom Toolbar: Pinned Arrow Keys (← ↑ ↓ →) + Scrollable Coding Symbol Strip
+        // Bottom Toolbar: Optional Ctrl Quick Bar + Pinned [Tab] [← ↑ ↓ →] + Scrollable [Ctrl Shift Alt Home End + Symbols]
         if (!editorState.isLoading && editorState.error == null) {
+            val latestCtrl by rememberUpdatedState(ctrlActive)
+            val latestShift by rememberUpdatedState(shiftActive)
+            val latestAlt by rememberUpdatedState(altActive)
+            val latestEditor by rememberUpdatedState(editorRef)
+
+            fun performArrow(baseDir: String) {
+                val ed = latestEditor ?: return
+                val extend = latestShift
+                val movement = when (baseDir) {
+                    "LEFT" -> when {
+                        latestAlt -> SelectionMovement.LINE_START
+                        latestCtrl -> SelectionMovement.PREVIOUS_WORD_BOUNDARY
+                        else -> SelectionMovement.LEFT
+                    }
+                    "RIGHT" -> when {
+                        latestAlt -> SelectionMovement.LINE_END
+                        latestCtrl -> SelectionMovement.NEXT_WORD_BOUNDARY
+                        else -> SelectionMovement.RIGHT
+                    }
+                    "UP" -> when {
+                        latestAlt -> SelectionMovement.TEXT_START
+                        latestCtrl -> SelectionMovement.PAGE_UP
+                        else -> SelectionMovement.UP
+                    }
+                    else -> when {
+                        latestAlt -> SelectionMovement.TEXT_END
+                        latestCtrl -> SelectionMovement.PAGE_DOWN
+                        else -> SelectionMovement.DOWN
+                    }
+                }
+                runCatching { ed.moveOrExtendSelection(movement, extend) }
+            }
+
+            AnimatedVisibility(visible = ctrlActive) {
+                Column {
+                    HorizontalDivider(color = colors.outline)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surfaceVariant.copy(alpha = 0.65f))
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val ctrlActions: List<Pair<String, () -> Unit>> = listOf(
+                            "Select All" to { runCatching { editorRef?.selectAll() } },
+                            "Copy" to { runCatching { editorRef?.copyText() } },
+                            "Cut" to {
+                                runCatching {
+                                    editorRef?.cutText()
+                                    isDirty = true
+                                }
+                            },
+                            "Paste" to {
+                                runCatching {
+                                    editorRef?.pasteText()
+                                    isDirty = true
+                                }
+                            },
+                            "Find" to { showSearchBar = true },
+                            "Save" to {
+                                if (!editorState.isSaving) {
+                                    val text = editorRef?.text?.toString() ?: editorState.content
+                                    vm.saveEditorFile(text, closeAfter = false)
+                                    isDirty = false
+                                }
+                            },
+                        )
+                        ctrlActions.forEach { (label, action) ->
+                            Surface(
+                                onClick = {
+                                    action()
+                                    ctrlActive = false
+                                },
+                                shape = RoundedCornerShape(7.dp),
+                                color = colors.primaryContainer,
+                                border = BorderStroke(0.8.dp, colors.primary.copy(alpha = 0.4f)),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.primary,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             HorizontalDivider(color = colors.outline)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.surface)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                // Pinned directional cursor keys
+                // 1. Pinned Tab button FIRST
+                Surface(
+                    onClick = {
+                        editorRef?.let { ed ->
+                            if (shiftActive) {
+                                runCatching {
+                                    val lineIdx = ed.cursor.leftLine
+                                    val lineStr = ed.text.getLineString(lineIdx)
+                                    val spacesToRemove = when {
+                                        lineStr.startsWith("    ") -> 4
+                                        lineStr.startsWith("\t") -> 1
+                                        else -> lineStr.takeWhile { it == ' ' }.length.coerceAtMost(4)
+                                    }
+                                    if (spacesToRemove > 0) {
+                                        ed.text.delete(lineIdx, 0, lineIdx, spacesToRemove)
+                                        isDirty = true
+                                    }
+                                }
+                            } else {
+                                ed.insertText("    ", 4)
+                                isDirty = true
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(7.dp),
+                    color = colors.surfaceVariant,
+                    border = BorderStroke(0.8.dp, colors.outline.copy(alpha = 0.65f)),
+                ) {
+                    Text(
+                        text = "Tab",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                        ),
+                        color = colors.onSurface,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
+
+                // 2. Compact, tightly-spaced pinned Arrow Keys (← ↑ ↓ →) with long-press repeat
                 val arrows = listOf(
-                    Triple(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Left", SelectionMovement.LEFT),
-                    Triple(Icons.Rounded.KeyboardArrowUp, "Up", SelectionMovement.UP),
-                    Triple(Icons.Rounded.KeyboardArrowDown, "Down", SelectionMovement.DOWN),
-                    Triple(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Right", SelectionMovement.RIGHT),
+                    Triple(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Left", "LEFT"),
+                    Triple(Icons.Rounded.KeyboardArrowUp, "Up", "UP"),
+                    Triple(Icons.Rounded.KeyboardArrowDown, "Down", "DOWN"),
+                    Triple(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Right", "RIGHT"),
                 )
-                arrows.forEach { (icon, desc, movement) ->
+                arrows.forEach { (icon, desc, dirKey) ->
                     Surface(
-                        onClick = { runCatching { editorRef?.moveSelection(movement) } },
-                        shape = RoundedCornerShape(8.dp),
-                        color = colors.primaryContainer.copy(alpha = 0.65f),
-                        border = BorderStroke(0.8.dp, colors.primary.copy(alpha = 0.35f)),
+                        shape = RoundedCornerShape(7.dp),
+                        color = if (shiftActive || ctrlActive || altActive) {
+                            colors.primaryContainer
+                        } else {
+                            colors.primaryContainer.copy(alpha = 0.55f)
+                        },
+                        border = BorderStroke(
+                            0.8.dp,
+                            colors.primary.copy(alpha = if (shiftActive || ctrlActive || altActive) 0.65f else 0.3f),
+                        ),
+                        modifier = Modifier
+                            .size(width = 30.dp, height = 28.dp)
+                            .pointerInput(dirKey) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    performArrow(dirKey)
+                                    val job = repeatScope.launch {
+                                        delay(320L)
+                                        while (true) {
+                                            performArrow(dirKey)
+                                            delay(55L)
+                                        }
+                                    }
+                                    waitForUpOrCancellation()
+                                    job.cancel()
+                                }
+                            },
                     ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = icon,
                                 contentDescription = desc,
                                 tint = colors.primary,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(17.dp),
                             )
                         }
                     }
@@ -994,18 +1159,71 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                     modifier = Modifier
                         .padding(horizontal = 2.dp)
                         .width(1.dp)
-                        .height(22.dp)
+                        .height(20.dp)
                         .background(colors.outline),
                 )
 
-                // Scrollable coding symbols
+                // 3. Scrollable Modifiers (Ctrl / Shift / Alt) + Home / End + Coding Symbols
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val modifiers = listOf(
+                        Triple("Ctrl", ctrlActive) { ctrlActive = !ctrlActive },
+                        Triple("Shift", shiftActive) { shiftActive = !shiftActive },
+                        Triple("Alt", altActive) { altActive = !altActive },
+                    )
+                    modifiers.forEach { (label, active, toggle) ->
+                        Surface(
+                            onClick = toggle,
+                            shape = RoundedCornerShape(7.dp),
+                            color = if (active) colors.primary else colors.surfaceVariant,
+                            border = BorderStroke(
+                                0.8.dp,
+                                if (active) colors.primary else colors.outline.copy(alpha = 0.6f),
+                            ),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.5.sp,
+                                ),
+                                color = if (active) colors.onPrimary else colors.onSurface,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+
+                    // Home / End quick cursor keys
+                    listOf(
+                        "Home" to SelectionMovement.LINE_START,
+                        "End" to SelectionMovement.LINE_END,
+                    ).forEach { (label, mov) ->
+                        Surface(
+                            onClick = {
+                                runCatching { editorRef?.moveOrExtendSelection(mov, shiftActive) }
+                            },
+                            shape = RoundedCornerShape(7.dp),
+                            color = colors.surfaceVariant,
+                            border = BorderStroke(0.8.dp, colors.outline.copy(alpha = 0.6f)),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp,
+                                ),
+                                color = colors.onSurface,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+
                     CODING_SYMBOLS.forEach { (label, insert) ->
                         Surface(
                             onClick = {
@@ -1014,18 +1232,18 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                                     isDirty = true
                                 }
                             },
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(7.dp),
                             color = colors.surfaceVariant,
                             border = BorderStroke(0.8.dp, colors.outline.copy(alpha = 0.6f)),
                         ) {
                             Text(
                                 text = label,
-                                style = MaterialTheme.typography.labelMedium.copy(
+                                style = MaterialTheme.typography.labelSmall.copy(
                                     fontFamily = FontFamily.Monospace,
-                                    fontSize = 13.sp,
+                                    fontSize = 12.5.sp,
                                 ),
                                 color = colors.onSurface,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                             )
                         }
                     }

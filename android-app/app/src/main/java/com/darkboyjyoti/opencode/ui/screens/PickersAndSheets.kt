@@ -6,6 +6,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -2769,244 +2775,307 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                     }
                 }
 
-                LazyColumn(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    // RECENT section
-                    if (state.projects.isNotEmpty()) {
-                        item(key = "recent_proj_section") {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "RECENT",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.onSurfaceVariant,
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    val uniqueRecents = remember(state.projects) {
-                                        val raw = state.projects.mapNotNull { proj ->
-                                            val dir = (proj.canonical?.takeIf { it.isNotBlank() }
-                                                ?: proj.worktree?.takeIf { it.isNotBlank() })?.trim()
-                                                ?: return@mapNotNull null
-                                            val base = proj.name?.trim()?.takeIf { it.isNotBlank() }
-                                                ?: dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
-                                                    .ifBlank { if (dir.startsWith("/")) "/" else dir }
-                                            Triple(dir, base, dir.trimEnd('/', '\\').lowercase())
-                                        }.distinctBy { it.third }.take(6)
-                                        val baseCounts = raw.groupingBy { it.second.lowercase() }.eachCount()
-                                        raw.map { (dir, base, _) ->
-                                            val display = if ((baseCounts[base.lowercase()] ?: 0) > 1) {
-                                                val segs = dir.trimEnd('/', '\\').split('/', '\\').filter { it.isNotBlank() }
-                                                if (segs.size >= 2) "${segs[segs.size - 2]}/${segs.last()}" else base
-                                            } else base
-                                            dir to display
-                                        }
-                                    }
-                                    uniqueRecents.forEach { (dir, pName) ->
-                                        val isActive = dir.trimEnd('/', '\\').equals(state.activeWorkingDir.trimEnd('/', '\\'), ignoreCase = true)
-                                        Surface(
-                                            onClick = { vm.openFolder(dir) },
-                                            color = if (isActive) colors.primaryContainer else colors.surfaceVariant,
-                                            shape = RoundedCornerShape(12.dp),
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (isActive) colors.primary else colors.outline,
-                                            ),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.FolderOpen,
-                                                    contentDescription = null,
-                                                    tint = if (isActive) colors.primary else colors.onSurfaceVariant,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                                Text(
-                                                    text = pName,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = if (isActive) colors.primary else colors.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                // Preserve exact scroll position per directory (even across opening files & returning!)
+                val initialScroll = remember { vm.getFolderScrollPosition(currentPath) }
+                val listState = rememberLazyListState(
+                    initialFirstVisibleItemIndex = initialScroll.first,
+                    initialFirstVisibleItemScrollOffset = initialScroll.second,
+                )
+                var showRecents by remember { mutableStateOf(initialScroll.first == 0 && initialScroll.second < 16) }
+                var lastBoundPath by remember { mutableStateOf(currentPath) }
+
+                LaunchedEffect(currentPath) {
+                    if (currentPath != lastBoundPath) {
+                        lastBoundPath = currentPath
+                        val (savedIdx, savedOff) = vm.getFolderScrollPosition(currentPath)
+                        listState.scrollToItem(savedIdx, savedOff)
+                        showRecents = savedIdx == 0 && savedOff < 16
+                    }
+                }
+                LaunchedEffect(listState, currentPath) {
+                    snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+                        .collect { (idx, off) ->
+                            vm.saveFolderScrollPosition(currentPath, idx, off)
+                            if (idx == 0 && off == 0 && !showRecents) {
+                                showRecents = true
                             }
                         }
-                    }
+                }
 
-                    // BROWSE header + Breadcrumb trail + Up + Show Hidden toggle
-                    item(key = "breadcrumb_bar") {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(top = 4.dp),
+                // Smart scroll-aware RECENT collapse/expand (smooth hysteresis, zero jitter)
+                val nestedScrollConnection = remember {
+                    object : NestedScrollConnection {
+                        private var accumDy = 0f
+                        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                            val dy = available.y
+                            if ((dy < 0f && accumDy > 0f) || (dy > 0f && accumDy < 0f)) {
+                                accumDy = 0f
+                            }
+                            accumDy += dy
+                            if (accumDy < -28f && showRecents) {
+                                showRecents = false
+                                accumDy = 0f
+                            } else if (accumDy > 28f && !showRecents) {
+                                showRecents = true
+                                accumDy = 0f
+                            }
+                            return Offset.Zero
+                        }
+                    }
+                }
+
+                // Smartly animated collapsible RECENT section (hides on scroll down, returns on scroll up)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showRecents && state.projects.isNotEmpty(),
+                    enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
+                    exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(140)),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
+                    ) {
+                        Text(
+                            text = "RECENT",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            HorizontalDivider(color = colors.outline)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = "BROWSE",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                // Refresh directory button
-                                Surface(
-                                    onClick = { vm.browseFolder(currentPath) },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = colors.surfaceVariant,
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        if (state.isRefreshingFolder) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(14.dp),
-                                                strokeWidth = 1.8.dp,
-                                                color = colors.primary,
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Refresh,
-                                                contentDescription = "Refresh directory",
-                                                tint = colors.onSurfaceVariant,
-                                                modifier = Modifier.size(15.dp),
-                                            )
-                                        }
-                                    }
+                            val uniqueRecents = remember(state.projects) {
+                                val raw = state.projects.mapNotNull { proj ->
+                                    val dir = (proj.canonical?.takeIf { it.isNotBlank() }
+                                        ?: proj.worktree?.takeIf { it.isNotBlank() })?.trim()
+                                        ?: return@mapNotNull null
+                                    val base = proj.name?.trim()?.takeIf { it.isNotBlank() }
+                                        ?: dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+                                            .ifBlank { if (dir.startsWith("/")) "/" else dir }
+                                    Triple(dir, base, dir.trimEnd('/', '\\').lowercase())
+                                }.distinctBy { it.third }.take(6)
+                                val baseCounts = raw.groupingBy { it.second.lowercase() }.eachCount()
+                                raw.map { (dir, base, _) ->
+                                    val display = if ((baseCounts[base.lowercase()] ?: 0) > 1) {
+                                        val segs = dir.trimEnd('/', '\\').split('/', '\\').filter { it.isNotBlank() }
+                                        if (segs.size >= 2) "${segs[segs.size - 2]}/${segs.last()}" else base
+                                    } else base
+                                    dir to display
                                 }
-                                // Sort By button (opens Sort Modal)
-                                val shortSortLabel = when (sortField) {
-                                    "date" -> "Date"
-                                    "size" -> "Size"
-                                    else -> "Name"
-                                }
+                            }
+                            uniqueRecents.forEach { (dir, pName) ->
+                                val isActive = dir.trimEnd('/', '\\').equals(state.activeWorkingDir.trimEnd('/', '\\'), ignoreCase = true)
                                 Surface(
-                                    onClick = { showSortModal = true },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (sortField != "name" || !sortAscending) colors.primaryContainer else colors.surfaceVariant,
+                                    onClick = { vm.openFolder(dir) },
+                                    color = if (isActive) colors.primaryContainer else colors.surfaceVariant,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isActive) colors.primary else colors.outline,
+                                    ),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.Sort,
-                                            contentDescription = "Sort by",
-                                            tint = if (sortField != "name" || !sortAscending) colors.primary else colors.onSurfaceVariant,
-                                            modifier = Modifier.size(14.dp),
+                                            imageVector = Icons.Rounded.FolderOpen,
+                                            contentDescription = null,
+                                            tint = if (isActive) colors.primary else colors.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp),
                                         )
                                         Text(
-                                            text = shortSortLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = if (sortField != "name" || !sortAscending) colors.primary else colors.onSurfaceVariant,
-                                        )
-                                        Icon(
-                                            imageVector = if (sortAscending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
-                                            contentDescription = if (sortAscending) "Ascending" else "Descending",
-                                            tint = if (sortField != "name" || !sortAscending) colors.primary else colors.onSurfaceVariant,
-                                            modifier = Modifier.size(12.dp),
-                                        )
-                                    }
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .horizontalScroll(breadcrumbScroll),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    if (breadcrumbs.isEmpty()) {
-                                        Text(
-                                            text = "(server default)",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = colors.onSurfaceVariant,
-                                        )
-                                    } else {
-                                        breadcrumbs.forEachIndexed { idx, (label, path) ->
-                                            val isLast = idx == breadcrumbs.lastIndex
-                                            Surface(
-                                                onClick = { if (!isLast) vm.browseFolder(path) },
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = if (isLast) colors.primaryContainer.copy(alpha = 0.75f) else colors.surfaceVariant.copy(alpha = 0.85f),
-                                                border = BorderStroke(
-                                                    width = 1.dp,
-                                                    color = if (isLast) colors.primary.copy(alpha = 0.55f) else colors.outline.copy(alpha = 0.55f),
-                                                ),
-                                            ) {
-                                                Text(
-                                                    text = label,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
-                                                    color = if (isLast) colors.primary else colors.onSurface,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                )
-                                            }
-                                            if (!isLast && label != "/") {
-                                                Text("/", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant.copy(alpha = 0.7f))
-                                            }
-                                        }
-                                    }
-                                }
-                                if (hiddenCount > 0) {
-                                    Surface(
-                                        onClick = { showHidden = !showHidden },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = if (showHidden) colors.primaryContainer else colors.surfaceVariant,
-                                    ) {
-                                        Text(
-                                            text = if (showHidden) "Hide .*" else "+$hiddenCount hidden",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (showHidden) colors.primary else colors.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                        )
-                                    }
-                                }
-                                if (parentPath.isNotBlank()) {
-                                    Surface(
-                                        onClick = { vm.browseFolder(parentPath) },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = colors.surfaceVariant,
-                                    ) {
-                                        Text(
-                                            text = "↑ Up",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = colors.onSurface,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            text = pName,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (isActive) colors.primary else colors.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
                             }
                         }
+                        HorizontalDivider(color = colors.outline, modifier = Modifier.padding(top = 4.dp))
                     }
+                }
 
+                // Pinned BROWSE header (Refresh + Sort By) & Breadcrumbs (always stays visible!)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = if (showRecents && state.projects.isNotEmpty()) 4.dp else 12.dp,
+                            bottom = 8.dp,
+                        ),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "BROWSE",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        // Refresh directory button (with "Refreshed" toast)
+                        Surface(
+                            onClick = { vm.browseFolder(currentPath, showRefreshedToast = true) },
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.surfaceVariant,
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (state.isRefreshingFolder) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 1.8.dp,
+                                        color = colors.primary,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Refresh directory",
+                                        tint = colors.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        }
+                        // Sort By button (opens Sort Modal)
+                        val shortSortLabel = when (sortField) {
+                            "date" -> "Date"
+                            "size" -> "Size"
+                            else -> "Name"
+                        }
+                        Surface(
+                            onClick = { showSortModal = true },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (sortField != "name" || !sortAscending) colors.primaryContainer else colors.surfaceVariant,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                    contentDescription = "Sort by",
+                                    tint = if (sortField != "name" || !sortAscending) colors.primary else colors.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = shortSortLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (sortField != "name" || !sortAscending) colors.primary else colors.onSurfaceVariant,
+                                )
+                                Icon(
+                                    imageVector = if (sortAscending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                                    contentDescription = if (sortAscending) "Ascending" else "Descending",
+                                    tint = if (sortField != "name" || !sortAscending) colors.primary else colors.onSurfaceVariant,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(breadcrumbScroll),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            if (breadcrumbs.isEmpty()) {
+                                Text(
+                                    text = "(server default)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            } else {
+                                breadcrumbs.forEachIndexed { idx, (label, path) ->
+                                    val isLast = idx == breadcrumbs.lastIndex
+                                    Surface(
+                                        onClick = { if (!isLast) vm.browseFolder(path) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isLast) colors.primaryContainer.copy(alpha = 0.75f) else colors.surfaceVariant.copy(alpha = 0.85f),
+                                        border = BorderStroke(
+                                            width = 1.dp,
+                                            color = if (isLast) colors.primary.copy(alpha = 0.55f) else colors.outline.copy(alpha = 0.55f),
+                                        ),
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (isLast) colors.primary else colors.onSurface,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                    if (!isLast && label != "/") {
+                                        Text("/", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant.copy(alpha = 0.7f))
+                                    }
+                                }
+                            }
+                        }
+                        if (hiddenCount > 0) {
+                            Surface(
+                                onClick = { showHidden = !showHidden },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (showHidden) colors.primaryContainer else colors.surfaceVariant,
+                            ) {
+                                Text(
+                                    text = if (showHidden) "Hide .*" else "+$hiddenCount hidden",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (showHidden) colors.primary else colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                        if (parentPath.isNotBlank()) {
+                            Surface(
+                                onClick = { vm.browseFolder(parentPath) },
+                                shape = RoundedCornerShape(8.dp),
+                                color = colors.surfaceVariant,
+                            ) {
+                                Text(
+                                    text = "↑ Up",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.onSurface,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .nestedScroll(nestedScrollConnection),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     if (visibleSubdirs.isEmpty() && visibleFiles.isEmpty()) {
                         item(key = "browse_empty") {
                             Surface(
