@@ -11,6 +11,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -2331,9 +2332,8 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                             )
-                            SettingsToggleRow(
+                            ToggleRow(
                                 title = "Clean on app startup",
-                                subtitle = "Automatically remove expired preview files after launch",
                                 checked = state.settings.cleanPreviewCacheOnStartup,
                                 onCheckedChange = { vm.setCleanPreviewCacheOnStartup(it) },
                             )
