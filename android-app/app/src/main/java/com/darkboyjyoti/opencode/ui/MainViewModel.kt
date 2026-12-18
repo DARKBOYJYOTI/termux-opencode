@@ -441,6 +441,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             prefsLoaded = true
             prefsReady.complete(Unit)
             refreshTermuxStatus()
+            if (s.keepAliveEnabled) {
+                com.darkboyjyoti.opencode.data.TermuxKeepAliveService.start(
+                    getApplication(),
+                    wakeLock = s.wakeLockEnabled,
+                )
+            }
 
             launch {
                 com.darkboyjyoti.opencode.data.MemoryManager.init(getApplication())
@@ -4063,6 +4069,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSoundFeedback(enabled: Boolean) = viewModelScope.launch { prefs.setSoundFeedback(enabled) }
     fun setHapticFeedback(enabled: Boolean) = viewModelScope.launch { prefs.setHapticFeedback(enabled) }
     fun setNotificationsEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setNotificationsEnabled(enabled) }
+    fun setKeepAliveEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefs.setKeepAliveEnabled(enabled) }
+        if (enabled) {
+            com.darkboyjyoti.opencode.data.TermuxKeepAliveService.start(
+                getApplication(),
+                wakeLock = _state.value.settings.wakeLockEnabled,
+            )
+        } else {
+            com.darkboyjyoti.opencode.data.TermuxKeepAliveService.stop(getApplication())
+        }
+    }
+    fun setWakeLockEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefs.setWakeLockEnabled(enabled) }
+        com.darkboyjyoti.opencode.data.TermuxKeepAliveService.setWakeLock(getApplication(), enabled)
+    }
     fun setDisplayName(name: String) = viewModelScope.launch { prefs.setDisplayName(name) }
     fun setOnlineHeroQuotes(enabled: Boolean) = viewModelScope.launch { prefs.setOnlineHeroQuotes(enabled) }
 }

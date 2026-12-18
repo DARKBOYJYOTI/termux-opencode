@@ -84,6 +84,8 @@ data class UserSettings(
     val soundFeedback: Boolean = true,
     val hapticFeedback: Boolean = true,
     val notificationsEnabled: Boolean = true,
+    val keepAliveEnabled: Boolean = true,
+    val wakeLockEnabled: Boolean = true,
     val pinnedSessionIds: Set<String> = emptySet(),
     val onboardingCompleted: Boolean = false,
     val terminalFontSizePx: Int = 0,
@@ -115,6 +117,8 @@ class AppPrefs(private val context: Context) {
         val SOUND_FEEDBACK = booleanPreferencesKey("sound_feedback")
         val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback")
         val NOTIFICATIONS = booleanPreferencesKey("notifications_enabled")
+        val KEEP_ALIVE = booleanPreferencesKey("keep_alive_enabled")
+        val WAKE_LOCK = booleanPreferencesKey("wake_lock_enabled")
         val PINNED_SESSIONS = stringSetPreferencesKey("pinned_sessions")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         val TERMINAL_FONT_SIZE = intPreferencesKey("terminal_font_size_px")
@@ -204,6 +208,8 @@ class AppPrefs(private val context: Context) {
             soundFeedback = p[Keys.SOUND_FEEDBACK] ?: true,
             hapticFeedback = p[Keys.HAPTIC_FEEDBACK] ?: true,
             notificationsEnabled = p[Keys.NOTIFICATIONS] ?: true,
+            keepAliveEnabled = p[Keys.KEEP_ALIVE] ?: true,
+            wakeLockEnabled = p[Keys.WAKE_LOCK] ?: true,
             pinnedSessionIds = p[Keys.PINNED_SESSIONS] ?: emptySet(),
             onboardingCompleted = p[Keys.ONBOARDING_DONE] ?: active.password.isNotBlank(),
             terminalFontSizePx = p[Keys.TERMINAL_FONT_SIZE] ?: 0,
@@ -372,6 +378,8 @@ class AppPrefs(private val context: Context) {
     suspend fun setSoundFeedback(enabled: Boolean) = context.dataStore.edit { it[Keys.SOUND_FEEDBACK] = enabled }
     suspend fun setHapticFeedback(enabled: Boolean) = context.dataStore.edit { it[Keys.HAPTIC_FEEDBACK] = enabled }
     suspend fun setNotificationsEnabled(enabled: Boolean) = context.dataStore.edit { it[Keys.NOTIFICATIONS] = enabled }
+    suspend fun setKeepAliveEnabled(enabled: Boolean) = context.dataStore.edit { it[Keys.KEEP_ALIVE] = enabled }
+    suspend fun setWakeLockEnabled(enabled: Boolean) = context.dataStore.edit { it[Keys.WAKE_LOCK] = enabled }
     suspend fun setDisplayName(name: String) = context.dataStore.edit { it[Keys.DISPLAY_NAME] = name.trim().take(24) }
     suspend fun setOnlineHeroQuotes(enabled: Boolean) = context.dataStore.edit { it[Keys.ONLINE_HERO_QUOTES] = enabled }
 
