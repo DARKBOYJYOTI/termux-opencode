@@ -985,8 +985,16 @@ fun ChatScreen(
                             )
                         }
                         else -> {
-                            val baseMessages = remember(state.messages) {
-                                mergeConsecutiveAssistantTurns(state.messages)
+                            val revertCutoffIdx = remember(state.messages, state.stagedRevertMessageId) {
+                                val rid = state.stagedRevertMessageId ?: return@remember -1
+                                state.messages.indexOfFirst { it.id == rid }
+                            }
+                            val visibleMessages = remember(state.messages, revertCutoffIdx) {
+                                if (revertCutoffIdx >= 0) state.messages.subList(0, revertCutoffIdx) else state.messages
+                            }
+                            val revertedCount = if (revertCutoffIdx >= 0) state.messages.size - revertCutoffIdx else 0
+                            val baseMessages = remember(visibleMessages) {
+                                mergeConsecutiveAssistantTurns(visibleMessages)
                             }
                             val liveAgent = state.currentSession?.agent?.ifBlank { null } ?: "build"
                             val liveMergedIntoLast = hasLiveItem && baseMessages.lastOrNull()?.type == "assistant"
@@ -1357,6 +1365,58 @@ fun ChatScreen(
                                                         { vm.submitInput(lastUserPromptForTurn) }
                                                     } else null,
                                                 )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (revertedCount > 0) {
+                                    item(key = "reverted_messages_banner", contentType = "reverted_banner") {
+                                        Surface(
+                                            color = colors.surfaceVariant,
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = CHAT_LIST_ITEM_SPACING)
+                                                .border(1.dp, colors.outline, RoundedCornerShape(16.dp)),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.History,
+                                                    contentDescription = null,
+                                                    tint = colors.primary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "$revertedCount message${if (revertedCount == 1) "" else "s"} reverted",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = colors.onSurface,
+                                                    )
+                                                    Text(
+                                                        text = "/redo to restore · send a message to branch here",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = colors.onSurfaceVariant,
+                                                    )
+                                                }
+                                                TextButton(
+                                                    onClick = { vm.redoRevert() },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                ) {
+                                                    Text("Redo", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                                }
+                                                TextButton(
+                                                    onClick = { vm.commitStagedUndo() },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                ) {
+                                                    Text("Commit", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                                                }
                                             }
                                         }
                                     }

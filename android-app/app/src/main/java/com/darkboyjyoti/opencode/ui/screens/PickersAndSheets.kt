@@ -1024,7 +1024,7 @@ fun SessionDrawerRow(
                         onClick = onSelect,
                         onLongClick = onLongClick,
                     )
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
             if (pinned) {
@@ -1099,34 +1099,44 @@ fun SessionDrawerRow(
                     maxLines = 1,
                 )
             }
+            Spacer(Modifier.width(2.dp))
+            Box(contentAlignment = Alignment.Center) {
+                IconButton(
+                    onClick = onLongClick,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Chat options",
+                        tint = colors.onSurfaceVariant.copy(alpha = 0.8f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = onDismissMenu,
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = colors.surfaceVariant,
+                    modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (pinned) "Unpin" else "Pin", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                        leadingIcon = { Icon(Icons.Rounded.PushPin, null, tint = colors.onSurface, modifier = Modifier.size(20.dp)) },
+                        onClick = onTogglePin,
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Rename", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                        leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.onSurface, modifier = Modifier.size(20.dp)) },
+                        onClick = onRename,
+                    )
+                    HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 2.dp))
+                    DropdownMenuItem(
+                        text = { Text("Delete", style = MaterialTheme.typography.bodyMedium, color = CoralError) },
+                        leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = CoralError, modifier = Modifier.size(20.dp)) },
+                        onClick = onDelete,
+                    )
+                }
             }
-        }
-
-        // Claude-style Long-Press Floating Context Menu anchored on the RIGHT side
-        Box(modifier = Modifier.align(Alignment.BottomEnd)) {
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = onDismissMenu,
-                shape = RoundedCornerShape(18.dp),
-                containerColor = colors.surfaceVariant,
-                modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
-            ) {
-                DropdownMenuItem(
-                    text = { Text(if (pinned) "Unpin" else "Pin", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
-                    leadingIcon = { Icon(Icons.Rounded.PushPin, null, tint = colors.onSurface, modifier = Modifier.size(20.dp)) },
-                    onClick = onTogglePin,
-                )
-                DropdownMenuItem(
-                    text = { Text("Rename", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
-                    leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.onSurface, modifier = Modifier.size(20.dp)) },
-                    onClick = onRename,
-                )
-                HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 2.dp))
-                DropdownMenuItem(
-                    text = { Text("Delete", style = MaterialTheme.typography.bodyMedium, color = CoralError) },
-                    leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = CoralError, modifier = Modifier.size(20.dp)) },
-                    onClick = onDelete,
-                )
             }
         }
     }

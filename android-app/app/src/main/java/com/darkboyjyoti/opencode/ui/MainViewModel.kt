@@ -261,6 +261,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var sseJob: Job? = null
     private var connectJob: Job? = null
     private var refreshJob: Job? = null
+    private var coldStartMetadataRetryJob: Job? = null
     private var loadMessagesJob: Job? = null
     private var fallbackPollJob: Job? = null
     private var oauthPollJob: Job? = null
@@ -1418,6 +1419,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun onServerConnected(info: ServerInfo) {
+        ptyFallbackUntilMs = 0L
         _state.update {
             it.copy(
                 connection = ConnectionState.CONNECTED,
@@ -1434,7 +1436,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun refreshAllMetadata() = coroutineScope {
-        val dir = _state.value.settings.workingDirectory
+        val dir = effectiveDir()
         val sessionsDef = async { runCatching { api.listSessions() }.getOrDefault(emptyList()) }
         val activeDef = async { runCatching { api.getActiveSessionIds() }.getOrDefault(emptySet()) }
         val agentsDef = async { runCatching { api.listAgents(dir) }.getOrDefault(emptyList()) }
@@ -1511,6 +1513,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 delay(1500)
                 refreshSessionsOnly()
+            }
+        }
+        val needsColdStartRetry = fetchedAgents.size <= 2 || _state.value.skills.isEmpty() || _state.value.mcpServers.isEmpty()
+        if (needsColdStartRetry) {
+            coldStartMetadataRetryJob?.cancel()
+            coldStartMetadataRetryJob = viewModelScope.launch {
+                for (waitMs in listOf(1_500L, 3_000L)) {
+                    delay(waitMs)
+                    if (_state.value.connection != ConnectionState.CONNECTED) break
+                    val retryDir = effectiveDir()
+                    val retryAgents = runCatching { api.listAgents(retryDir) }.getOrDefault(emptyList())
+                        .filter { !it.hidden }
+                    val retrySkills = if (_state.value.skills.isEmpty()) {
+                        runCatching { api.listSkills(retryDir) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    val retryCmds = if (_state.value.serverCommands.isEmpty()) {
+                        runCatching { api.listCommands(retryDir) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    val retryMcps = if (_state.value.mcpServers.isEmpty()) {
+                        runCatching { api.listMcpServers(retryDir) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    val retryMcpRes = if (retryMcps.isNotEmpty() && _state.value.mcpResources.isEmpty()) {
+                        runCatching { api.listMcpResources(retryDir) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    _state.update { st ->
+                        st.copy(
+                            agents = if (retryAgents.size > st.agents.size || (st.agents.size <= 2 && retryAgents.isNotEmpty())) retryAgents else st.agents,
+                            skills = if (st.skills.isEmpty() && retrySkills.isNotEmpty()) retrySkills else st.skills,
+                            serverCommands = if (st.serverCommands.isEmpty() && retryCmds.isNotEmpty()) retryCmds else st.serverCommands,
+                            mcpServers = if (st.mcpServers.isEmpty() && retryMcps.isNotEmpty()) retryMcps else st.mcpServers,
+                            mcpResources = if (st.mcpResources.isEmpty() && retryMcpRes.isNotEmpty()) retryMcpRes else st.mcpResources,
+                        )
+                    }
+                    if (_state.value.agents.size > 2 && _state.value.skills.isNotEmpty() && _state.value.mcpServers.isNotEmpty()) {
+                        break
+                    }
+                }
             }
         }
     }
@@ -1723,14 +1762,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             "session.tool.called", "session.tool.success", "session.tool.failed",
-            "session.step.ended", "session.shell.ended", "session.skill.activated",
-            "session.revert.committed", "session.revert.staged", "session.revert.cleared" -> {
+            "session.step.ended", "session.shell.ended", "session.skill.activated" -> {
                 if (ev.type == "session.tool.success") {
                     feedback.hapticTick(s.hapticFeedback)
                 }
                 if (currentId != null && evSessionId == currentId) {
                     scheduleMessageRefresh(currentId, clearStreamAfterLoad = true)
                 }
+            }
+            "session.revert.committed", "session.revert.cleared" -> {
+                if (currentId != null && evSessionId == currentId) {
+                    _state.update { it.copy(stagedRevertMessageId = null) }
+                    scheduleMessageRefresh(currentId, clearStreamAfterLoad = true)
+                }
+                refreshSessionsOnly()
+            }
+            "session.revert.staged" -> {
+                val revMsgId = ev.data["messageID"]?.jsonPrimitive?.contentOrNull
+                    ?: (ev.data["revert"] as? kotlinx.serialization.json.JsonObject)?.get("messageID")?.jsonPrimitive?.contentOrNull
+                if (currentId != null && evSessionId == currentId) {
+                    if (!revMsgId.isNullOrBlank()) {
+                        _state.update { it.copy(stagedRevertMessageId = revMsgId) }
+                    }
+                    scheduleMessageRefresh(currentId, clearStreamAfterLoad = true)
+                }
+                refreshSessionsOnly()
             }
             "session.created", "session.deleted", "session.renamed", "session.updated",
             "session.agent.selected", "session.model.selected" -> {
@@ -1968,6 +2024,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 activeWorkingDir = if (sessionDir.isNotBlank()) sessionDir else it.activeWorkingDir,
                 folderBrowsePath = if (sessionDir.isNotBlank()) sessionDir else it.folderBrowsePath,
                 messages = emptyList(),
+                stagedRevertMessageId = session.revert?.messageID,
                 isLoadingMessages = true,
                 streamingText = "",
                 streamingReasoning = "",
@@ -2033,6 +2090,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 currentSession = null,
                 openedChatFromAllSessions = false,
                 messages = emptyList(),
+                stagedRevertMessageId = null,
                 isLoadingMessages = false,
                 streamingText = "",
                 streamingReasoning = "",
@@ -2159,21 +2217,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(toastMessage = "Nothing to redo in this chat") }
             return
         }
+        val currentRevertId = _state.value.stagedRevertMessageId
+        val userMessages = _state.value.messages.filter { it.type == "user" }
+        val nextUserAfterRevert = if (currentRevertId != null) {
+            val idx = userMessages.indexOfFirst { it.id == currentRevertId }
+            if (idx >= 0) userMessages.getOrNull(idx + 1) else null
+        } else null
+
         viewModelScope.launch {
-            runCatching {
-                api.clearRevert(sid)
-            }.onSuccess {
-                feedback.hapticConfirm(_state.value.settings.hapticFeedback)
-                loadMessages(sid)
-                _state.update {
-                    it.copy(
-                        showUndoPicker = false,
-                        stagedRevertMessageId = null,
-                        toastMessage = "Restored (redo complete)",
-                    )
+            if (nextUserAfterRevert != null) {
+                runCatching {
+                    api.stageRevert(sid, nextUserAfterRevert.id, files = true)
+                }.onSuccess {
+                    feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                    loadMessages(sid)
+                    _state.update {
+                        it.copy(
+                            showUndoPicker = false,
+                            stagedRevertMessageId = nextUserAfterRevert.id,
+                            pendingComposerInsert = nextUserAfterRevert.text.takeIf { t -> t.isNotBlank() && t != "(attachment)" },
+                            toastMessage = "Redid 1 step · Type /redo again to restore more",
+                        )
+                    }
+                }.onFailure { e ->
+                    _state.update { it.copy(errorMessage = "Redo failed: ${e.message}") }
                 }
-            }.onFailure { e ->
-                _state.update { it.copy(errorMessage = "Redo failed: ${e.message}") }
+            } else {
+                runCatching {
+                    api.clearRevert(sid)
+                }.onSuccess {
+                    feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                    loadMessages(sid)
+                    _state.update {
+                        it.copy(
+                            showUndoPicker = false,
+                            stagedRevertMessageId = null,
+                            toastMessage = "Restored (redo complete)",
+                        )
+                    }
+                }.onFailure { e ->
+                    _state.update { it.copy(errorMessage = "Redo failed: ${e.message}") }
+                }
             }
         }
     }
@@ -2199,7 +2283,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun undoLastMessage() = openUndoPicker()
+    fun undoLastMessage() {
+        val sid = _state.value.currentSession?.id
+        if (sid == null) {
+            _state.update { it.copy(toastMessage = "Nothing to undo in this chat") }
+            return
+        }
+        val userMessages = _state.value.messages.filter { it.type == "user" }
+        if (userMessages.isEmpty()) {
+            _state.update { it.copy(toastMessage = "Nothing to undo in this chat") }
+            return
+        }
+        val currentRevertId = _state.value.stagedRevertMessageId
+        val target = if (currentRevertId == null) {
+            userMessages.lastOrNull()
+        } else {
+            val idx = userMessages.indexOfFirst { it.id == currentRevertId }
+            if (idx > 0) userMessages[idx - 1] else null
+        }
+        if (target == null) {
+            _state.update { it.copy(toastMessage = "Already at the first message") }
+            return
+        }
+        undoToMessage(target.id, target.text, revertFiles = true)
+    }
 
     fun forkCurrentSession() {
         val sid = _state.value.currentSession?.id ?: return
@@ -2442,6 +2549,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             handleSlashCommand(text)
             return
         }
+        if (_state.value.stagedRevertMessageId != null) {
+            _state.update { it.copy(stagedRevertMessageId = null) }
+        }
 
         val draftKeyBefore = activeDraftKey()
         viewModelScope.launch {
@@ -2512,7 +2622,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (cmd) {
             "new" -> createNewSession(arg.ifBlank { null })
             "btw" -> openBtwModal(arg)
-            "undo", "revert" -> openUndoPicker()
+            "undo" -> if (arg.equals("pick", ignoreCase = true)) openUndoPicker() else undoLastMessage()
+            "revert" -> openUndoPicker()
             "redo" -> redoRevert()
             "connect", "auth", "login" -> navigate(AppScreen.CONNECT)
             "models", "model" -> toggleModelPicker(true)
@@ -3299,7 +3410,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val shellTabInputBuf = mutableMapOf<String, StringBuilder>()
     private val shellTabCursorPos = mutableMapOf<String, Int>()
     private val activeShellRunIds = mutableMapOf<String, String>()
-    private var ptyUnsupportedOnServer = false
+    private var ptyFallbackUntilMs = 0L
+    private fun isPtyInFallbackCooldown(): Boolean = System.currentTimeMillis() < ptyFallbackUntilMs
     private var terminalInitJob: Job? = null
     private var isCreatingPty = false
     private val ptyCursorControlRegex = Regex("""^\u0000?\s*\{\s*"cursor"\s*:\s*\d+\s*\}\s*$""")
@@ -3353,7 +3465,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (terminalInitJob?.isActive == true) return
         terminalInitJob = viewModelScope.launch {
-            val existing = if (ptyUnsupportedOnServer) emptyList()
+            val existing = if (isPtyInFallbackCooldown()) emptyList()
             else runCatching {
                 kotlinx.coroutines.withTimeoutOrNull(8_000L) { api.listPtys(effectiveDir()) } ?: emptyList()
             }.getOrDefault(emptyList())
@@ -3462,7 +3574,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val dir = effectiveDir()
                 val idx = _state.value.ptySessions.size + 1
-                if (ptyUnsupportedOnServer) {
+                if (isPtyInFallbackCooldown()) {
                     feedback.hapticTick(_state.value.settings.hapticFeedback)
                     createVirtualShellTab(dir)
                     return@launch
@@ -3473,6 +3585,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                     .onSuccess { created ->
+                        ptyFallbackUntilMs = 0L
                         feedback.hapticTick(_state.value.settings.hapticFeedback)
                         _state.update { st ->
                             st.copy(
@@ -3484,9 +3597,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         connectPtyIfNeeded(created.id)
                     }
                     .onFailure {
-                        // OpenCode v2 Termux native binary returns HTTP 500 on /api/pty (musl librust_pty dlopen on bionic).
-                        // Automatically fall back to OpenCode v2's native /api/shell engine with zero error!
-                        ptyUnsupportedOnServer = true
+                        // Briefly cool down real-PTY attempts and fall back to /api/shell;
+                        // cooldown expires automatically (and resets on reconnect) so upgrading/restarting opencode restores real PTY.
+                        ptyFallbackUntilMs = System.currentTimeMillis() + 15_000L
                         feedback.hapticTick(_state.value.settings.hapticFeedback)
                         createVirtualShellTab(dir)
                     }
@@ -3552,7 +3665,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val ws = ptySockets[ptyId]
         if (ws != null) {
-            ws.send(data)
+            if (!ws.send(data)) {
+                ptySockets.remove(ptyId)
+                runCatching { ws.cancel() }
+                connectPtyIfNeeded(ptyId)
+            }
         } else {
             connectPtyIfNeeded(ptyId)
         }
@@ -3580,7 +3697,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val curTyped = buf.toString()
             val back = (curTyped.length - cur).coerceAtLeast(0)
             val backSeq = if (back > 0) "\u001B[${back}D" else ""
-            _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (tabId to "${shellPromptFor(tabId)}$curTyped$backSeq")) }
+            clearAndResetPtyOutput(tabId, "${shellPromptFor(tabId)}$curTyped$backSeq")
             return
         }
         // CTRL+U (\u0015) -> erase current line
@@ -3782,7 +3899,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (cmd == "clear" || cmd == "cls") {
-            _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (tabId to shellPromptFor(tabId))) }
+            clearAndResetPtyOutput(tabId, shellPromptFor(tabId))
             return
         }
         if (cmd == "exit") {
@@ -3932,12 +4049,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             ""
         }
-        _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (ptyId to resetContent)) }
-        _ptyClearEvents.tryEmit(ptyId)
-        if (resetContent.isNotEmpty()) {
-            val seq = ptyChunkSeq.computeIfAbsent(ptyId) { java.util.concurrent.atomic.AtomicLong(0L) }.incrementAndGet()
-            _ptyLiveChunks.tryEmit(Triple(ptyId, seq, resetContent))
-        }
+        clearAndResetPtyOutput(ptyId, resetContent)
+    }
+
+    private fun clearAndResetPtyOutput(ptyId: String, initialText: String) {
+        val seq = ptyChunkSeq.computeIfAbsent(ptyId) { java.util.concurrent.atomic.AtomicLong(0L) }.incrementAndGet()
+        // RIS (\u001Bc) atomically clears scrollback + viewport + homes cursor inside the exact same
+        // ordered chunk stream as initialText, avoiding any clear/prompt race between separate flows.
+        _ptyLiveChunks.tryEmit(Triple(ptyId, seq, "\u001Bc$initialText"))
+        _state.update { st -> st.copy(ptyOutputs = st.ptyOutputs + (ptyId to initialText)) }
     }
 
     private fun handleRemotePtyExited(ptyId: String, deleteOnServer: Boolean = false) {
@@ -4072,7 +4192,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         shellTabInputBuf.clear()
         shellTabCursorPos.clear()
         activeShellRunIds.clear()
-        ptyUnsupportedOnServer = false
+        ptyFallbackUntilMs = 0L
 
         _state.update {
             it.copy(

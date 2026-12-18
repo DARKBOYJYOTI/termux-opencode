@@ -180,7 +180,7 @@ fun SessionsScreen(
 
                 Text(
                     text = if (effectiveSearchQuery.isBlank()) {
-                        "${state.sessions.size} sessions · ${groupedFolders.size} folder${if (groupedFolders.size == 1) "" else "s"} · Tap + on a folder for new chat"
+                        "${state.sessions.size} sessions · ${groupedFolders.size} folder${if (groupedFolders.size == 1) "" else "s"} · Tap new chat on a folder"
                     } else {
                         "Showing ${filtered.size} of ${state.sessions.size} sessions"
                     },
@@ -350,19 +350,20 @@ fun SessionsScreen(
                                         }
                                         if (!folderDir.isNullOrBlank()) {
                                             Surface(
-                                                color = colors.secondary,
+                                                color = colors.surfaceVariant,
                                                 shape = CircleShape,
                                                 modifier = Modifier
-                                                    .size(30.dp)
+                                                    .size(32.dp)
+                                                    .border(1.dp, colors.outline, CircleShape)
                                                     .clip(CircleShape)
                                                     .clickable { vm.startNewChatInFolder(folderDir) },
                                             ) {
                                                 Box(contentAlignment = Alignment.Center) {
                                                     Icon(
-                                                        imageVector = Icons.Rounded.Add,
+                                                        imageVector = Icons.Rounded.EditNote,
                                                         contentDescription = "New chat in $folderName",
-                                                        tint = colors.onSecondary,
-                                                        modifier = Modifier.size(17.dp),
+                                                        tint = colors.onSurface,
+                                                        modifier = Modifier.size(18.dp),
                                                     )
                                                 }
                                             }

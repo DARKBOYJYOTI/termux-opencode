@@ -128,7 +128,7 @@ fun McpScreen(
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    if (state.isRefreshingMcps) {
+                    if (state.isRefreshingMcps && state.mcpServers.isEmpty()) {
                         SkeletonCardList(count = 5)
                     } else if (state.mcpServers.isEmpty()) {
                         Column(
