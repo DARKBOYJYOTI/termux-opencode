@@ -104,7 +104,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.window.Popup
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.History
@@ -882,11 +881,6 @@ fun ChatScreen(
                         tint = if (autoSpeakEnabled) colors.primary else colors.onSurfaceVariant,
                         modifier = Modifier.size(19.dp),
                     )
-                }
-                if (state.connection == ConnectionState.CONNECTED && state.currentSession != null && state.messages.isNotEmpty()) {
-                    CircularChromeButton(onClick = { vm.openSessionDiff() }) {
-                        Icon(Icons.Rounded.Difference, contentDescription = "Diff", tint = colors.onSurface, modifier = Modifier.size(19.dp))
-                    }
                 }
                 val canNew = !state.isBlankChat
                 CircularChromeButton(
