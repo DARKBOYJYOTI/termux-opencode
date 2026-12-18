@@ -332,12 +332,6 @@ class MainActivity : ComponentActivity() {
                             var staticNavBarHeightPx by remember { mutableIntStateOf(0) }
                             val consumedNavBottomDp = if (isPrimaryTab) with(navDensity) { staticNavBarHeightPx.toDp() } else 0.dp
                             Column(modifier = Modifier.fillMaxSize()) {
-                                val secondaryScreens = setOf(
-                                    AppScreen.CONNECT,
-                                    AppScreen.SESSIONS,
-                                    AppScreen.FOLDERS,
-                                    AppScreen.DIFF,
-                                )
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
@@ -360,38 +354,9 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                     transitionSpec = {
-                                        val openingSecondary = targetState in secondaryScreens && initialState !in secondaryScreens
-                                        val closingSecondary = initialState in secondaryScreens && targetState !in secondaryScreens
-                                        val spatialSpring = spring<androidx.compose.ui.unit.IntOffset>(
-                                            dampingRatio = 0.92f,
-                                            stiffness = 420f,
-                                        )
-                                        val scaleSpring = spring<Float>(
-                                            dampingRatio = 0.92f,
-                                            stiffness = 460f,
-                                        )
-                                        when {
-                                            openingSecondary -> {
-                                                (slideInHorizontally(spatialSpring) { it / 6 } +
-                                                    fadeIn(tween(220, easing = FastOutSlowInEasing)) +
-                                                    scaleIn(scaleSpring, initialScale = 0.97f)) togetherWith
-                                                    (slideOutHorizontally(spatialSpring) { -it / 10 } +
-                                                        fadeOut(tween(140, easing = FastOutSlowInEasing))) using SizeTransform(clip = false)
-                                            }
-                                            closingSecondary -> {
-                                                (slideInHorizontally(spatialSpring) { -it / 10 } +
-                                                    fadeIn(tween(200, easing = FastOutSlowInEasing)) +
-                                                    scaleIn(scaleSpring, initialScale = 0.97f)) togetherWith
-                                                    (slideOutHorizontally(spatialSpring) { it / 6 } +
-                                                        fadeOut(tween(140, easing = FastOutSlowInEasing))) using SizeTransform(clip = false)
-                                            }
-                                            else -> {
-                                                (fadeIn(tween(190, delayMillis = 30, easing = FastOutSlowInEasing)) +
-                                                    scaleIn(scaleSpring, initialScale = 0.98f)) togetherWith
-                                                    fadeOut(tween(105, easing = FastOutSlowInEasing)) using
-                                                    SizeTransform(clip = false)
-                                            }
-                                        }
+                                        fadeIn(tween(110, easing = FastOutSlowInEasing)) togetherWith
+                                            fadeOut(tween(80, easing = FastOutSlowInEasing)) using
+                                            SizeTransform(clip = false)
                                     },
                                     label = "screen_transition",
                                 ) { targetScreen ->

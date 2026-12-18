@@ -170,11 +170,6 @@ fun SettingsScreen(
     val hubTtsEngine by com.darkboyjyoti.opencode.data.EdgeTtsManager.engine.collectAsStateWithLifecycle()
 
     val density = LocalDensity.current
-    val sharedAxisOffsetPx = remember(density) { with(density) { 30.dp.roundToPx() } }
-    val headerAxisOffsetPx = remember(density) { with(density) { 14.dp.roundToPx() } }
-    val m3EmphasizedEasing = remember { CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f) }
-    val m3AccelEasing = remember { CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f) }
-
     val sortedServers = remember(state.settings.servers) {
         state.settings.servers.sortedByDescending { it.isPinned }
     }
@@ -189,16 +184,9 @@ fun SettingsScreen(
         AnimatedContent(
             targetState = activeSubPage,
             transitionSpec = {
-                val isOpening = targetState != null && initialState == null
-                val enter = fadeIn(tween(durationMillis = 190, delayMillis = 70, easing = m3EmphasizedEasing)) +
-                    slideInHorizontally(tween(durationMillis = 260, easing = m3EmphasizedEasing)) {
-                        if (isOpening) headerAxisOffsetPx else -headerAxisOffsetPx
-                    }
-                val exit = fadeOut(tween(durationMillis = 80, easing = m3AccelEasing)) +
-                    slideOutHorizontally(tween(durationMillis = 260, easing = m3EmphasizedEasing)) {
-                        if (isOpening) -headerAxisOffsetPx else headerAxisOffsetPx
-                    }
-                enter.togetherWith(exit).using(SizeTransform(clip = false))
+                fadeIn(tween(durationMillis = 110))
+                    .togetherWith(fadeOut(tween(durationMillis = 80)))
+                    .using(SizeTransform(clip = false))
             },
             label = "settings_header_shared_axis",
         ) { headerPage ->
@@ -269,20 +257,9 @@ fun SettingsScreen(
                             }
                         },
                         transitionSpec = {
-                            val isOpening = targetState != null && initialState == null
-                            val spatialSpring = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntOffset>(
-                                dampingRatio = 0.92f,
-                                stiffness = 430f,
-                            )
-                            val enter = fadeIn(tween(durationMillis = 200, delayMillis = 45, easing = m3EmphasizedEasing)) +
-                                slideInHorizontally(spatialSpring) {
-                                    if (isOpening) sharedAxisOffsetPx else -sharedAxisOffsetPx
-                                }
-                            val exit = fadeOut(tween(durationMillis = 100, easing = m3AccelEasing)) +
-                                slideOutHorizontally(spatialSpring) {
-                                    if (isOpening) -sharedAxisOffsetPx else sharedAxisOffsetPx
-                                }
-                            enter.togetherWith(exit).using(SizeTransform(clip = false))
+                            fadeIn(tween(durationMillis = 110))
+                                .togetherWith(fadeOut(tween(durationMillis = 80)))
+                                .using(SizeTransform(clip = false))
                         },
                         label = "settings_subpage",
                     ) { page ->
