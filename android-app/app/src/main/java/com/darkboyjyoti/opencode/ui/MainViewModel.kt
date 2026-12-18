@@ -2873,6 +2873,118 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun renameFolderInBrowser(parentPath: String, oldFolderPath: String, newFolderName: String) {
+        val cleanName = newFolderName.trim()
+        if (cleanName.isBlank() || cleanName.contains("..") || cleanName.contains("/") || cleanName.contains("\\")) {
+            _state.update { it.copy(toastMessage = "Invalid folder name") }
+            return
+        }
+        val oldClean = oldFolderPath.trim().trimEnd('/', '\\')
+        if (oldClean.isBlank()) {
+            _state.update { it.copy(toastMessage = "Invalid folder path") }
+            return
+        }
+        val oldName = oldClean.substringAfterLast('/').substringAfterLast('\\')
+        if (cleanName == oldName) return
+        val effectiveParent = parentPath.trim().ifBlank { effectiveDir() }
+        val isWindows = oldClean.contains("\\") || effectiveParent.contains("\\")
+        val sep = if (isWindows) "\\" else "/"
+        val parentOfOld = run {
+            val idx = maxOf(oldClean.lastIndexOf('/'), oldClean.lastIndexOf('\\'))
+            if (idx > 0) oldClean.substring(0, idx) else if (idx == 0) "/" else effectiveParent
+        }
+        val newTargetPath = when {
+            parentOfOld.isBlank() -> cleanName
+            parentOfOld.endsWith("/") || parentOfOld.endsWith("\\") -> "$parentOfOld$cleanName"
+            else -> "$parentOfOld$sep$cleanName"
+        }
+        val mvCmd = if (isWindows) {
+            val safeOld = oldClean.replace("\"", "")
+            val safeNew = cleanName.replace("\"", "")
+            "ren \"$safeOld\" \"$safeNew\""
+        } else {
+            val safeOld = oldClean.replace("'", "'\\''")
+            val safeNew = newTargetPath.replace("'", "'\\''")
+            "mv -- '$safeOld' '$safeNew'"
+        }
+        viewModelScope.launch {
+            try {
+                val dirArg = effectiveParent.takeIf { it.isNotBlank() }
+                val run = api.createShellCommand(
+                    command = mvCmd,
+                    cwd = dirArg,
+                    directory = dirArg,
+                    timeoutMs = 15_000L,
+                )
+                var info: OpenCodeApi.ShellRunInfo? = run
+                repeat(25) {
+                    if (info?.status != "running") return@repeat
+                    delay(150)
+                    info = api.getShellInfo(run.id, directory = dirArg) ?: info
+                }
+                val code = info?.exitCode
+                if (code == null || code == 0) {
+                    feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                    _state.update { it.copy(toastMessage = "Renamed folder to $cleanName") }
+                    browseFolder(effectiveParent)
+                } else {
+                    val out = api.getShellOutput(run.id, 0L, directory = dirArg)?.output?.trim().orEmpty()
+                    val reason = out.lineSequence().firstOrNull { it.isNotBlank() } ?: "exit $code"
+                    _state.update { it.copy(toastMessage = "Could not rename folder: $reason") }
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(toastMessage = "Rename folder failed: ${e.message ?: "error"}") }
+            }
+        }
+    }
+
+    fun deleteFolderInBrowser(parentPath: String, folderPath: String, folderName: String) {
+        val targetClean = folderPath.trim().trimEnd('/', '\\')
+        val isDriveRoot = targetClean.length == 2 && targetClean[1] == ':'
+        if (targetClean.isBlank() || targetClean == "/" || targetClean == "\\" || isDriveRoot) {
+            _state.update { it.copy(toastMessage = "Cannot delete root directory") }
+            return
+        }
+        val effectiveParent = parentPath.trim().ifBlank { effectiveDir() }
+        val isWindows = targetClean.contains("\\") || effectiveParent.contains("\\")
+        val rmCmd = if (isWindows) {
+            val safeWin = targetClean.replace("\"", "")
+            "rmdir /s /q \"$safeWin\""
+        } else {
+            val safePosix = targetClean.replace("'", "'\\''")
+            "rm -rf -- '$safePosix'"
+        }
+        viewModelScope.launch {
+            try {
+                val dirArg = effectiveParent.takeIf { it.isNotBlank() }
+                val run = api.createShellCommand(
+                    command = rmCmd,
+                    cwd = dirArg,
+                    directory = dirArg,
+                    timeoutMs = 30_000L,
+                )
+                var info: OpenCodeApi.ShellRunInfo? = run
+                repeat(40) {
+                    if (info?.status != "running") return@repeat
+                    delay(150)
+                    info = api.getShellInfo(run.id, directory = dirArg) ?: info
+                }
+                val code = info?.exitCode
+                if (code == null || code == 0) {
+                    feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                    _state.update { it.copy(toastMessage = "Deleted folder: $folderName") }
+                    browseFolder(effectiveParent)
+                } else {
+                    val out = api.getShellOutput(run.id, 0L, directory = dirArg)?.output?.trim().orEmpty()
+                    val reason = out.lineSequence().firstOrNull { it.isNotBlank() } ?: "exit $code"
+                    _state.update { it.copy(toastMessage = "Could not delete folder: $reason") }
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(toastMessage = "Delete folder failed: ${e.message ?: "error"}") }
+            }
+        }
+    }
+
     fun startNewChatInFolder(folderPath: String) {
         val clean = folderPath.trim()
         if (clean.isBlank()) return
