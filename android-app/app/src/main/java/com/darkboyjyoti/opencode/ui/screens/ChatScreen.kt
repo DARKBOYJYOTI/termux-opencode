@@ -2973,6 +2973,13 @@ private fun BtwSideQuestionModal(
                     }
 
                     if (!hasSubmitted) {
+                        val btwFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+                        val btwKeyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+                        LaunchedEffect(Unit) {
+                            kotlinx.coroutines.delay(80)
+                            runCatching { btwFocusRequester.requestFocus() }
+                            btwKeyboard?.show()
+                        }
                         OutlinedTextField(
                             value = draftQuestion,
                             onValueChange = { draftQuestion = it },
@@ -2986,7 +2993,9 @@ private fun BtwSideQuestionModal(
                             minLines = 2,
                             maxLines = 5,
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(btwFocusRequester),
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
