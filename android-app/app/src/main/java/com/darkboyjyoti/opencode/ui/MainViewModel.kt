@@ -91,7 +91,10 @@ data class AppUiState(
     val settings: UserSettings = UserSettings(),
     val termuxInstalled: Boolean = false,
     val hasTermuxPermission: Boolean = false,
+    val termuxExternalAppsDisabled: Boolean = false,
     val termuxOpenCodeInstalled: Boolean? = null,
+    val isStartingServer: Boolean = false,
+    val isLoadingAgents: Boolean = false,
     val installedOpenCodeVersion: String = "",
     val latestOpenCodeVersion: String = "",
     val hasOpenCodeUpgrade: Boolean = false,
@@ -969,6 +972,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     settings = latestSettings,
                     connection = ConnectionState.CONNECTING,
+                    isStartingServer = false,
+                    termuxExternalAppsDisabled = false,
                     errorMessage = null,
                     serverStatuses = it.serverStatuses + (activeId to ConnectionState.CONNECTING),
                 )
@@ -986,6 +991,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             serverInfo = null,
                             serverStatuses = it.serverStatuses + (activeId to ConnectionState.DISCONNECTED),
                             passwordPromptServer = activeSrv,
+                            isStartingServer = false,
                             passwordPromptError = probe.message,
                         )
                     }
@@ -996,6 +1002,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val isTermuxLocal = activeSrv?.isTermuxLocal == true ||
                         com.darkboyjyoti.opencode.data.isLocalhostUrl(s.serverUrl)
                     if (autoStartIfDown && isTermuxLocal && _state.value.termuxInstalled && _state.value.hasTermuxPermission && s.serverPassword.isNotBlank()) {
+                        _state.update { it.copy(isStartingServer = true) }
                         TermuxBridge.startOpenCodeServer(
                             getApplication(),
                             s.serverPort,
@@ -1019,6 +1026,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                             serverInfo = null,
                                             serverStatuses = it.serverStatuses + (activeId to ConnectionState.DISCONNECTED),
                                             passwordPromptServer = activeSrv,
+                                            isStartingServer = false,
                                             passwordPromptError = retryProbe.message,
                                         )
                                     }
@@ -1029,10 +1037,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                         }
+                        val diag = withContext(Dispatchers.IO) {
+                            runCatching { TermuxBridge.checkOpenCodeStatus(getApplication()) }.getOrNull()
+                        }
                         _state.update {
                             it.copy(
                                 connection = ConnectionState.DISCONNECTED,
+                                isStartingServer = false,
                                 serverInfo = null,
+                                termuxExternalAppsDisabled = diag?.status == TermuxCheckResult.EXTERNAL_APPS_DISABLED,
+                                termuxOpenCodeInstalled = when (diag?.status) {
+                                    TermuxCheckResult.INSTALLED -> true
+                                    TermuxCheckResult.NOT_INSTALLED -> false
+                                    else -> it.termuxOpenCodeInstalled
+                                },
                                 serverStatuses = it.serverStatuses + (activeId to ConnectionState.DISCONNECTED),
                                 connectionErrorDialog = if (showErrors) {
                                     (activeSrv?.name ?: "Server") to lastErr
@@ -1042,10 +1060,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         return@launch
                     }
 
+                    val diag = if (isTermuxLocal && _state.value.termuxInstalled && _state.value.hasTermuxPermission) {
+                        withContext(Dispatchers.IO) {
+                            runCatching { TermuxBridge.checkOpenCodeStatus(getApplication()) }.getOrNull()
+                        }
+                    } else null
                     _state.update {
                         it.copy(
                             connection = ConnectionState.DISCONNECTED,
+                            isStartingServer = false,
                             serverInfo = null,
+                            termuxExternalAppsDisabled = diag?.status == TermuxCheckResult.EXTERNAL_APPS_DISABLED,
+                            termuxOpenCodeInstalled = when (diag?.status) {
+                                TermuxCheckResult.INSTALLED -> true
+                                TermuxCheckResult.NOT_INSTALLED -> false
+                                else -> it.termuxOpenCodeInstalled
+                            },
                             serverStatuses = it.serverStatuses + (activeId to ConnectionState.DISCONNECTED),
                             connectionErrorDialog = if (showErrors) {
                                 (activeSrv?.name ?: "Server") to probe.message
@@ -1172,6 +1202,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             installedVer = ""
                         }
                     }
+                    TermuxCheckResult.EXTERNAL_APPS_DISABLED -> {
+                        if (!isTermuxLocalConnected) {
+                            _state.update { it.copy(termuxExternalAppsDisabled = true) }
+                        }
+                    }
                     else -> Unit
                 }
             }
@@ -1233,6 +1268,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 errorMessage = null,
                 passwordPromptServer = null,
                 passwordPromptError = null,
+                isStartingServer = false,
+                termuxExternalAppsDisabled = false,
+                isLoadingAgents = it.agents.isEmpty(),
                 connectionErrorDialog = null,
             )
         }
@@ -1282,6 +1320,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 activeSessionIds = active,
                 currentSession = current,
                 agents = agents,
+                isLoadingAgents = false,
                 models = models,
                 defaultModel = defaultModelObj ?: it.defaultModel,
                 defaultModelId = defaultModelObj?.id ?: defaultModel ?: it.defaultModelId,

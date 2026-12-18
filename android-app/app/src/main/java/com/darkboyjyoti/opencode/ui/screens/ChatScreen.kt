@@ -2329,7 +2329,7 @@ fun ChatScreen(
                                 )
                             }
                         }
-                        if (orderedAgents.isNotEmpty()) {
+                        if (orderedAgents.isNotEmpty() || state.isLoadingAgents) {
                             Spacer(Modifier.width(7.dp))
                             Box(
                                 modifier = Modifier
@@ -2338,6 +2338,34 @@ fun ChatScreen(
                                     .background(colors.outline.copy(alpha = 0.45f)),
                             )
                             Spacer(Modifier.width(7.dp))
+                            if (orderedAgents.isEmpty()) {
+                                Surface(
+                                    color = colors.surfaceVariant,
+                                    shape = quickPillShape,
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        width = 1.dp,
+                                        color = colors.outline.copy(alpha = 0.6f),
+                                    ),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(12.dp),
+                                            strokeWidth = 1.8.dp,
+                                            color = colors.primary,
+                                        )
+                                        Text(
+                                            text = "Loading agents...",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            } else {
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
@@ -2390,6 +2418,7 @@ fun ChatScreen(
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                     }
@@ -6052,6 +6081,8 @@ private fun DisconnectedOnboardingCard(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        val isLocalTermux = state.settings.activeServer?.isTermuxLocal == true ||
+            com.darkboyjyoti.opencode.data.isLocalhostUrl(state.settings.serverUrl)
         Surface(
             color = colors.surfaceVariant,
             shape = RoundedCornerShape(22.dp),
@@ -6064,64 +6095,180 @@ private fun DisconnectedOnboardingCard(
                 modifier = Modifier.padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (state.connection == ConnectionState.CONNECTING) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.primary)
-                        Spacer(Modifier.width(10.dp))
-                        Text("Connecting to OpenCode...", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-                    } else {
+                when {
+                    state.connection == ConnectionState.CONNECTING -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.primary)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = if (state.isStartingServer) "Starting OpenCode Server..." else "Connecting to OpenCode...",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.onSurface,
+                            )
+                        }
+                        Text(state.settings.serverUrl, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                        Text(
+                            text = if (state.isStartingServer) {
+                                "Launching OpenCode in Termux and waiting for it to respond..."
+                            } else {
+                                "Checking server connection..."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { vm.navigate(AppScreen.SETTINGS) }) {
+                                Text("Settings", color = colors.onSurfaceVariant)
+                            }
+                        }
+                    }
+
+                    isLocalTermux && !state.termuxInstalled -> {
+                        Text("Termux Not Installed", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                        Text(
+                            text = "Install Termux (F-Droid or GitHub) to run OpenCode locally, or configure a remote server in Settings.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AmberWarn,
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { vm.connectAndLoad(autoStartIfDown = false) }, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Retry")
+                            }
+                            Button(
+                                onClick = { vm.navigate(AppScreen.SETTINGS) },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
+                            ) {
+                                Text("Settings")
+                            }
+                        }
+                    }
+
+                    isLocalTermux && !state.hasTermuxPermission -> {
+                        Text("Termux Permission Needed", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                        Text(
+                            text = "Grant Termux RUN_COMMAND permission so OpenCode can start the local server automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                        Button(
+                            onClick = onRequestTermuxPermission,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
+                        ) { Text("Grant Termux Permission") }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { vm.connectAndLoad(autoStartIfDown = false) }, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Retry")
+                            }
+                            OutlinedButton(onClick = { vm.navigate(AppScreen.SETTINGS) }, modifier = Modifier.weight(1f)) {
+                                Text("Settings")
+                            }
+                        }
+                    }
+
+                    isLocalTermux && state.termuxExternalAppsDisabled -> {
+                        Text("Allow External Apps in Termux", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                        Text(
+                            text = "Termux blocked external commands. Paste this command in Termux once, then come back and tap Retry:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                        Surface(
+                            color = colors.surface,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, colors.outline, RoundedCornerShape(12.dp)),
+                        ) {
+                            Text(
+                                text = TermuxBridge.ALLOW_EXTERNAL_CMD,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = colors.onSurface,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(TermuxBridge.ALLOW_EXTERNAL_CMD))
+                                vm.showToast("Command copied! Paste & run it in Termux")
+                                TermuxBridge.openTermux(ctx)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy Command & Open Termux")
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { vm.connectAndLoad(autoStartIfDown = true) }, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Retry")
+                            }
+                            OutlinedButton(onClick = { vm.navigate(AppScreen.SETTINGS) }, modifier = Modifier.weight(1f)) {
+                                Text("Settings")
+                            }
+                        }
+                    }
+
+                    isLocalTermux && state.termuxOpenCodeInstalled == false -> {
+                        Text("OpenCode Not Installed", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                        Text(
+                            text = "OpenCode CLI wasn't detected in Termux yet. Install it in one tap to get started.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                        Button(
+                            onClick = { vm.installOrUpgradeOpenCode() },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
+                        ) {
+                            Icon(Icons.Rounded.Download, null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Install OpenCode")
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { vm.connectAndLoad(autoStartIfDown = true) }, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Retry")
+                            }
+                            OutlinedButton(onClick = { vm.navigate(AppScreen.SETTINGS) }, modifier = Modifier.weight(1f)) {
+                                Text("Settings")
+                            }
+                        }
+                    }
+
+                    else -> {
                         Text("OpenCode Server Offline", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                        Text(state.settings.serverUrl, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                        if (isLocalTermux) {
+                            Button(
+                                onClick = { vm.startTermuxServer() },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Start OpenCode Server")
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { vm.connectAndLoad(autoStartIfDown = false) }, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Retry")
+                            }
+                            OutlinedButton(onClick = { vm.navigate(AppScreen.SETTINGS) }, modifier = Modifier.weight(1f)) {
+                                Text("Settings")
+                            }
+                        }
                     }
-                }
-                Text(state.settings.serverUrl, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-
-                if (!state.termuxInstalled) {
-                    Text("Termux not detected. Install Termux or connect to a remote server.", style = MaterialTheme.typography.bodySmall, color = AmberWarn)
-                } else if (!state.hasTermuxPermission) {
-                    Button(
-                        onClick = onRequestTermuxPermission,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
-                    ) { Text("Grant Termux RUN_COMMAND Permission") }
-                } else {
-                    Button(
-                        onClick = { vm.startTermuxServer() },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Start OpenCode Server")
-                    }
-                    FilledTonalButton(
-                        onClick = { vm.installOrUpgradeOpenCode() },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Rounded.Download, null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Install / Upgrade OpenCode")
-                    }
-                }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { vm.connectAndLoad(autoStartIfDown = false) }, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Retry")
-                    }
-                    OutlinedButton(onClick = { vm.navigate(AppScreen.SETTINGS) }, modifier = Modifier.weight(1f)) {
-                        Text("Settings")
-                    }
-                }
-
-                TextButton(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(TermuxBridge.ALLOW_EXTERNAL_CMD))
-                        TermuxBridge.openTermux(ctx)
-                    },
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                ) {
-                    Text("Copy allow-external-apps=true & Open Termux", color = colors.primary)
                 }
             }
         }
