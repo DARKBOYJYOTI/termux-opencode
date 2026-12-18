@@ -2182,7 +2182,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -2831,10 +2831,10 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                     exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(140)),
                 ) {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
+                            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 2.dp),
                     ) {
                         Text(
                             text = "RECENT",
@@ -2879,7 +2879,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                     ),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
@@ -2900,20 +2900,20 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                 }
                             }
                         }
-                        HorizontalDivider(color = colors.outline, modifier = Modifier.padding(top = 4.dp))
+                        HorizontalDivider(color = colors.outline, modifier = Modifier.padding(top = 2.dp))
                     }
                 }
 
                 // Pinned BROWSE header (Refresh + Sort By) & Breadcrumbs (always stays visible!)
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
                             start = 16.dp,
                             end = 16.dp,
-                            top = if (showRecents && state.projects.isNotEmpty()) 4.dp else 12.dp,
-                            bottom = 8.dp,
+                            top = if (showRecents && state.projects.isNotEmpty()) 4.dp else 8.dp,
+                            bottom = 5.dp,
                         ),
                 ) {
                     Row(
@@ -3073,7 +3073,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                         .weight(1f)
                         .fillMaxWidth()
                         .nestedScroll(nestedScrollConnection),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (visibleSubdirs.isEmpty() && visibleFiles.isEmpty()) {
