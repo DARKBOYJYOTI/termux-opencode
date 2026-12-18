@@ -2435,9 +2435,9 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = if (isDir) {
-                                "Permanently delete "$name" and all files inside it? This cannot be undone."
+                                "Permanently delete \"$name\" and all files inside it? This cannot be undone."
                             } else {
-                                "Permanently delete "$name"? This cannot be undone."
+                                "Permanently delete \"$name\"? This cannot be undone."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.onSurface,
@@ -3126,7 +3126,7 @@ fun PluginsManagerSheet(state: AppUiState, vm: MainViewModel) {
             title = { Text("Remove Plugin?") },
             text = {
                 Text(
-                    text = "Remove "$pluginId" from your OpenCode global configuration?",
+                    text = "Remove \"$pluginId\" from your OpenCode global configuration?",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,
                 )
