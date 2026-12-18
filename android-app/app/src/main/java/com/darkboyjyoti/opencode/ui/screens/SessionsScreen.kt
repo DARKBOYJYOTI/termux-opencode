@@ -111,11 +111,18 @@ fun SessionsScreen(
         }
     }
     val pinnedList = remember(filtered, pinnedIds) { buildSessionTree(filtered.filter { it.id in pinnedIds }) }
-    val groupedFolders = remember(filtered, pinnedIds, projectById) {
+    val groupedFolders = remember(filtered, pinnedIds, projectById, activeDirNorm) {
         filtered.filter { it.id !in pinnedIds }
             .groupBy { folderLabelFor(it) }
             .toList()
-            .sortedByDescending { (_, list) -> list.maxOfOrNull { it.time.updated } ?: 0.0 }
+            .sortedWith(
+                compareByDescending<Pair<Pair<String, String?>, List<SessionInfo>>> { (key, _) ->
+                    val normDir = key.second?.trim()?.trimEnd('/', '\\')?.lowercase().orEmpty()
+                    activeDirNorm.isNotBlank() && normDir == activeDirNorm
+                }.thenByDescending { (_, list) ->
+                    list.maxOfOrNull { it.time.updated } ?: 0.0
+                }
+            )
     }
 
     Column(
@@ -144,7 +151,7 @@ fun SessionsScreen(
             ) {
                 Icon(
                     Icons.Rounded.FolderOpen,
-                    "Pick Folder",
+                    "Open Workspace",
                     tint = colors.onSurface,
                     modifier = Modifier.size(20.dp),
                 )
@@ -169,7 +176,7 @@ fun SessionsScreen(
                 OutlinedTextField(
                     value = effectiveSearchQuery,
                     onValueChange = updateSearch,
-                    placeholder = { Text("Search sessions or folders...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    placeholder = { Text("Search sessions or workspaces...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.onSurfaceVariant) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -180,7 +187,7 @@ fun SessionsScreen(
 
                 Text(
                     text = if (effectiveSearchQuery.isBlank()) {
-                        "${state.sessions.size} sessions · ${groupedFolders.size} folder${if (groupedFolders.size == 1) "" else "s"} · Tap new chat on a folder"
+                        "${state.sessions.size} sessions · ${groupedFolders.size} workspace${if (groupedFolders.size == 1) "" else "s"} · Tap new chat on a workspace"
                     } else {
                         "Showing ${filtered.size} of ${state.sessions.size} sessions"
                     },

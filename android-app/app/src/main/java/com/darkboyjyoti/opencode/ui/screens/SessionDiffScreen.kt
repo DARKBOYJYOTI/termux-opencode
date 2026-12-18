@@ -182,7 +182,7 @@ fun SessionDiffScreen(
                                     text = if (activeTab == 0) {
                                         "Files edited by OpenCode across this chat will appear here."
                                     } else {
-                                        "Uncommitted git changes in the active project folder appear here."
+                                        "Uncommitted git changes in the active workspace appear here."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant,

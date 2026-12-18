@@ -3,20 +3,26 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Crisp geometric <O> OpenCode mark centered inside the 66dp adaptive & splash safe zone -->
     <path
-        android:pathData="M30,34 L78,34 C81.3,34 84,36.7 84,40 L84,68 C84,71.3 81.3,74 78,74 L30,74 C26.7,74 24,71.3 24,68 L24,40 C24,36.7 26.7,34 30,34 Z"
-        android:fillColor="#141413"
-        android:strokeColor="#3A3935"
-        android:strokeWidth="2.4" />
-    <path
-        android:pathData="M36,45 L49,54 L36,63"
-        android:strokeColor="#D97757"
-        android:strokeWidth="5.2"
+        android:pathData="M35,43 L25,54 L35,65"
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#F4F3EE"
+        android:strokeWidth="5.4"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
     <path
-        android:pathData="M56,63 L72,63"
+        android:pathData="M54,42.5 A11.5,11.5 0 1,0 54,65.5 A11.5,11.5 0 1,0 54,42.5 Z"
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#D97757"
+        android:strokeWidth="5.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M73,43 L83,54 L73,65"
+        android:fillColor="@android:color/transparent"
         android:strokeColor="#F4F3EE"
-        android:strokeWidth="5.2"
-        android:strokeLineCap="round" />
+        android:strokeWidth="5.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
 </vector>

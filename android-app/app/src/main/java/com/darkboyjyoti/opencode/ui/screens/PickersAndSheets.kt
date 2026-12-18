@@ -392,6 +392,9 @@ fun SessionDrawerContent(
             val otherFolderTree = remember(otherFolderSessions) { buildSessionTree(otherFolderSessions) }
 
             val drawerListState = rememberLazyListState()
+            LaunchedEffect(normActiveDir) {
+                drawerListState.scrollToItem(0)
+            }
             val showingRecentSection by remember(otherFolderSessions.size, normActiveDir) {
                 derivedStateOf {
                     if (normActiveDir.isBlank()) return@derivedStateOf true
@@ -657,7 +660,7 @@ fun SessionDrawerContent(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.FolderOpen,
-                            contentDescription = "Project folder",
+                            contentDescription = "Active workspace",
                             tint = colors.primary,
                             modifier = Modifier.size(18.dp),
                         )
@@ -672,7 +675,7 @@ fun SessionDrawerContent(
                         )
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = "Change folder",
+                            contentDescription = "Change workspace",
                             tint = colors.onSurfaceVariant,
                             modifier = Modifier.size(16.dp),
                         )
@@ -2092,9 +2095,9 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text("Open Folder", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
+                Text("Open Workspace", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
                 Text(
-                    text = "Chats & terminal automatically follow this folder",
+                    text = "Chats & terminal automatically follow this workspace",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.onSurfaceVariant,
                     maxLines = 1,
@@ -2367,7 +2370,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                             modifier = Modifier.weight(1f),
                         )
                         Button(
-                            onClick = { vm.startNewChatInFolder(customPath) },
+                            onClick = { vm.openFolder(customPath) },
                             enabled = customPath.isNotBlank(),
                             colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                             shape = RoundedCornerShape(14.dp),
@@ -2420,7 +2423,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                     uniqueRecents.forEach { (dir, pName) ->
                                         val isActive = dir.trimEnd('/', '\\').equals(state.activeWorkingDir.trimEnd('/', '\\'), ignoreCase = true)
                                         Surface(
-                                            onClick = { vm.startNewChatInFolder(dir) },
+                                            onClick = { vm.openFolder(dir) },
                                             color = if (isActive) colors.primaryContainer else colors.surfaceVariant,
                                             shape = RoundedCornerShape(12.dp),
                                             border = BorderStroke(
@@ -2547,9 +2550,9 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                             ) {
                                 Text(
                                     text = if (hiddenCount > 0 && !showHidden) {
-                                        "No visible subfolders here ($hiddenCount hidden). Tap Open This Folder below or show hidden."
+                                        "No visible subfolders here ($hiddenCount hidden). Tap Open Workspace below or show hidden."
                                     } else {
-                                        "No subfolders here. Tap Open This Folder below to use this directory."
+                                        "No subfolders here. Tap Open Workspace below to use this directory."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant,
@@ -2704,12 +2707,12 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                         )
                     }
                     Button(
-                        onClick = { vm.startNewChatInFolder(currentPath) },
+                        onClick = { vm.openFolder(currentPath) },
                         enabled = currentPath.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                         shape = RoundedCornerShape(12.dp),
                     ) {
-                        Text("Open This Folder", maxLines = 1)
+                        Text("Open Workspace", maxLines = 1)
                     }
                 }
             }
