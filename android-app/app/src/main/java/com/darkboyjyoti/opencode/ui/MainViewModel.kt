@@ -3929,6 +3929,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+
+    suspend fun readLocalAssetBytes(filePath: String): Pair<ByteArray, String>? = withContext(Dispatchers.IO) {
+        val clean = filePath.trim()
+        if (clean.isBlank()) return@withContext null
+        val displayName = clean.substringAfterLast('/').substringAfterLast('\\')
+        val mime = guessMimeType(displayName, fallbackBinary = true)
+        val maxAssetBytes = 8L * 1024L * 1024L
+        try {
+            val direct = tryResolveDirectLocalFile(clean)
+            if (direct != null && direct.exists() && direct.isFile && direct.canRead() && direct.length() <= maxAssetBytes) {
+                return@withContext direct.readBytes() to mime
+            }
+            val isWindows = clean.contains("\\")
+            val parentDir = if (isWindows) clean.substringBeforeLast('\\', "") else clean.substringBeforeLast('/', "")
+            val safePosix = clean.replace("'", "'\\''")
+            val sizeCmd = if (isWindows) {
+                "powershell -NoProfile -Command \"(Get-Item -LiteralPath '${clean.replace("'", "''")}').Length\""
+            } else {
+                "wc -c < '$safePosix' | tr -d ' \n\r'"
+            }
+            val (sizeOk, sizeOut, _) = runShellWithOutput(parentDir, sizeCmd, timeoutMs = 10_000L)
+            if (!sizeOk) return@withContext null
+            val sz = sizeOut.trim().toLongOrNull() ?: return@withContext null
+            if (sz <= 0L || sz > maxAssetBytes) return@withContext null
+            val b64Cmd = if (isWindows) {
+                "powershell -NoProfile -Command \"[Convert]::ToBase64String([IO.File]::ReadAllBytes('${clean.replace("'", "''")}'))\""
+            } else {
+                "base64 < '$safePosix' | tr -d '\n\r '"
+            }
+            val (ok, out, _) = runShellWithOutput(parentDir, b64Cmd, timeoutMs = 20_000L)
+            if (!ok) return@withContext null
+            val cleanB64 = out.replace(Regex("\\s+"), "")
+            if (cleanB64.isEmpty()) return@withContext null
+            Base64.decode(cleanB64, Base64.DEFAULT) to mime
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun openFileInBrowser(
         filePath: String,
         fileName: String,
