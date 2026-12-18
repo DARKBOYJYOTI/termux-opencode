@@ -162,16 +162,10 @@ object HeroGreetingManager {
     /**
      * Privacy-safe automatic user name detection (zero hardcoding, zero Android permissions):
      * 1. Explicit Settings Display Name override
-     * 2. Auto-parsed from MemoryManager USER.md
-     * 3. Silent fallback from Debian rootfs /root/.gitconfig [user] name
+     * 2. Silent fallback from Debian rootfs /root/.gitconfig [user] name
      */
     fun detectUserName(context: Context, settingsDisplayName: String = ""): String? {
         sanitizeName(settingsDisplayName)?.let { return it }
-
-        val userProfile = MemoryManager.userProfile.value
-        if (userProfile.isNotBlank()) {
-            extractNameFromUserMd(userProfile)?.let { return it }
-        }
 
         extractNameFromGitConfig(context)?.let { return it }
         return null

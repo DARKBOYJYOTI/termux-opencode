@@ -130,7 +130,7 @@ fun SkillsScreen(
                         .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
                 )
 
-                if (state.isRefreshingSkills) {
+                if (state.isRefreshingSkills && state.skills.isEmpty()) {
                     SkeletonCardList(count = 5, modifier = Modifier.weight(1f))
                 } else if (filteredSkills.isEmpty()) {
                     Column(

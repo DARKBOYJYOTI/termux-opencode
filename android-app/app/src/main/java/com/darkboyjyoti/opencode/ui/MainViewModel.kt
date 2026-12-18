@@ -259,9 +259,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var fallbackPollJob: Job? = null
     private var oauthPollJob: Job? = null
     private var btwJob: Job? = null
+    private var mcpRefreshJob: Job? = null
+    private var skillsRefreshJob: Job? = null
+    private var coldStartMetadataRetryJob: Job? = null
     private val ptySockets = mutableMapOf<String, okhttp3.WebSocket>()
-    private val localBridgeServer = com.darkboyjyoti.opencode.data.TermuxBridgeServer(application)
-    @Volatile private var bridgeToolsSyncedPort: Int = 0
     @Volatile private var prefsLoaded: Boolean = false
     private val prefsReady = kotlinx.coroutines.CompletableDeferred<Unit>()
     @Volatile private var lastSseEventMs: Long = 0L
@@ -447,30 +448,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     getApplication(),
                     wakeLock = s.wakeLockEnabled,
                 )
-            }
-
-            launch {
-                com.darkboyjyoti.opencode.data.MemoryManager.init(getApplication())
-                com.darkboyjyoti.opencode.data.SchedulerManager.init(getApplication())
-                runCatching { localBridgeServer.start() }
-                syncBridgeToolsIfReady()
-                var lastRootSid: String? = null
-                _state.collect { st ->
-                    val rootSid = st.currentSession?.let { s -> s.parentID?.takeIf { it.isNotBlank() } ?: s.id }
-                    if (rootSid != lastRootSid) {
-                        lastRootSid = rootSid
-                        com.darkboyjyoti.opencode.data.MemoryManager.setActiveSessionId(rootSid)
-                    }
-                }
-            }
-            launch {
-                while (true) {
-                    runCatching {
-                        val activeApi = if (_state.value.connection == ConnectionState.CONNECTED) api else null
-                        com.darkboyjyoti.opencode.data.SchedulerManager.tick(getApplication(), activeApi)
-                    }
-                    delay(15_000L)
-                }
             }
 
             launch {
@@ -695,20 +672,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 hasTermuxPermission = hasPerm,
             )
         }
-        if (installed && hasPerm) {
-            syncBridgeToolsIfReady()
-        }
-    }
-
-    private fun syncBridgeToolsIfReady() {
-        val ctx = getApplication<Application>()
-        if (!TermuxBridge.isTermuxInstalled(ctx) || !TermuxBridge.hasRunCommandPermission(ctx)) return
-        val port = localBridgeServer.port
-        val url = localBridgeServer.baseUrl
-        if (port <= 0 || url.isBlank()) return
-        if (bridgeToolsSyncedPort == port) return
-        bridgeToolsSyncedPort = port
-        TermuxBridge.syncBridgeTools(ctx, url, localBridgeServer.token)
     }
 
     private val primaryTabScreens = setOf(
@@ -800,7 +763,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun refreshAgentsAndModels() {
         viewModelScope.launch {
-            val dir = _state.value.settings.workingDirectory
+            val dir = effectiveDir()
             val fetchedAgents = runCatching { api.listAgents(dir) }.getOrDefault(emptyList())
                 .filter { !it.hidden }
             val fallbackAgents = listOf(
@@ -1026,15 +989,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val isTermuxLocal = activeSrv?.isTermuxLocal == true ||
                         com.darkboyjyoti.opencode.data.isLocalhostUrl(s.serverUrl)
                     if (autoStartIfDown && isTermuxLocal && _state.value.termuxInstalled && _state.value.hasTermuxPermission && s.serverPassword.isNotBlank()) {
-                        syncBridgeToolsIfReady()
                         TermuxBridge.startOpenCodeServer(
                             getApplication(),
                             s.serverPort,
                             s.serverPassword,
                             s.workingDirectory,
                             s.bindHost,
-                            bridgeUrl = localBridgeServer.baseUrl,
-                            bridgeToken = localBridgeServer.token,
                         )
                         var lastErr: String = probe.message
                         repeat(15) {
@@ -1118,15 +1078,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val port = localSrv?.let { com.darkboyjyoti.opencode.data.extractPortFromUrl(it.url) } ?: s.serverPort
         val dir = localSrv?.workingDirectory?.ifBlank { s.workingDirectory } ?: s.workingDirectory
         val bindHost = overrideBindHost ?: s.bindHost
-        syncBridgeToolsIfReady()
         TermuxBridge.startOpenCodeServer(
             ctx,
             port,
             pass,
             dir,
             bindHost,
-            bridgeUrl = localBridgeServer.baseUrl,
-            bridgeToken = localBridgeServer.token,
         )
             .onSuccess {
                 feedback.hapticConfirm(s.hapticFeedback)
@@ -1277,7 +1234,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun refreshAllMetadata() = coroutineScope {
-        val dir = _state.value.settings.workingDirectory
+        val dir = effectiveDir()
         val sessionsDef = async { runCatching { api.listSessions() }.getOrDefault(emptyList()) }
         val activeDef = async { runCatching { api.getActiveSessionIds() }.getOrDefault(emptySet()) }
         val agentsDef = async { runCatching { api.listAgents(dir) }.getOrDefault(emptyList()) }
@@ -1354,6 +1311,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 delay(1500)
                 refreshSessionsOnly()
+            }
+        }
+        // On cold server start, /global/health returns 200 before plugins/custom agents/skills/MCPs
+        // finish registering. Silently re-check shortly after connect so all agents & tools appear
+        // on the very first start without needing an app restart.
+        val needsColdStartRetry = fetchedAgents.size <= 2 || _state.value.skills.isEmpty() || _state.value.mcpServers.isEmpty()
+        if (needsColdStartRetry) {
+            coldStartMetadataRetryJob?.cancel()
+            coldStartMetadataRetryJob = viewModelScope.launch {
+                for (waitMs in listOf(1_500L, 3_000L)) {
+                    delay(waitMs)
+                    if (_state.value.connection != ConnectionState.CONNECTED) break
+                    val retryDir = effectiveDir()
+                    val retryAgents = runCatching { api.listAgents(retryDir) }.getOrDefault(emptyList())
+                        .filter { !it.hidden }
+                    val retrySkills = if (_state.value.skills.isEmpty()) {
+                        runCatching { api.listSkills(retryDir) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    val retryCmds = if (_state.value.serverCommands.isEmpty()) {
+                        runCatching { api.listCommands(retryDir) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    val retryMcps = if (_state.value.mcpServers.isEmpty()) {
+                        runCatching { api.listMcpServers(retryDir) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    val retryMcpRes = if (retryMcps.isNotEmpty() && _state.value.mcpResources.isEmpty()) {
+                        runCatching { api.listMcpResources(retryDir) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    _state.update { st ->
+                        st.copy(
+                            agents = if (retryAgents.size > st.agents.size || (st.agents.size <= 2 && retryAgents.isNotEmpty())) retryAgents else st.agents,
+                            skills = if (st.skills.isEmpty() && retrySkills.isNotEmpty()) retrySkills else st.skills,
+                            serverCommands = if (st.serverCommands.isEmpty() && retryCmds.isNotEmpty()) retryCmds else st.serverCommands,
+                            mcpServers = if (st.mcpServers.isEmpty() && retryMcps.isNotEmpty()) retryMcps else st.mcpServers,
+                            mcpResources = if (st.mcpResources.isEmpty() && retryMcpRes.isNotEmpty()) retryMcpRes else st.mcpResources,
+                        )
+                    }
+                    if (_state.value.agents.size > 2 && _state.value.skills.isNotEmpty() && _state.value.mcpServers.isNotEmpty()) {
+                        break
+                    }
+                }
             }
         }
     }
@@ -1645,8 +1642,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     scheduleMessageRefresh(currentId)
                 }
             }
-            "mcp.status.changed" -> refreshMcps()
-            "skill.updated", "command.updated" -> refreshSkillsAndCommands()
+            "mcp.status.changed" -> refreshMcps(silent = true)
+            "skill.updated", "command.updated" -> refreshSkillsAndCommands(silent = true)
             "agent.updated", "model.updated", "provider.updated" -> refreshAgentsAndModels()
             "integration.updated", "credential.updated" -> refreshOpenCodeSettings()
         }
@@ -2128,14 +2125,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ?: return serverMsgs
         if (!isSessionActive) return serverMsgs
 
-        val localNorm = com.darkboyjyoti.opencode.data.MemoryManager.stripMemoryBlock(localUser.text).trim()
+        val localNorm = localUser.text.trim()
         val serverUserCount = serverMsgs.count { it.type == "user" }
         val currentUserCount = currentMsgs.count { it.type == "user" }
         if (serverUserCount >= currentUserCount) return serverMsgs
 
         val alreadyPersisted = serverMsgs.takeLast(6).any { m ->
             if (m.type != "user") return@any false
-            val norm = com.darkboyjyoti.opencode.data.MemoryManager.stripMemoryBlock(m.text).trim()
+            val norm = m.text.trim()
             norm == localNorm || (localNorm.isNotEmpty() && norm.endsWith(localNorm))
         }
         if (alreadyPersisted) return serverMsgs
@@ -2290,17 +2287,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (sseJob?.isActive != true) {
                 startSseLoop()
             }
-            val hadSessionBefore = _state.value.currentSession != null
             val session = ensureActiveSession() ?: run {
                 _state.update { it.copy(pendingComposerInsert = text) }
                 return@launch
             }
-            val rootSessionId = session.parentID?.takeIf { it.isNotBlank() } ?: session.id
-            if (!hadSessionBefore) {
-                com.darkboyjyoti.opencode.data.MemoryManager.bindNewChatPreferenceToSession(getApplication(), rootSessionId)
-            }
-            com.darkboyjyoti.opencode.data.MemoryManager.setActiveSessionId(rootSessionId)
-            val memoryPrefix = com.darkboyjyoti.opencode.data.MemoryManager.buildTurnOneInjection(getApplication(), rootSessionId)
             pendingStreamClear = false
             pendingMarkIdleSessionId = null
             clearDraft(draftKeyBefore)
@@ -2309,7 +2299,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             feedback.hapticTick(_state.value.settings.hapticFeedback)
             feedback.playSendPop(_state.value.settings.soundFeedback)
             val promptText = text.ifBlank { "Please inspect the attached file(s)." }
-            val payloadText = if (memoryPrefix != null) memoryPrefix + promptText else promptText
             val optimistic = ChatMessage(
                 id = "local_${System.currentTimeMillis()}",
                 type = "user",
@@ -2327,11 +2316,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             _userSubmitNonce.value = _userSubmitNonce.value + 1
-            runCatching { api.sendPrompt(session.id, payloadText, attachments) }
+            runCatching { api.sendPrompt(session.id, promptText, attachments) }
                 .onSuccess {
-                    if (memoryPrefix != null) {
-                        com.darkboyjyoti.opencode.data.MemoryManager.markInjected(getApplication(), rootSessionId)
-                    }
                     _state.update { it.copy(isSending = false, activeSessionIds = it.activeSessionIds + session.id) }
                     startActivePollingFallback(session.id)
                 }
@@ -2736,26 +2722,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshMcps() {
-        viewModelScope.launch {
-            val startedAt = System.currentTimeMillis()
-            _state.update { it.copy(isRefreshingMcps = true) }
+    fun refreshMcps(silent: Boolean = false) {
+        mcpRefreshJob?.cancel()
+        mcpRefreshJob = viewModelScope.launch {
+            if (!silent) _state.update { it.copy(isRefreshingMcps = true) }
             try {
                 val dir = effectiveDir()
                 val list = runCatching { api.listMcpServers(dir) }.getOrDefault(emptyList())
                 val res = runCatching { api.listMcpResources(dir) }.getOrDefault(emptyList())
-                val remaining = 1_000L - (System.currentTimeMillis() - startedAt)
-                if (remaining > 0L) delay(remaining)
                 _state.update { it.copy(mcpServers = list, mcpResources = res) }
             } finally {
-                _state.update { it.copy(isRefreshingMcps = false) }
+                if (!silent) _state.update { it.copy(isRefreshingMcps = false) }
             }
         }
     }
 
     fun toggleMcp(server: McpServerInfo) {
         viewModelScope.launch {
-            val dir = _state.value.settings.workingDirectory
+            val dir = effectiveDir()
             val isConnected = server.status.status == "connected"
             runCatching {
                 if (isConnected) api.disconnectMcp(server.name, dir)
@@ -2764,7 +2748,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 feedback.hapticTick(_state.value.settings.hapticFeedback)
                 _state.update { it.copy(toastMessage = if (isConnected) "Disconnected ${server.name}" else "Connecting ${server.name}...") }
                 delay(400)
-                refreshMcps()
+                refreshMcps(silent = true)
             }.onFailure { e ->
                 _state.update { it.copy(errorMessage = "MCP error: ${e.message}") }
             }
@@ -2773,13 +2757,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addMcp(name: String, isRemote: Boolean, target: String) {
         viewModelScope.launch {
-            val dir = _state.value.settings.workingDirectory
+            val dir = effectiveDir()
             runCatching {
                 if (isRemote) api.addRemoteMcp(name.trim(), target.trim(), dir)
                 else api.addLocalMcp(name.trim(), target.trim().split(Regex("\\s+")).filter { it.isNotBlank() }, dir)
             }.onSuccess {
                 _state.update { it.copy(toastMessage = "Added MCP: $name") }
-                refreshMcps()
+                refreshMcps(silent = true)
             }.onFailure { e ->
                 _state.update { it.copy(errorMessage = "Add MCP failed: ${e.message}") }
             }
@@ -2788,29 +2772,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeMcp(name: String) {
         viewModelScope.launch {
-            val dir = _state.value.settings.workingDirectory
+            val dir = effectiveDir()
             runCatching { api.removeMcp(name, dir) }
                 .onSuccess {
                     _state.update { it.copy(toastMessage = "Removed MCP: $name") }
-                    refreshMcps()
+                    refreshMcps(silent = true)
                 }
                 .onFailure { e -> _state.update { it.copy(errorMessage = e.message) } }
         }
     }
 
-    fun refreshSkillsAndCommands() {
-        viewModelScope.launch {
-            val startedAt = System.currentTimeMillis()
-            _state.update { it.copy(isRefreshingSkills = true) }
+    fun refreshSkillsAndCommands(silent: Boolean = false) {
+        skillsRefreshJob?.cancel()
+        skillsRefreshJob = viewModelScope.launch {
+            if (!silent) _state.update { it.copy(isRefreshingSkills = true) }
             try {
                 val dir = effectiveDir()
                 val skills = runCatching { api.listSkills(dir) }.getOrDefault(emptyList())
                 val cmds = runCatching { api.listCommands(dir) }.getOrDefault(emptyList())
-                val remaining = 1_000L - (System.currentTimeMillis() - startedAt)
-                if (remaining > 0L) delay(remaining)
                 _state.update { it.copy(skills = skills, serverCommands = cmds) }
             } finally {
-                _state.update { it.copy(isRefreshingSkills = false) }
+                if (!silent) _state.update { it.copy(isRefreshingSkills = false) }
             }
         }
     }
@@ -3879,7 +3861,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
-        runCatching { localBridgeServer.stop() }
         ptySockets.values.forEach { runCatching { it.close(1000, "cleared") } }
         ptySockets.clear()
     }

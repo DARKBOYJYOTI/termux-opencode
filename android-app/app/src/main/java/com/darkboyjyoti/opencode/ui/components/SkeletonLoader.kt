@@ -67,11 +67,11 @@ fun SkeletonCardList(
     val colors = MaterialTheme.colorScheme
     val transition = rememberInfiniteTransition(label = "skeleton_shimmer")
     val shimmerX by transition.animateFloat(
-        initialValue = -300f,
-        targetValue = 900f,
+        initialValue = -250f,
+        targetValue = 950f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1150, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
+            animation = tween(durationMillis = 1400, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
         ),
         label = "shimmer_x",
     )

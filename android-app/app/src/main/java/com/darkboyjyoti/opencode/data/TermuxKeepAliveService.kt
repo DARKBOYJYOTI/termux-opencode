@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Lightweight persistent Foreground Service (`specialUse`) for OpenCode Termux.
- * Keeps the app process, live SSE chat streams, SchedulerManager, and TermuxBridgeServer
+ * Keeps the app process and live SSE chat streams
  * alive when minimized, with an optional CPU PARTIAL_WAKE_LOCK + WifiLock toggle.
  */
 class TermuxKeepAliveService : Service() {

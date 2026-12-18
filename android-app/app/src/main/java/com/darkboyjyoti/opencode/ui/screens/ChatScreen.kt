@@ -868,28 +868,6 @@ fun ChatScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val globalMemOn by com.darkboyjyoti.opencode.data.MemoryManager.globalEnabled.collectAsStateWithLifecycle()
-                val disabledMemSessions by com.darkboyjyoti.opencode.data.MemoryManager.disabledSessionIds.collectAsStateWithLifecycle()
-                val newChatMemOn by com.darkboyjyoti.opencode.data.MemoryManager.newChatMemoryEnabled.collectAsStateWithLifecycle()
-                val activeRootSid = state.currentSession?.let { s -> s.parentID?.takeIf { it.isNotBlank() } ?: s.id }
-                val sessionMemOn = globalMemOn && (if (activeRootSid == null) newChatMemOn else activeRootSid !in disabledMemSessions)
-                CircularChromeButton(
-                    onClick = {
-                        if (!globalMemOn) {
-                            vm.showToast("Memory is OFF in Settings > Memory & Automation")
-                        } else {
-                            val nextOn = com.darkboyjyoti.opencode.data.MemoryManager.toggleSessionMemory(context, activeRootSid)
-                            vm.showToast(if (nextOn) "Memory ON for this chat" else "Memory OFF for this chat (incognito)")
-                        }
-                    },
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Psychology,
-                        contentDescription = if (sessionMemOn) "Disable memory for this chat" else "Enable memory for this chat",
-                        tint = if (sessionMemOn) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
                 CircularChromeButton(
                     onClick = {
                         val next = !autoSpeakEnabled
@@ -914,7 +892,6 @@ fun ChatScreen(
                     onClick = {
                         if (canNew) {
                             com.darkboyjyoti.opencode.data.EdgeTtsManager.resetAutoSpeakForNewChat()
-                            com.darkboyjyoti.opencode.data.MemoryManager.resetNewChatMemoryToggle()
                             vm.startFreshBlankChat()
                         }
                     },
@@ -1249,7 +1226,6 @@ fun ChatScreen(
                                                         displayMessages.subList(0, row.msgIndex)
                                                             .lastOrNull { it.type == "user" }
                                                             ?.text
-                                                            ?.let { com.darkboyjyoti.opencode.data.MemoryManager.stripMemoryBlock(it) }
                                                             ?.takeIf { it.isNotBlank() }
                                                     } else null
                                                 }
@@ -1339,7 +1315,6 @@ fun ChatScreen(
                                                         displayMessages.subList(0, row.msgIndex)
                                                             .lastOrNull { it.type == "user" }
                                                             ?.text
-                                                            ?.let { com.darkboyjyoti.opencode.data.MemoryManager.stripMemoryBlock(it) }
                                                             ?.takeIf { it.isNotBlank() }
                                                     } else null
                                                 }
@@ -3953,9 +3928,7 @@ private fun MessageItem(
             }
 
             val clipboard = LocalClipboardManager.current
-            val cleanUserText = remember(msg.text) {
-                com.darkboyjyoti.opencode.data.MemoryManager.stripMemoryBlock(msg.text)
-            }
+            val cleanUserText = msg.text
             val isLong = remember(cleanUserText) {
                 cleanUserText.length > 220 || cleanUserText.count { it == '\n' } >= 4
             }

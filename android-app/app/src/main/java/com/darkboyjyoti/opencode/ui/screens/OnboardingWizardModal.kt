@@ -72,6 +72,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.darkboyjyoti.opencode.data.TermuxBridge
@@ -137,62 +138,77 @@ fun OnboardingWizardModal(
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
-            // Top bar with Back / Close + animated step progress
+            // Top bar with symmetric Back / Close slots + centered animated step progress
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (canGoBack) {
-                    IconButton(
-                        onClick = {
-                            keyboard?.hide()
-                            vm.setSetupStep(SetupStep.CHOOSE_MODE)
-                        },
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = colors.onSurface,
-                        )
+                Box(
+                    modifier = Modifier.size(40.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (canGoBack) {
+                        IconButton(
+                            onClick = {
+                                keyboard?.hide()
+                                vm.setSetupStep(SetupStep.CHOOSE_MODE)
+                            },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back",
+                                tint = colors.onSurface,
+                            )
+                        }
                     }
-                } else {
-                    Spacer(Modifier.width(4.dp))
                 }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     Text(
                         text = stepLabel,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.primary,
+                        textAlign = TextAlign.Center,
                     )
                     LinearProgressIndicator(
                         progress = { animatedProgress },
                         color = colors.primary,
                         trackColor = colors.surfaceVariant,
                         strokeCap = StrokeCap.Round,
+                        gapSize = 0.dp,
+                        drawStopIndicator = {},
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(6.dp)
                             .clip(RoundedCornerShape(99.dp)),
                     )
                 }
-                if (canDismissCompletely) {
-                    IconButton(
-                        onClick = {
-                            keyboard?.hide()
-                            vm.setSetupStep(SetupStep.NONE)
-                        },
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close",
-                            tint = colors.onSurfaceVariant,
-                        )
+                Box(
+                    modifier = Modifier.size(40.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (canDismissCompletely) {
+                        IconButton(
+                            onClick = {
+                                keyboard?.hide()
+                                vm.setSetupStep(SetupStep.NONE)
+                            },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = colors.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
@@ -264,29 +280,12 @@ fun OnboardingWizardModal(
                                         Icon(Icons.Rounded.Terminal, null, tint = colors.primary, modifier = Modifier.size(24.dp))
                                     }
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Text(
-                                                "Termux (This Device)",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = colors.onSurface,
-                                            )
-                                            Surface(
-                                                color = colors.primaryContainer,
-                                                shape = RoundedCornerShape(99.dp),
-                                            ) {
-                                                Text(
-                                                    text = "Recommended",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = colors.primary,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                                )
-                                            }
-                                        }
+                                        Text(
+                                            "Termux (This Device)",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.onSurface,
+                                        )
                                         Text(
                                             "Auto-check permissions, enable Termux external apps if needed, install OpenCode & connect.",
                                             style = MaterialTheme.typography.bodySmall,
