@@ -1594,6 +1594,19 @@ fun ChatScreen(
                         }
                     }
 
+                    var mentionTab by remember { mutableStateOf(0) } // 0 = All, 1 = Skills, 2 = MCP
+                    LaunchedEffect(showSkillMenu) {
+                        if (!showSkillMenu) mentionTab = 0
+                    }
+                    val effectiveMentionTab = when {
+                        mentionTab == 1 && filteredSkills.isEmpty() -> 0
+                        mentionTab == 2 && filteredConnectedMcps.isEmpty() -> 0
+                        else -> mentionTab
+                    }
+                    val showSkillsSection = filteredSkills.isNotEmpty() && (effectiveMentionTab == 0 || effectiveMentionTab == 1)
+                    val showMcpSection = filteredConnectedMcps.isNotEmpty() && (effectiveMentionTab == 0 || effectiveMentionTab == 2)
+                    val showMentionTabs = filteredSkills.isNotEmpty() && filteredConnectedMcps.isNotEmpty()
+
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showSkillMenu && (filteredSkills.isNotEmpty() || filteredConnectedMcps.isNotEmpty()),
                         enter = fadeIn(tween(130)) + expandVertically(tween(160), expandFrom = Alignment.Bottom),
@@ -1611,112 +1624,91 @@ fun ChatScreen(
                                 .fillMaxWidth()
                                 .border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
                         ) {
-                            LazyColumn(
-                                modifier = Modifier.heightIn(max = 260.dp),
-                                contentPadding = PaddingValues(vertical = 6.dp),
-                            ) {
-                                if (filteredSkills.isNotEmpty()) {
-                                    item(key = "mention_hdr_skills") {
-                                        Text(
-                                            text = "SKILLS",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                if (showMentionTabs) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        val tabs = listOf(
+                                            Triple(0, "All", filteredSkills.size + filteredConnectedMcps.size),
+                                            Triple(1, "Skills", filteredSkills.size),
+                                            Triple(2, "MCP", filteredConnectedMcps.size),
                                         )
-                                    }
-                                    items(filteredSkills, key = { "skill_${it.id}" }) { skill ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    val match = skillMentionMatch
-                                                    if (match != null) {
-                                                        val atIdx = inputText.lastIndexOf('@')
-                                                        val prefix = if (atIdx >= 0) inputText.substring(0, atIdx) else inputText
-                                                        textFieldState.setTextAndPlaceCursorAtEnd("$prefix@${skill.name} ")
-                                                    }
-                                                }
-                                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "@${skill.name}",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = colors.primary,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                                if (!skill.description.isNullOrBlank()) {
-                                                    Text(
-                                                        text = skill.description,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = colors.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
+                                        tabs.forEach { (tabIdx, label, count) ->
+                                            val selected = effectiveMentionTab == tabIdx
+                                            val accent = when (tabIdx) {
+                                                1 -> VioletSkill
+                                                2 -> EmeraldOk
+                                                else -> colors.primary
                                             }
-                                            Text("Skill", style = MaterialTheme.typography.labelSmall, color = VioletSkill)
+                                            Surface(
+                                                color = if (selected) accent.copy(alpha = 0.16f) else colors.surface,
+                                                shape = RoundedCornerShape(12.dp),
+                                                border = androidx.compose.foundation.BorderStroke(
+                                                    width = if (selected) 1.dp else 0.75.dp,
+                                                    color = if (selected) accent else colors.outline.copy(alpha = 0.6f),
+                                                ),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clickable { mentionTab = tabIdx },
+                                            ) {
+                                                Text(
+                                                    text = "$label ($count)",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (selected) accent else colors.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                )
+                                            }
                                         }
                                     }
+                                    HorizontalDivider(color = colors.outline.copy(alpha = 0.45f))
                                 }
-                                if (filteredConnectedMcps.isNotEmpty()) {
-                                    if (filteredSkills.isNotEmpty()) {
-                                        item(key = "mention_div_mcp") {
-                                            HorizontalDivider(
-                                                color = colors.outline.copy(alpha = 0.6f),
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                LazyColumn(
+                                    modifier = Modifier.heightIn(max = 260.dp),
+                                    contentPadding = PaddingValues(vertical = 6.dp),
+                                ) {
+                                    if (showSkillsSection) {
+                                        item(key = "mention_hdr_skills") {
+                                            Text(
+                                                text = "SKILLS",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
                                             )
                                         }
-                                    }
-                                    item(key = "mention_hdr_mcp") {
-                                        Text(
-                                            text = "MCP",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
-                                        )
-                                    }
-                                    items(filteredConnectedMcps, key = { "mcp_${it.name}" }) { mcp ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    val match = skillMentionMatch
-                                                    if (match != null) {
-                                                        val atIdx = inputText.lastIndexOf('@')
-                                                        val prefix = if (atIdx >= 0) inputText.substring(0, atIdx) else inputText
-                                                        textFieldState.setTextAndPlaceCursorAtEnd("$prefix@${mcp.name} ")
-                                                    }
-                                                }
-                                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                        ) {
+                                        items(filteredSkills, key = { "skill_${it.id}" }) { skill ->
                                             Row(
-                                                modifier = Modifier.weight(1f),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        val match = skillMentionMatch
+                                                        if (match != null) {
+                                                            val atIdx = inputText.lastIndexOf('@')
+                                                            val prefix = if (atIdx >= 0) inputText.substring(0, atIdx) else inputText
+                                                            textFieldState.setTextAndPlaceCursorAtEnd("$prefix@${skill.name} ")
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 14.dp, vertical = 10.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
                                             ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(7.dp)
-                                                        .clip(CircleShape)
-                                                        .background(EmeraldOk),
-                                                )
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
-                                                        text = "@${mcp.name}",
+                                                        text = "@${skill.name}",
                                                         style = MaterialTheme.typography.labelMedium,
-                                                        color = EmeraldOk,
+                                                        color = colors.primary,
                                                         fontWeight = FontWeight.SemiBold,
                                                     )
-                                                    if (!mcp.title.isNullOrBlank() && !mcp.title.equals(mcp.name, ignoreCase = true)) {
+                                                    if (!skill.description.isNullOrBlank()) {
                                                         Text(
-                                                            text = mcp.title,
+                                                            text = skill.description,
                                                             style = MaterialTheme.typography.bodySmall,
                                                             color = colors.onSurfaceVariant,
                                                             maxLines = 1,
@@ -1724,8 +1716,75 @@ fun ChatScreen(
                                                         )
                                                     }
                                                 }
+                                                Text("Skill", style = MaterialTheme.typography.labelSmall, color = VioletSkill)
                                             }
-                                            Text("MCP", style = MaterialTheme.typography.labelSmall, color = EmeraldOk)
+                                        }
+                                    }
+                                    if (showMcpSection) {
+                                        if (showSkillsSection) {
+                                            item(key = "mention_div_mcp") {
+                                                HorizontalDivider(
+                                                    color = colors.outline.copy(alpha = 0.6f),
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                                )
+                                            }
+                                        }
+                                        item(key = "mention_hdr_mcp") {
+                                            Text(
+                                                text = "MCP",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+                                            )
+                                        }
+                                        items(filteredConnectedMcps, key = { "mcp_${it.name}" }) { mcp ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        val match = skillMentionMatch
+                                                        if (match != null) {
+                                                            val atIdx = inputText.lastIndexOf('@')
+                                                            val prefix = if (atIdx >= 0) inputText.substring(0, atIdx) else inputText
+                                                            textFieldState.setTextAndPlaceCursorAtEnd("$prefix@${mcp.name} ")
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(7.dp)
+                                                            .clip(CircleShape)
+                                                            .background(EmeraldOk),
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = "@${mcp.name}",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = EmeraldOk,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                        )
+                                                        if (!mcp.title.isNullOrBlank() && !mcp.title.equals(mcp.name, ignoreCase = true)) {
+                                                            Text(
+                                                                text = mcp.title,
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = colors.onSurfaceVariant,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Text("MCP", style = MaterialTheme.typography.labelSmall, color = EmeraldOk)
+                                            }
                                         }
                                     }
                                 }
@@ -2084,66 +2143,143 @@ fun ChatScreen(
                 }
 
                 AnimatedVisibility(
-                    visible = state.connection == ConnectionState.CONNECTED && orderedAgents.isNotEmpty(),
+                    visible = state.connection == ConnectionState.CONNECTED,
                     enter = fadeIn(tween(150)) + expandVertically(tween(180)),
                     exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
                 ) {
                     val activeAgentId = state.currentSession?.agent ?: "build"
-                    androidx.compose.foundation.layout.BoxWithConstraints(
-                        modifier = Modifier.fillMaxWidth(),
+                    val isSlashActive = inputText.startsWith("/") && !inputText.contains(" ")
+                    val activeMentionMatch = if (isSlashActive) null else SKILL_MENTION_REGEX.find(inputText)
+                    val isMentionActive = activeMentionMatch != null
+                    val quickPillShape = RoundedCornerShape(16.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, top = 4.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .horizontalScroll(rememberScrollState())
-                                .widthIn(min = maxWidth)
-                                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Surface(
+                            onClick = {
+                                if (isSlashActive) {
+                                    textFieldState.setTextAndPlaceCursorAtEnd("")
+                                } else {
+                                    textFieldState.setTextAndPlaceCursorAtEnd("/")
+                                    composerFocusRequester.requestFocus()
+                                    keyboardController?.show()
+                                }
+                            },
+                            color = if (isSlashActive) colors.primary.copy(alpha = 0.16f) else colors.surfaceVariant,
+                            shape = quickPillShape,
+                            border = androidx.compose.foundation.BorderStroke(
+                                width = if (isSlashActive) 1.2.dp else 1.dp,
+                                color = if (isSlashActive) colors.primary else colors.outline.copy(alpha = 0.7f),
+                            ),
                         ) {
-                        orderedAgents.forEach { agent ->
-                            val isSelected = agent.id == activeAgentId
-                            val agentColor = agentAccentColor(agent.id)
-                            val agentPillShape = RoundedCornerShape(16.dp)
-                            val agentHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-                            Surface(
-                                color = if (isSelected) agentColor.copy(alpha = 0.16f) else colors.surfaceVariant,
-                                shape = agentPillShape,
-                                border = androidx.compose.foundation.BorderStroke(
-                                    width = if (isSelected) 1.2.dp else 1.dp,
-                                    color = if (isSelected) agentColor else colors.outline.copy(alpha = 0.7f),
-                                ),
+                            Text(
+                                text = "/",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isSlashActive) colors.primary else colors.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                maxLines = 1,
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            onClick = {
+                                if (isMentionActive && activeMentionMatch != null) {
+                                    textFieldState.setTextAndPlaceCursorAtEnd(
+                                        inputText.substring(0, activeMentionMatch.range.first),
+                                    )
+                                } else {
+                                    val nextText = when {
+                                        isSlashActive -> "@"
+                                        inputText.isEmpty() || inputText.last().isWhitespace() -> "$inputText@"
+                                        else -> "$inputText @"
+                                    }
+                                    textFieldState.setTextAndPlaceCursorAtEnd(nextText)
+                                    composerFocusRequester.requestFocus()
+                                    keyboardController?.show()
+                                }
+                            },
+                            color = if (isMentionActive) colors.primary.copy(alpha = 0.16f) else colors.surfaceVariant,
+                            shape = quickPillShape,
+                            border = androidx.compose.foundation.BorderStroke(
+                                width = if (isMentionActive) 1.2.dp else 1.dp,
+                                color = if (isMentionActive) colors.primary else colors.outline.copy(alpha = 0.7f),
+                            ),
+                        ) {
+                            Text(
+                                text = "@",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isMentionActive) colors.primary else colors.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                maxLines = 1,
+                            )
+                        }
+                        if (orderedAgents.isNotEmpty()) {
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(16.dp)
+                                    .background(colors.outline.copy(alpha = 0.45f)),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(end = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .combinedClickable(
-                                            onClick = {
-                                                if (!isSelected) vm.selectAgent(agent)
-                                            },
-                                            onLongClick = {
-                                                agentHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                inspectedAgent = agent
-                                            },
-                                        )
-                                        .padding(horizontal = 11.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(if (isSelected) agentColor else agentColor.copy(alpha = 0.65f))
-                                    )
-                                    Text(
-                                        text = "@${agent.name.ifBlank { agent.id }}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (isSelected) agentColor else colors.onSurfaceVariant,
-                                        maxLines = 1,
-                                    )
+                                orderedAgents.forEach { agent ->
+                                    val isSelected = agent.id == activeAgentId
+                                    val agentColor = agentAccentColor(agent.id)
+                                    val agentPillShape = RoundedCornerShape(16.dp)
+                                    val agentHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+                                    Surface(
+                                        color = if (isSelected) agentColor.copy(alpha = 0.16f) else colors.surfaceVariant,
+                                        shape = agentPillShape,
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            width = if (isSelected) 1.2.dp else 1.dp,
+                                            color = if (isSelected) agentColor else colors.outline.copy(alpha = 0.7f),
+                                        ),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .combinedClickable(
+                                                    onClick = {
+                                                        if (!isSelected) vm.selectAgent(agent)
+                                                    },
+                                                    onLongClick = {
+                                                        agentHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        inspectedAgent = agent
+                                                    },
+                                                )
+                                                .padding(horizontal = 11.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (isSelected) agentColor else agentColor.copy(alpha = 0.65f))
+                                            )
+                                            Text(
+                                                text = "@${agent.name.ifBlank { agent.id }}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (isSelected) agentColor else colors.onSurfaceVariant,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                        }
                         }
                     }
                 }
