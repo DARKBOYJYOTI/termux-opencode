@@ -284,7 +284,12 @@ fun TerminalScreen(
 
     fun sendArrow(code: Char) {
         val mod = xtermModCode()
-        val seq = if (mod > 1) "\u001B[1;${mod}$code" else "\u001B[$code"
+        val appCursor = terminalViewRef?.mEmulator?.isCursorKeysApplicationMode == true
+        val seq = when {
+            mod > 1 -> "\u001B[1;${mod}$code"
+            appCursor -> "\u001BO$code"
+            else -> "\u001B[$code"
+        }
         consumeLatchedModifiers()
         vm.sendPtyInput(seq)
     }
@@ -630,9 +635,9 @@ fun TerminalScreen(
                             }
                             TermExtraKey("/", Modifier.weight(0.85f)) { sendKey("/") }
                             TermExtraKey("-", Modifier.weight(0.85f)) { sendKey("-") }
-                            TermExtraKey("HOME", Modifier.weight(1.05f)) { sendKey("\u001B[H") }
+                            TermExtraKey("HOME", Modifier.weight(1.05f)) { sendArrow('H') }
                             TermExtraKey("↑", Modifier.weight(0.9f)) { sendArrow('A') }
-                            TermExtraKey("END", Modifier.weight(1f)) { sendKey("\u001B[F") }
+                            TermExtraKey("END", Modifier.weight(1f)) { sendArrow('F') }
                             TermExtraKey("PGUP", Modifier.weight(1.05f)) { sendKey("\u001B[5~") }
                         }
                         Row(

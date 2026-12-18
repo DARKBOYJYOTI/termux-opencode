@@ -183,6 +183,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -2575,7 +2576,10 @@ fun ChatScreen(
 
                         BasicTextField(
                             state = textFieldState,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = colors.onSurface,
+                                fontFamily = FontFamily.Default,
+                            ),
                             cursorBrush = SolidColor(colors.primary),
                             keyboardOptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.Sentences,
@@ -2592,7 +2596,7 @@ fun ChatScreen(
                                     if (inputText.isEmpty()) {
                                         Text(
                                             text = if (isVoiceListening) "Listening..." else "Ask anything, type / or @...",
-                                            style = MaterialTheme.typography.bodyLarge,
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Default),
                                             color = if (isVoiceListening) colors.primary else colors.onSurfaceVariant,
                                         )
                                     }
