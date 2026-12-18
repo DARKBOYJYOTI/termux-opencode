@@ -7,12 +7,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,12 +79,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -93,7 +98,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darkboyjyoti.opencode.data.PermissionRequest
@@ -1979,13 +1989,15 @@ fun DiffViewerSheet(state: AppUiState, vm: MainViewModel) {
 @Composable
 fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
+    val parentKeyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     var showHidden by remember { mutableStateOf(false) }
     var showPathInput by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
     var menuExpandedPath by remember { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var renameInput by remember { mutableStateOf("") }
+    var renameInput by remember { mutableStateOf(TextFieldValue("")) }
     var deleteTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var customPath by remember(state.folderBrowsePath) { mutableStateOf(state.folderBrowsePath) }
 
@@ -2121,14 +2133,40 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
         if (showNewFolderDialog) {
             val cleanName = newFolderName.trim()
             val invalidName = cleanName.isBlank() || cleanName.contains("..") || cleanName.startsWith("/") || cleanName.startsWith("\\")
+            val newFolderFocus = remember { FocusRequester() }
+            val dismissNewFolder = {
+                parentKeyboard?.hide()
+                focusManager.clearFocus(force = true)
+                showNewFolderDialog = false
+            }
+            val submitNewFolder = {
+                if (!invalidName) {
+                    parentKeyboard?.hide()
+                    focusManager.clearFocus(force = true)
+                    vm.createFolderInBrowser(currentPath, cleanName)
+                    showNewFolderDialog = false
+                    newFolderName = ""
+                }
+            }
             AlertDialog(
-                onDismissRequest = { showNewFolderDialog = false },
+                onDismissRequest = dismissNewFolder,
                 shape = RoundedCornerShape(22.dp),
                 containerColor = colors.surface,
                 titleContentColor = colors.onSurface,
                 textContentColor = colors.onSurfaceVariant,
                 title = { Text("Create New Folder") },
                 text = {
+                    val dialogKeyboard = LocalSoftwareKeyboardController.current
+                    LaunchedEffect(Unit) {
+                        delay(120)
+                        runCatching { newFolderFocus.requestFocus() }
+                        dialogKeyboard?.show()
+                    }
+                    DisposableEffect(Unit) {
+                        onDispose {
+                            dialogKeyboard?.hide()
+                        }
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             text = "Inside: ${currentPath.ifBlank { "(server default)" }}",
@@ -2144,40 +2182,69 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                             placeholder = { Text("my-project") },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = {
+                                dialogKeyboard?.hide()
+                                submitNewFolder()
+                            }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(newFolderFocus),
                         )
                     }
                 },
                 confirmButton = {
                     Button(
-                        onClick = {
-                            vm.createFolderInBrowser(currentPath, cleanName)
-                            showNewFolderDialog = false
-                            newFolderName = ""
-                        },
+                        onClick = submitNewFolder,
                         enabled = !invalidName,
                         colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                         shape = RoundedCornerShape(12.dp),
                     ) { Text("Create") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel") }
+                    TextButton(onClick = dismissNewFolder) { Text("Cancel") }
                 },
             )
         }
 
         renameTarget?.let { (targetPath, oldName) ->
-            val cleanNew = renameInput.trim()
+            val cleanNew = renameInput.text.trim()
             val invalidRename = cleanNew.isBlank() || cleanNew == oldName ||
                 cleanNew.contains("..") || cleanNew.contains("/") || cleanNew.contains("\\")
+            val renameFocus = remember(targetPath) { FocusRequester() }
+            val dismissRename = {
+                parentKeyboard?.hide()
+                focusManager.clearFocus(force = true)
+                renameTarget = null
+            }
+            val submitRename = {
+                if (!invalidRename) {
+                    parentKeyboard?.hide()
+                    focusManager.clearFocus(force = true)
+                    vm.renameFolderInBrowser(currentPath, targetPath, cleanNew)
+                    renameTarget = null
+                    renameInput = TextFieldValue("")
+                }
+            }
             AlertDialog(
-                onDismissRequest = { renameTarget = null },
+                onDismissRequest = dismissRename,
                 shape = RoundedCornerShape(22.dp),
                 containerColor = colors.surface,
                 titleContentColor = colors.onSurface,
                 textContentColor = colors.onSurfaceVariant,
                 title = { Text("Rename Folder") },
                 text = {
+                    val dialogKeyboard = LocalSoftwareKeyboardController.current
+                    LaunchedEffect(targetPath) {
+                        delay(120)
+                        runCatching { renameFocus.requestFocus() }
+                        dialogKeyboard?.show()
+                    }
+                    DisposableEffect(targetPath) {
+                        onDispose {
+                            dialogKeyboard?.hide()
+                        }
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             text = "Current: $oldName",
@@ -2192,24 +2259,27 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                             label = { Text("New folder name") },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = {
+                                dialogKeyboard?.hide()
+                                submitRename()
+                            }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(renameFocus),
                         )
                     }
                 },
                 confirmButton = {
                     Button(
-                        onClick = {
-                            vm.renameFolderInBrowser(currentPath, targetPath, cleanNew)
-                            renameTarget = null
-                            renameInput = ""
-                        },
+                        onClick = submitRename,
                         enabled = !invalidRename,
                         colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                         shape = RoundedCornerShape(12.dp),
                     ) { Text("Rename") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+                    TextButton(onClick = dismissRename) { Text("Cancel") }
                 },
             )
         }
@@ -2342,10 +2412,9 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                             onClick = { vm.startNewChatInFolder(dir) },
                                             color = if (isActive) colors.primaryContainer else colors.surfaceVariant,
                                             shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.border(
+                                            border = BorderStroke(
                                                 1.dp,
                                                 if (isActive) colors.primary else colors.outline,
-                                                RoundedCornerShape(12.dp),
                                             ),
                                         ) {
                                             Row(
@@ -2406,10 +2475,9 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                                 onClick = { if (!isLast) vm.browseFolder(path) },
                                                 shape = RoundedCornerShape(8.dp),
                                                 color = if (isLast) colors.primaryContainer.copy(alpha = 0.75f) else colors.surfaceVariant.copy(alpha = 0.85f),
-                                                modifier = Modifier.border(
+                                                border = BorderStroke(
                                                     width = 1.dp,
                                                     color = if (isLast) colors.primary.copy(alpha = 0.55f) else colors.outline.copy(alpha = 0.55f),
-                                                    shape = RoundedCornerShape(8.dp),
                                                 ),
                                             ) {
                                                 Text(
@@ -2560,7 +2628,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                                 },
                                                 onClick = {
                                                     menuExpandedPath = null
-                                                    renameInput = label
+                                                    renameInput = TextFieldValue(label, selection = TextRange(label.length))
                                                     renameTarget = full to label
                                                 },
                                             )
