@@ -2159,15 +2159,6 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Surface(
-                            onClick = {
-                                if (isSlashActive) {
-                                    textFieldState.setTextAndPlaceCursorAtEnd("")
-                                } else {
-                                    textFieldState.setTextAndPlaceCursorAtEnd("/")
-                                    composerFocusRequester.requestFocus()
-                                    keyboardController?.show()
-                                }
-                            },
                             color = if (isSlashActive) colors.primary.copy(alpha = 0.16f) else colors.surfaceVariant,
                             shape = quickPillShape,
                             border = androidx.compose.foundation.BorderStroke(
@@ -2175,33 +2166,31 @@ fun ChatScreen(
                                 color = if (isSlashActive) colors.primary else colors.outline.copy(alpha = 0.7f),
                             ),
                         ) {
-                            Text(
-                                text = "/",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isSlashActive) colors.primary else colors.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                maxLines = 1,
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .clickable {
+                                        if (isSlashActive) {
+                                            textFieldState.setTextAndPlaceCursorAtEnd("")
+                                        } else {
+                                            textFieldState.setTextAndPlaceCursorAtEnd("/")
+                                            composerFocusRequester.requestFocus()
+                                            keyboardController?.show()
+                                        }
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "/",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isSlashActive) colors.primary else colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                         Spacer(Modifier.width(6.dp))
                         Surface(
-                            onClick = {
-                                if (isMentionActive && activeMentionMatch != null) {
-                                    textFieldState.setTextAndPlaceCursorAtEnd(
-                                        inputText.substring(0, activeMentionMatch.range.first),
-                                    )
-                                } else {
-                                    val nextText = when {
-                                        isSlashActive -> "@"
-                                        inputText.isEmpty() || inputText.last().isWhitespace() -> "$inputText@"
-                                        else -> "$inputText @"
-                                    }
-                                    textFieldState.setTextAndPlaceCursorAtEnd(nextText)
-                                    composerFocusRequester.requestFocus()
-                                    keyboardController?.show()
-                                }
-                            },
                             color = if (isMentionActive) colors.primary.copy(alpha = 0.16f) else colors.surfaceVariant,
                             shape = quickPillShape,
                             border = androidx.compose.foundation.BorderStroke(
@@ -2209,24 +2198,45 @@ fun ChatScreen(
                                 color = if (isMentionActive) colors.primary else colors.outline.copy(alpha = 0.7f),
                             ),
                         ) {
-                            Text(
-                                text = "@",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isMentionActive) colors.primary else colors.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                maxLines = 1,
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .clickable {
+                                        if (isMentionActive && activeMentionMatch != null) {
+                                            textFieldState.setTextAndPlaceCursorAtEnd(
+                                                inputText.substring(0, activeMentionMatch.range.first),
+                                            )
+                                        } else {
+                                            val nextText = when {
+                                                isSlashActive -> "@"
+                                                inputText.isEmpty() || inputText.last().isWhitespace() -> "$inputText@"
+                                                else -> "$inputText @"
+                                            }
+                                            textFieldState.setTextAndPlaceCursorAtEnd(nextText)
+                                            composerFocusRequester.requestFocus()
+                                            keyboardController?.show()
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "@",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isMentionActive) colors.primary else colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                         if (orderedAgents.isNotEmpty()) {
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(7.dp))
                             Box(
                                 modifier = Modifier
                                     .width(1.dp)
                                     .height(16.dp)
                                     .background(colors.outline.copy(alpha = 0.45f)),
                             )
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(7.dp))
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
