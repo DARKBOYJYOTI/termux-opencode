@@ -84,6 +84,10 @@ import com.darkboyjyoti.opencode.ui.screens.SettingsScreen
 import com.darkboyjyoti.opencode.ui.screens.SkillsScreen
 import com.darkboyjyoti.opencode.ui.screens.TerminalScreen
 import com.darkboyjyoti.opencode.ui.screens.UndoPickerSheet
+import android.content.Intent
+import androidx.core.content.FileProvider
+import com.darkboyjyoti.opencode.ui.screens.CodeEditorScreen
+import com.darkboyjyoti.opencode.ui.screens.PluginsManagerSheet
 import com.darkboyjyoti.opencode.ui.screens.VariantPickerSheet
 import com.darkboyjyoti.opencode.ui.theme.OpenCodeTheme
 import com.darkboyjyoti.opencode.ui.theme.resolveIsDarkTheme
@@ -236,7 +240,7 @@ class MainActivity : ComponentActivity() {
             val predictiveBackProgress = remember { Animatable(0f) }
             val canPredictiveBack = drawerState.isOpen ||
                 (state.screen == AppScreen.CHAT && (!state.currentSession?.parentID.isNullOrBlank() || state.openedChatFromAllSessions)) ||
-                state.screen != AppScreen.CHAT
+                (state.screen != AppScreen.CHAT && state.screen != AppScreen.EDITOR)
 
             PredictiveBackHandler(enabled = canPredictiveBack) { progress ->
                 try {
@@ -422,6 +426,10 @@ class MainActivity : ComponentActivity() {
                                             state = state,
                                             vm = vm,
                                         )
+                                        AppScreen.EDITOR -> CodeEditorScreen(
+                                            state = state,
+                                            vm = vm,
+                                        )
                                     }
                                 }
 
@@ -488,6 +496,41 @@ class MainActivity : ComponentActivity() {
                 }
                 if (state.showUndoPicker) {
                     UndoPickerSheet(state = state, vm = vm)
+                }
+                if (state.showPluginsSheet) {
+                    PluginsManagerSheet(state = state, vm = vm)
+                }
+                val externalCtx = androidx.compose.ui.platform.LocalContext.current
+                LaunchedEffect(Unit) {
+                    vm.externalOpenEvents.collect { req ->
+                        runCatching {
+                            val uri = FileProvider.getUriForFile(
+                                externalCtx,
+                                "${externalCtx.packageName}.fileprovider",
+                                req.file,
+                            )
+                            val intent = if (req.share) {
+                                Intent(Intent.ACTION_SEND).apply {
+                                    type = req.mimeType
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                            } else {
+                                Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri, req.mimeType)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                            }
+                            val launch = if (req.chooser || req.share) {
+                                Intent.createChooser(intent, if (req.share) "Share file" else "Open with")
+                            } else {
+                                intent
+                            }
+                            externalCtx.startActivity(launch)
+                        }.onFailure {
+                            vm.showToast("No app found to open ${req.file.name}")
+                        }
+                    }
                 }
                 state.pendingPermissions.firstOrNull()?.let { pending ->
                     PermissionSheet(req = pending, vm = vm)

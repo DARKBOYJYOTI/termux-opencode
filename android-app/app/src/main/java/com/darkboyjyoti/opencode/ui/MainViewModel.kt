@@ -4,6 +4,10 @@ import android.app.Application
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.webkit.MimeTypeMap
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -60,7 +64,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 
-enum class AppScreen { CHAT, MCPS, SKILLS, TERMINAL, SETTINGS, CONNECT, SESSIONS, FOLDERS, DIFF }
+enum class AppScreen { CHAT, MCPS, SKILLS, TERMINAL, SETTINGS, CONNECT, SESSIONS, FOLDERS, DIFF, EDITOR }
 enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED }
 enum class SetupStep {
     NONE,
@@ -82,11 +86,39 @@ data class BtwModalState(
     val error: String? = null,
 )
 
+@Immutable
+data class EditorFileState(
+    val path: String = "",
+    val fileName: String = "",
+    val content: String = "",
+    val isLoading: Boolean = false,
+    val isSaving: Boolean = false,
+    val error: String? = null,
+    val version: Int = 0,
+)
+
+data class ExternalFileIntent(
+    val file: File,
+    val mimeType: String,
+    val chooser: Boolean = false,
+    val share: Boolean = false,
+)
+
+@Immutable
+data class PluginEntry(
+    val id: String,
+    val name: String,
+    val version: String = "",
+    val source: String = "",
+    val enabled: Boolean = true,
+    val isBuiltin: Boolean = false,
+)
+
 data class AppUiState(
     val screen: AppScreen = AppScreen.CHAT,
     val previousScreen: AppScreen = AppScreen.CHAT,
     val screenBackStack: List<AppScreen> = emptyList(),
-    val connection: ConnectionState = ConnectionState.DISCONNECTED,
+    val connection: ConnectionState = ConnectionState.CONNECTING,
     val serverInfo: ServerInfo? = null,
     val settings: UserSettings = UserSettings(),
     val termuxInstalled: Boolean = false,
@@ -133,6 +165,13 @@ data class AppUiState(
     val showAgentPicker: Boolean = false,
     val showVariantPicker: Boolean = false,
     val showFolderPicker: Boolean = false,
+    val openingFilePath: String? = null,
+    val editorFile: EditorFileState = EditorFileState(),
+    val showPluginsSheet: Boolean = false,
+    val plugins: List<PluginEntry> = emptyList(),
+    val isLoadingPlugins: Boolean = false,
+    val pluginActionBusy: Boolean = false,
+    val pluginStatusMessage: String? = null,
     val showUndoPicker: Boolean = false,
     val stagedRevertMessageId: String? = null,
     val projects: List<ProjectInfo> = emptyList(),
@@ -226,6 +265,7 @@ data class AppUiState(
                 CommandInfo("shell", "Run a shell command: /shell <cmd>", true),
                 CommandInfo("mcp", "Open MCP servers manager", true),
                 CommandInfo("skills", "Open Skills browser", true),
+                CommandInfo("plugin", "Manage OpenCode plugins", true),
                 CommandInfo("settings", "Open Settings & OpenCode config", true),
                 CommandInfo("reload", "Reload OpenCode server configuration", true),
                 CommandInfo("help", "Show all available / commands", true),
@@ -242,6 +282,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
+
+    private val _externalOpenEvents = MutableSharedFlow<ExternalFileIntent>(extraBufferCapacity = 4)
+    val externalOpenEvents: SharedFlow<ExternalFileIntent> = _externalOpenEvents.asSharedFlow()
 
     // Dedicated high-frequency SSE token flow (collected locally inside ChatScreen so MainActivity/Drawer NEVER recompose per token!)
     private val _liveStream = MutableStateFlow("" to "")
@@ -471,6 +514,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!needsSetup) {
                 val isTermux = s.activeServer?.isTermuxLocal == true
                 connectAndLoad(autoStartIfDown = isTermux && s.autoStartTermux, showErrors = false)
+            } else {
+                _state.update { it.copy(connection = ConnectionState.DISCONNECTED) }
             }
         }
     }
@@ -667,7 +712,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             } else if (_state.value.connection == ConnectionState.DISCONNECTED && _state.value.passwordPromptServer == null && _state.value.settings.serverUrl.isNotBlank()) {
-                connectAndLoad(autoStartIfDown = false)
+                val st = _state.value
+                val shouldAutoStart = st.settings.activeServer?.isTermuxLocal == true &&
+                    (st.termuxExternalAppsDisabled || st.termuxOpenCodeInstalled == false)
+                connectAndLoad(autoStartIfDown = shouldAutoStart)
             }
         }
     }
@@ -2558,6 +2606,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "agents", "agent" -> toggleAgentPicker(true)
             "mcp", "mcps" -> navigate(AppScreen.MCPS)
             "skills" -> navigate(AppScreen.SKILLS)
+            "plugin", "plugins" -> openPluginsManager(arg)
             "settings", "config" -> navigate(AppScreen.SETTINGS)
             "diff" -> openSessionDiff()
             "abort", "stop" -> interruptCurrentSession()
@@ -3263,6 +3312,606 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 _state.update { it.copy(toastMessage = "Delete folder failed: ${e.message ?: "error"}") }
+            }
+        }
+    }
+
+    private suspend fun runShellWithOutput(
+        effectiveParent: String,
+        command: String,
+        timeoutMs: Long = 30_000L,
+    ): Triple<Boolean, String, String?> {
+        val dirArg = effectiveParent.takeIf { it.isNotBlank() }
+        var usedDir = dirArg
+        val run = try {
+            api.createShellCommand(
+                command = command,
+                cwd = dirArg,
+                directory = dirArg,
+                timeoutMs = timeoutMs,
+            )
+        } catch (firstErr: Exception) {
+            if (dirArg != null) {
+                usedDir = null
+                api.createShellCommand(
+                    command = command,
+                    cwd = null,
+                    directory = null,
+                    timeoutMs = timeoutMs,
+                )
+            } else {
+                throw firstErr
+            }
+        }
+        val terminalStatuses = setOf("exited", "completed", "failed", "killed", "error", "timed_out")
+        var info: OpenCodeApi.ShellRunInfo? = run
+        val maxPolls = ((timeoutMs / 150L).toInt()).coerceIn(30, 200)
+        repeat(maxPolls) {
+            val st = info?.status?.lowercase().orEmpty()
+            if (st in terminalStatuses) return@repeat
+            delay(150)
+            info = api.getShellInfo(run.id, directory = usedDir) ?: info
+        }
+        val sb = StringBuilder()
+        var cursor = 0L
+        repeat(64) {
+            val chunk = api.getShellOutput(run.id, cursor, directory = usedDir) ?: return@repeat
+            if (chunk.output.isNotEmpty()) sb.append(chunk.output)
+            if (chunk.cursor <= cursor || chunk.output.isEmpty()) return@repeat
+            cursor = chunk.cursor
+        }
+        val fullOut = sb.toString()
+        val finalStatus = info?.status?.lowercase().orEmpty()
+        val code = info?.exitCode
+        if (finalStatus in setOf("exited", "completed") && (code == null || code == 0)) {
+            return Triple(true, fullOut, null)
+        }
+        val reason = fullOut.lineSequence().firstOrNull { it.isNotBlank() }
+            ?: if (code != null) "exit $code" else if (finalStatus.isNotBlank()) finalStatus else "timeout"
+        return Triple(false, fullOut, reason)
+    }
+
+    private fun isLikelyTextBytes(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return true
+        val sampleLen = minOf(bytes.size, 8192)
+        var controlCount = 0
+        for (i in 0 until sampleLen) {
+            val b = bytes[i].toInt() and 0xFF
+            if (b == 0) return false
+            if (b < 0x08 || (b in 0x0E..0x1F && b != 0x1B)) controlCount++
+        }
+        if (controlCount > sampleLen * 0.10) return false
+        return try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes, 0, sampleLen))
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun guessMimeType(fileName: String, fallbackBinary: Boolean = true): String {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        val detected = if (ext.isNotBlank()) {
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        } else null
+        return detected ?: if (fallbackBinary) "*/*" else "text/plain"
+    }
+
+    private fun isExplicitExternalMediaMime(mime: String): Boolean {
+        val m = mime.lowercase()
+        return m.startsWith("image/") ||
+            m.startsWith("video/") ||
+            m.startsWith("audio/") ||
+            m == "application/pdf" ||
+            m == "application/vnd.android.package-archive"
+    }
+
+    fun openFileInBrowser(
+        filePath: String,
+        fileName: String,
+        forceExternal: Boolean = false,
+        share: Boolean = false,
+    ) {
+        val cleanPath = filePath.trim()
+        if (cleanPath.isBlank()) return
+        val parentDir = _state.value.folderBrowsePath.trim().ifBlank { effectiveDir() }
+        val isWindows = cleanPath.contains("\\") || parentDir.contains("\\")
+        val sep = if (isWindows) "\\" else "/"
+        val fullPath = when {
+            cleanPath.startsWith("/") || (cleanPath.length >= 2 && cleanPath[1] == ':') -> cleanPath
+            parentDir.isBlank() -> cleanPath
+            else -> "${parentDir.trimEnd('/', '\\')}$sep$cleanPath"
+        }
+        val displayName = fileName.ifBlank { fullPath.substringAfterLast('/').substringAfterLast('\\') }
+
+        _state.update { it.copy(openingFilePath = fullPath) }
+        viewModelScope.launch {
+            try {
+                val safePosix = fullPath.replace("'", "'\\''")
+                // 1. Check file size
+                val sizeCmd = if (isWindows) {
+                    "powershell -NoProfile -Command "(Get-Item -LiteralPath '${fullPath.replace("'", "''")}').Length""
+                } else {
+                    "wc -c < '$safePosix' | tr -d ' \n\r'"
+                }
+                val (sizeOk, sizeOut, sizeErr) = runShellWithOutput(parentDir, sizeCmd, timeoutMs = 15_000L)
+                if (!sizeOk) {
+                    _state.update { it.copy(openingFilePath = null, toastMessage = "Cannot read file: ${sizeErr ?: "error"}") }
+                    return@launch
+                }
+                val fileSize = sizeOut.trim().toLongOrNull() ?: 0L
+                val maxExternalBytes = 20L * 1024L * 1024L
+                val maxEditorBytes = 2L * 1024L * 1024L
+                if (fileSize > maxExternalBytes) {
+                    _state.update { it.copy(openingFilePath = null, toastMessage = "File too large (${fileSize / (1024 * 1024)} MB, max 20 MB)") }
+                    return@launch
+                }
+
+                val mime = guessMimeType(displayName, fallbackBinary = true)
+                val wantExternal = forceExternal || share || isExplicitExternalMediaMime(mime) || fileSize > maxEditorBytes
+
+                // 2. Fetch raw bytes as base64
+                val b64Cmd = if (isWindows) {
+                    "powershell -NoProfile -Command "[Convert]::ToBase64String([IO.File]::ReadAllBytes('${fullPath.replace("'", "''")}'))""
+                } else {
+                    "base64 < '$safePosix' | tr -d '\n\r '"
+                }
+                val (readOk, b64Out, readErr) = runShellWithOutput(parentDir, b64Cmd, timeoutMs = 45_000L)
+                if (!readOk) {
+                    _state.update { it.copy(openingFilePath = null, toastMessage = "Could not load file: ${readErr ?: "error"}") }
+                    return@launch
+                }
+                val rawBytes = withContext(Dispatchers.IO) {
+                    val cleanB64 = b64Out.replace(Regex("\s+"), "")
+                    if (cleanB64.isEmpty()) ByteArray(0) else Base64.decode(cleanB64, Base64.DEFAULT)
+                }
+
+                // 3. Global content-based routing (zero hardcoded text extension list!)
+                val openInEditor = !wantExternal && isLikelyTextBytes(rawBytes)
+                if (openInEditor) {
+                    val text = rawBytes.toString(Charsets.UTF_8)
+                    _state.update { st ->
+                        st.copy(
+                            openingFilePath = null,
+                            screen = AppScreen.EDITOR,
+                            previousScreen = st.screen,
+                            editorFile = EditorFileState(
+                                path = fullPath,
+                                fileName = displayName,
+                                content = text,
+                                isLoading = false,
+                                isSaving = false,
+                                error = null,
+                                version = st.editorFile.version + 1,
+                            ),
+                        )
+                    }
+                } else {
+                    val previewFile = withContext(Dispatchers.IO) {
+                        val dir = File(getApplication<Application>().cacheDir, "preview")
+                        if (!dir.exists()) dir.mkdirs()
+                        // Clean stale preview files older than 2 hours
+                        val cutoff = System.currentTimeMillis() - 2 * 60 * 60 * 1000L
+                        dir.listFiles()?.forEach { f -> if (f.lastModified() < cutoff) f.delete() }
+                        val safeLocalName = displayName.replace(Regex("[/\\:*?"<>|]"), "_").ifBlank { "file" }
+                        val outFile = File(dir, safeLocalName)
+                        outFile.writeBytes(rawBytes)
+                        outFile
+                    }
+                    _state.update { it.copy(openingFilePath = null) }
+                    _externalOpenEvents.tryEmit(
+                        ExternalFileIntent(
+                            file = previewFile,
+                            mimeType = mime,
+                            chooser = forceExternal || share,
+                            share = share,
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(openingFilePath = null, toastMessage = "Open failed: ${e.message ?: "error"}") }
+            }
+        }
+    }
+
+    fun saveEditorFile(newContent: String, closeAfter: Boolean = false) {
+        val current = _state.value.editorFile
+        if (current.path.isBlank()) return
+        val parentDir = _state.value.folderBrowsePath.trim().ifBlank { effectiveDir() }
+        val isWindows = current.path.contains("\\")
+        _state.update { it.copy(editorFile = it.editorFile.copy(isSaving = true)) }
+        viewModelScope.launch {
+            try {
+                val b64 = withContext(Dispatchers.IO) {
+                    Base64.encodeToString(newContent.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                }
+                val writeCmd = if (isWindows) {
+                    val safeWin = current.path.replace("'", "''")
+                    "powershell -NoProfile -Command "[IO.File]::WriteAllBytes('$safeWin', [Convert]::FromBase64String('$b64'))""
+                } else {
+                    val safePosix = current.path.replace("'", "'\\''")
+                    val tmpPosix = "${current.path}.opencode.tmp".replace("'", "'\\''")
+                    "printf '%s' '$b64' | base64 -d > '$tmpPosix' && mv -f -- '$tmpPosix' '$safePosix'"
+                }
+                val (ok, _, err) = runShellWithOutput(parentDir, writeCmd, timeoutMs = 30_000L)
+                if (ok) {
+                    feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                    _state.update { st ->
+                        st.copy(
+                            editorFile = st.editorFile.copy(content = newContent, isSaving = false),
+                            screen = if (closeAfter) AppScreen.FOLDERS else st.screen,
+                            toastMessage = "Saved ${current.fileName}",
+                        )
+                    }
+                } else {
+                    _state.update { st ->
+                        st.copy(
+                            editorFile = st.editorFile.copy(isSaving = false),
+                            toastMessage = "Save failed: ${err ?: "error"}",
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                _state.update { st ->
+                    st.copy(
+                        editorFile = st.editorFile.copy(isSaving = false),
+                        toastMessage = "Save failed: ${e.message ?: "error"}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeEditor() {
+        _state.update { st ->
+            st.copy(
+                screen = AppScreen.FOLDERS,
+                editorFile = EditorFileState(),
+            )
+        }
+    }
+
+    fun createFileInBrowser(parentPath: String, fileName: String, openAfter: Boolean = true) {
+        val cleanName = fileName.trim().trimEnd('/', '\\')
+        if (cleanName.isBlank() || cleanName.contains("..") || cleanName.contains("/") || cleanName.contains("\\")) {
+            _state.update { it.copy(toastMessage = "Invalid file name") }
+            return
+        }
+        val effectiveParent = parentPath.trim().ifBlank { _state.value.folderBrowsePath.trim().ifBlank { effectiveDir() } }
+        val isWindows = effectiveParent.contains("\\")
+        val sep = if (isWindows) "\\" else "/"
+        val targetPath = when {
+            effectiveParent.isBlank() -> cleanName
+            effectiveParent.endsWith("/") || effectiveParent.endsWith("\\") -> "$effectiveParent$cleanName"
+            else -> "$effectiveParent$sep$cleanName"
+        }
+        val createCmd = if (isWindows) {
+            "type nul > "${targetPath.replace(""", "")}""
+        } else {
+            val safePosix = targetPath.replace("'", "'\\''")
+            "touch -- '$safePosix' && [ -f '$safePosix' ]"
+        }
+        viewModelScope.launch {
+            try {
+                val (ok, reason) = runFolderShellCommand(effectiveParent, createCmd, timeoutMs = 15_000L)
+                if (ok) {
+                    feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                    _state.update { it.copy(toastMessage = "Created file: $cleanName") }
+                    browseFolder(effectiveParent)
+                    if (openAfter) {
+                        _state.update { st ->
+                            st.copy(
+                                screen = AppScreen.EDITOR,
+                                previousScreen = AppScreen.FOLDERS,
+                                editorFile = EditorFileState(
+                                    path = targetPath,
+                                    fileName = cleanName,
+                                    content = "",
+                                    isLoading = false,
+                                    isSaving = false,
+                                    error = null,
+                                    version = st.editorFile.version + 1,
+                                ),
+                            )
+                        }
+                    }
+                } else {
+                    _state.update { it.copy(toastMessage = "Could not create file: ${reason ?: "error"}") }
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(toastMessage = "Create file failed: ${e.message ?: "error"}") }
+            }
+        }
+    }
+
+    fun renameEntryInBrowser(parentPath: String, oldPath: String, newName: String, isDir: Boolean) {
+        if (isDir) {
+            renameFolderInBrowser(parentPath, oldPath, newName)
+            return
+        }
+        val cleanName = newName.trim().trimEnd('/', '\\')
+        if (cleanName.isBlank() || cleanName.contains("..") || cleanName.contains("/") || cleanName.contains("\\")) {
+            _state.update { it.copy(toastMessage = "Invalid file name") }
+            return
+        }
+        val effectiveParent = parentPath.trim().ifBlank { _state.value.folderBrowsePath.trim().ifBlank { effectiveDir() } }
+        val rawOld = oldPath.trim().trimEnd('/', '\\')
+        val isWindows = rawOld.contains("\\") || effectiveParent.contains("\\")
+        val sep = if (isWindows) "\\" else "/"
+        val oldClean = when {
+            rawOld.isBlank() -> ""
+            rawOld.startsWith("/") || (rawOld.length >= 2 && rawOld[1] == ':') -> rawOld
+            effectiveParent.isBlank() -> rawOld
+            else -> "${effectiveParent.trimEnd('/', '\\')}$sep$rawOld"
+        }
+        if (oldClean.isBlank()) return
+        val parentOfOld = run {
+            val idx = maxOf(oldClean.lastIndexOf('/'), oldClean.lastIndexOf('\\'))
+            if (idx > 0) oldClean.substring(0, idx) else if (idx == 0) "/" else effectiveParent
+        }
+        val newTargetPath = when {
+            parentOfOld.isBlank() -> cleanName
+            parentOfOld.endsWith("/") || parentOfOld.endsWith("\\") -> "$parentOfOld$cleanName"
+            else -> "$parentOfOld$sep$cleanName"
+        }
+        val mvCmd = if (isWindows) {
+            "ren "${oldClean.replace(""", "")}" "${cleanName.replace(""", "")}""
+        } else {
+            val safeOld = oldClean.replace("'", "'\\''")
+            val safeNew = newTargetPath.replace("'", "'\\''")
+            "mv -- '$safeOld' '$safeNew' && [ -e '$safeNew' ]"
+        }
+        viewModelScope.launch {
+            try {
+                val (ok, reason) = runFolderShellCommand(effectiveParent, mvCmd, timeoutMs = 15_000L)
+                if (ok) {
+                    feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                    _state.update { it.copy(toastMessage = "Renamed to $cleanName") }
+                    browseFolder(effectiveParent)
+                } else {
+                    _state.update { it.copy(toastMessage = "Could not rename: ${reason ?: "error"}") }
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(toastMessage = "Rename failed: ${e.message ?: "error"}") }
+            }
+        }
+    }
+
+    fun deleteEntryInBrowser(parentPath: String, targetPath: String, name: String, isDir: Boolean) {
+        if (isDir) {
+            deleteFolderInBrowser(parentPath, targetPath, name)
+            return
+        }
+        val effectiveParent = parentPath.trim().ifBlank { _state.value.folderBrowsePath.trim().ifBlank { effectiveDir() } }
+        val rawTarget = targetPath.trim().trimEnd('/', '\\')
+        val isWindows = rawTarget.contains("\\") || effectiveParent.contains("\\")
+        val sep = if (isWindows) "\\" else "/"
+        val targetClean = when {
+            rawTarget.isBlank() -> ""
+            rawTarget.startsWith("/") || (rawTarget.length >= 2 && rawTarget[1] == ':') -> rawTarget
+            effectiveParent.isBlank() -> rawTarget
+            else -> "${effectiveParent.trimEnd('/', '\\')}$sep$rawTarget"
+        }
+        if (targetClean.isBlank()) return
+        val rmCmd = if (isWindows) {
+            "del /f /q "${targetClean.replace(""", "")}""
+        } else {
+            val safePosix = targetClean.replace("'", "'\\''")
+            "rm -f -- '$safePosix' && [ ! -e '$safePosix' ]"
+        }
+        viewModelScope.launch {
+            try {
+                val (ok, reason) = runFolderShellCommand(effectiveParent, rmCmd, timeoutMs = 15_000L)
+                if (ok) {
+                    feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                    _state.update { st ->
+                        st.copy(
+                            folderBrowseEntries = st.folderBrowseEntries.filterNot { entry ->
+                                entry.path.trim().equals(targetClean, ignoreCase = isWindows) ||
+                                    entry.name.trim().equals(name.trim(), ignoreCase = isWindows)
+                            },
+                            toastMessage = "Deleted file: $name",
+                        )
+                    }
+                    browseFolder(effectiveParent)
+                } else {
+                    _state.update { it.copy(toastMessage = "Could not delete file: ${reason ?: "error"}") }
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(toastMessage = "Delete failed: ${e.message ?: "error"}") }
+            }
+        }
+    }
+
+    // ── OpenCode Plugins Manager (/plugin, /plugins) ───────────────────────
+
+    fun openPluginsManager(arg: String = "") {
+        _state.update { it.copy(showPluginsSheet = true, pluginStatusMessage = null) }
+        val cleanArg = arg.trim()
+        if (cleanArg.startsWith("add ", ignoreCase = true)) {
+            val pkg = cleanArg.removePrefix("add ").trim()
+            if (pkg.isNotBlank()) {
+                installPlugin(pkg)
+                return
+            }
+        }
+        refreshPlugins()
+    }
+
+    fun closePluginsManager() {
+        _state.update { it.copy(showPluginsSheet = false, pluginStatusMessage = null) }
+    }
+
+    fun refreshPlugins() {
+        viewModelScope.launch {
+            _state.update { it.copy(isLoadingPlugins = true) }
+            try {
+                val parsed = linkedMapOf<String, PluginEntry>()
+
+                // 1. Live CLI query on connected OpenCode server
+                val (_, listOut, _) = runShellWithOutput(effectiveDir(), "opencode plugin list 2>&1", timeoutMs = 20_000L)
+                val stripAnsi = Regex("\u001B\[[;\d]*[ -/]*[@-~]")
+                listOut.lineSequence()
+                    .map { stripAnsi.replace(it, "").trim() }
+                    .filter { line ->
+                        line.isNotBlank() &&
+                            !line.equals("No plugins found", ignoreCase = true) &&
+                            !line.startsWith("Plugins", ignoreCase = true) &&
+                            !line.startsWith("─") && !line.startsWith("=")
+                    }
+                    .forEach { line ->
+                        val cleaned = line.removePrefix("•").removePrefix("-").removePrefix("*").trim()
+                        if (cleaned.isNotBlank()) {
+                            val tokens = cleaned.split(Regex("\s+"))
+                            val id = tokens.first()
+                            val version = tokens.drop(1).firstOrNull { it.startsWith("v") || it.firstOrNull()?.isDigit() == true }.orEmpty()
+                            val rest = tokens.drop(1).filterNot { it == version }.joinToString(" ")
+                            parsed[id] = PluginEntry(
+                                id = id,
+                                name = id,
+                                version = version,
+                                source = rest,
+                                enabled = true,
+                            )
+                        }
+                    }
+
+                // 2. Also inspect opencode.json(c) config "plugins" / "plugin" array
+                val rawCfg = runCatching { api.getConfigRaw(effectiveDir()) }.getOrNull().orEmpty()
+                if (rawCfg.isNotBlank()) {
+                    val jsonEl = runCatching {
+                        kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.parseToJsonElement(rawCfg)
+                    }.getOrNull()
+                    val obj = (jsonEl as? kotlinx.serialization.json.JsonObject)?.let { root ->
+                        (root["data"] as? kotlinx.serialization.json.JsonObject) ?: root
+                    }
+                    val arr = (obj?.get("plugins") as? kotlinx.serialization.json.JsonArray)
+                        ?: (obj?.get("plugin") as? kotlinx.serialization.json.JsonArray)
+                    arr?.forEach { item ->
+                        val spec = when (item) {
+                            is kotlinx.serialization.json.JsonPrimitive -> item.contentOrNull.orEmpty().trim()
+                            is kotlinx.serialization.json.JsonObject -> item["package"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                            else -> ""
+                        }
+                        if (spec.isNotBlank() && spec != "*") {
+                            val disabled = spec.startsWith("-")
+                            val id = spec.removePrefix("-")
+                            if (id !in parsed) {
+                                parsed[id] = PluginEntry(
+                                    id = id,
+                                    name = id,
+                                    source = if (disabled) "disabled in config" else "config",
+                                    enabled = !disabled,
+                                )
+                            } else if (disabled) {
+                                parsed[id] = parsed[id]!!.copy(enabled = false)
+                            }
+                        }
+                    }
+                }
+
+                _state.update { it.copy(plugins = parsed.values.toList(), isLoadingPlugins = false) }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isLoadingPlugins = false,
+                        pluginStatusMessage = "Could not load plugins: ${e.message ?: "error"}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun installPlugin(pkgSpec: String) {
+        val clean = pkgSpec.trim()
+        if (clean.isBlank()) return
+        val safe = clean.replace("'", "'\\''")
+        viewModelScope.launch {
+            _state.update { it.copy(pluginActionBusy = true, pluginStatusMessage = "Installing $clean...") }
+            try {
+                val (ok, out, err) = runShellWithOutput(effectiveDir(), "opencode plugin add '$safe' 2>&1", timeoutMs = 90_000L)
+                val summary = out.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.lastOrNull()
+                _state.update {
+                    it.copy(
+                        pluginActionBusy = false,
+                        pluginStatusMessage = if (ok) (summary ?: "Installed $clean") else "Install failed: ${err ?: summary ?: "error"}",
+                        toastMessage = if (ok) "Plugin installed: $clean" else "Plugin install failed",
+                    )
+                }
+                refreshPlugins()
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        pluginActionBusy = false,
+                        pluginStatusMessage = "Install error: ${e.message ?: "error"}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun checkPluginUpdates() {
+        viewModelScope.launch {
+            _state.update { it.copy(pluginActionBusy = true, pluginStatusMessage = "Checking for plugin updates...") }
+            try {
+                val (ok, out, err) = runShellWithOutput(effectiveDir(), "opencode plugin check 2>&1", timeoutMs = 45_000L)
+                val msg = out.trim().ifBlank { if (ok) "All plugins are up to date." else (err ?: "Check failed") }
+                _state.update { it.copy(pluginActionBusy = false, pluginStatusMessage = msg.take(300)) }
+            } catch (e: Exception) {
+                _state.update { it.copy(pluginActionBusy = false, pluginStatusMessage = "Check failed: ${e.message ?: "error"}") }
+            }
+        }
+    }
+
+    fun updatePlugin(pkgSpec: String? = null) {
+        val clean = pkgSpec?.trim().orEmpty()
+        val cmd = if (clean.isBlank()) "opencode plugin update 2>&1" else "opencode plugin update '${clean.replace("'", "'\\''")}' 2>&1"
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    pluginActionBusy = true,
+                    pluginStatusMessage = if (clean.isBlank()) "Updating all plugins..." else "Updating $clean...",
+                )
+            }
+            try {
+                val (ok, out, err) = runShellWithOutput(effectiveDir(), cmd, timeoutMs = 90_000L)
+                val msg = out.trim().ifBlank { if (ok) "Plugins updated." else (err ?: "Update failed") }
+                _state.update {
+                    it.copy(
+                        pluginActionBusy = false,
+                        pluginStatusMessage = msg.take(300),
+                        toastMessage = if (ok) "Plugin update complete" else "Plugin update failed",
+                    )
+                }
+                refreshPlugins()
+            } catch (e: Exception) {
+                _state.update { it.copy(pluginActionBusy = false, pluginStatusMessage = "Update failed: ${e.message ?: "error"}") }
+            }
+        }
+    }
+
+    fun removePlugin(pkgSpec: String) {
+        val clean = pkgSpec.trim()
+        if (clean.isBlank()) return
+        val safe = clean.replace("'", "'\\''")
+        viewModelScope.launch {
+            _state.update { it.copy(pluginActionBusy = true, pluginStatusMessage = "Removing $clean...") }
+            try {
+                val (ok, out, err) = runShellWithOutput(effectiveDir(), "opencode plugin remove '$safe' 2>&1", timeoutMs = 45_000L)
+                val msg = out.trim().ifBlank { if (ok) "Removed $clean" else (err ?: "Remove failed") }
+                _state.update {
+                    it.copy(
+                        pluginActionBusy = false,
+                        pluginStatusMessage = msg.take(300),
+                        toastMessage = if (ok) "Removed plugin: $clean" else "Remove failed",
+                    )
+                }
+                refreshPlugins()
+            } catch (e: Exception) {
+                _state.update { it.copy(pluginActionBusy = false, pluginStatusMessage = "Remove failed: ${e.message ?: "error"}") }
             }
         }
     }
