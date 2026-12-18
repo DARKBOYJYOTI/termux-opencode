@@ -78,6 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -1927,11 +1928,20 @@ private fun ServerEditModal(
     val passwordValid = !isTermux || password.trim().isNotEmpty()
     val canSave = url.trim().isNotEmpty() && passwordValid
 
+    val enterProgress = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) {
+        enterProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 120, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        )
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        ConfigureEdgeToEdgeDialogWindow()
+        val p = enterProgress.value.coerceIn(0f, 1f)
+        ConfigureEdgeToEdgeDialogWindow(dimAmount = 0.55f * p)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1952,6 +1962,12 @@ private fun ServerEditModal(
                 shadowElevation = 12.dp,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        val sc = 0.96f + (0.04f * p)
+                        scaleX = sc
+                        scaleY = sc
+                        alpha = p
+                    }
                     .border(1.dp, colors.outline, RoundedCornerShape(24.dp))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -2065,7 +2081,8 @@ private fun ServerEditModal(
                             onClick = onDismiss,
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp),
-                        ) { Text("Cancel") }
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        ) { Text("Cancel", maxLines = 1, softWrap = false) }
                         Button(
                             onClick = {
                                 val resolvedName = name.trim().ifBlank {
@@ -2086,6 +2103,7 @@ private fun ServerEditModal(
                             enabled = canSave,
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                         ) {
                             Text(
