@@ -46,6 +46,9 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1215,6 +1218,48 @@ fun ChatScreen(
                                     }
                             }
 
+                            var prevSessionIdForPrepend by remember { mutableStateOf(state.currentSession?.id) }
+                            var prevFirstMsgIdForPrepend by remember { mutableStateOf(displayMessages.firstOrNull()?.id) }
+                            var prevRowCountForPrepend by remember { mutableIntStateOf(chatRows.size) }
+                            LaunchedEffect(state.currentSession?.id, displayMessages.firstOrNull()?.id, chatRows.size) {
+                                val curSid = state.currentSession?.id
+                                val curFirstId = displayMessages.firstOrNull()?.id
+                                val curCount = chatRows.size
+                                if (
+                                    curSid != null &&
+                                    curSid == prevSessionIdForPrepend &&
+                                    prevFirstMsgIdForPrepend != null &&
+                                    curFirstId != null &&
+                                    curFirstId != prevFirstMsgIdForPrepend &&
+                                    curCount > prevRowCountForPrepend
+                                ) {
+                                    val addedRows = curCount - prevRowCountForPrepend
+                                    listState.scrollToItem(
+                                        (listState.firstVisibleItemIndex + addedRows).coerceAtMost(curCount),
+                                        listState.firstVisibleItemScrollOffset,
+                                    )
+                                }
+                                prevSessionIdForPrepend = curSid
+                                prevFirstMsgIdForPrepend = curFirstId
+                                prevRowCountForPrepend = curCount
+                            }
+                            LaunchedEffect(
+                                listState,
+                                state.currentSession?.id,
+                                state.hasMoreMessages,
+                                state.isLoadingOlderMessages,
+                                state.isLoadingMessages,
+                            ) {
+                                if (state.hasMoreMessages && !state.isLoadingOlderMessages && !state.isLoadingMessages) {
+                                    snapshotFlow { listState.firstVisibleItemIndex }
+                                        .collect { firstIdx ->
+                                            if (firstIdx <= 2 && displayMessages.isNotEmpty()) {
+                                                vm.loadOlderMessages()
+                                            }
+                                        }
+                                }
+                            }
+
                             LazyColumn(
                                 state = listState,
                                 contentPadding = PaddingValues(
@@ -1226,6 +1271,22 @@ fun ChatScreen(
                                 verticalArrangement = Arrangement.Top,
                                 modifier = Modifier.fillMaxSize(),
                             ) {
+                                if (state.isLoadingOlderMessages) {
+                                    item(key = "load_older_messages_spinner") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 10.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = colors.primary,
+                                            )
+                                        }
+                                    }
+                                }
                                 items(
                                     count = chatRows.size,
                                     key = { chatRows[it].key },
@@ -1507,6 +1568,12 @@ fun ChatScreen(
                         }
                     }
 
+                    LaunchedEffect(showSlashMenu) {
+                        if (showSlashMenu && state.connection == ConnectionState.CONNECTED && state.serverCommands.isEmpty()) {
+                            vm.refreshSkillsAndCommands(silent = true)
+                        }
+                    }
+
                     LaunchedEffect(showSkillMenu) {
                         if (showSkillMenu && state.connection == ConnectionState.CONNECTED) {
                             if (state.skills.isEmpty()) vm.refreshSkillsAndCommands()
@@ -1568,7 +1635,7 @@ fun ChatScreen(
                                 .border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
                         ) {
                             LazyColumn(
-                                modifier = Modifier.heightIn(max = 240.dp),
+                                modifier = Modifier.heightIn(max = 280.dp),
                                 contentPadding = PaddingValues(vertical = 6.dp),
                             ) {
                                 items(filteredCommands, key = { it.name }) { cmd ->
@@ -1576,8 +1643,10 @@ fun ChatScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable {
-                                                if (cmd.name == "shell") {
+                                                if (cmd.name == "shell" || !cmd.isBuiltIn) {
                                                     textFieldState.setTextAndPlaceCursorAtEnd("/${cmd.name} ")
+                                                    composerFocusRequester.requestFocus()
+                                                    keyboardController?.show()
                                                 } else {
                                                     textFieldState.setTextAndPlaceCursorAtEnd("")
                                                     vm.submitInput("/${cmd.name}")
@@ -4208,13 +4277,20 @@ private fun MessageItem(
                 Box {
                     val userBubbleShape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp)
                     val bubbleHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+                    val bubbleInteraction = remember { MutableInteractionSource() }
+                    val bubblePressed by bubbleInteraction.collectIsPressedAsState()
+                    val bubbleColor by animateColorAsState(
+                        targetValue = if (bubblePressed) colors.secondaryContainer.copy(alpha = 0.72f) else colors.secondaryContainer,
+                        animationSpec = tween(90),
+                        label = "user_bubble_press_color",
+                    )
                     val bubbleArrowDeg by animateFloatAsState(
                         targetValue = if (expanded) 180f else 0f,
                         animationSpec = tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
                         label = "user_bubble_expand_chev",
                     )
                     Surface(
-                        color = colors.secondaryContainer,
+                        color = bubbleColor,
                         shape = userBubbleShape,
                         modifier = Modifier.widthIn(max = 310.dp),
                     ) {
@@ -4227,6 +4303,8 @@ private fun MessageItem(
                                     ),
                                 )
                                 .combinedClickable(
+                                    interactionSource = bubbleInteraction,
+                                    indication = null,
                                     onClick = { if (isLong) expanded = !expanded },
                                     onLongClick = {
                                         bubbleHaptic.performHapticFeedback(HapticFeedbackType.LongPress)

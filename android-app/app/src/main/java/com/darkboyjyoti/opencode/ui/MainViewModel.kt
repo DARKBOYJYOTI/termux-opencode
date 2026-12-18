@@ -98,6 +98,8 @@ data class AppUiState(
     val currentSession: SessionInfo? = null,
     val messages: List<ChatMessage> = emptyList(),
     val isLoadingMessages: Boolean = false,
+    val hasMoreMessages: Boolean = false,
+    val isLoadingOlderMessages: Boolean = false,
     val streamingText: String = "",
     val streamingReasoning: String = "",
     val pendingAttachments: List<PromptAttachment> = emptyList(),
@@ -263,7 +265,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var refreshJob: Job? = null
     private var coldStartMetadataRetryJob: Job? = null
     private var loadMessagesJob: Job? = null
+    private var loadOlderMessagesJob: Job? = null
     private var fallbackPollJob: Job? = null
+    @Volatile private var currentMessagesNextCursor: String? = null
+    private val sessionMessagesCache = object : LinkedHashMap<String, Pair<List<ChatMessage>, String?>>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<List<ChatMessage>, String?>>?): Boolean = size > 10
+    }
     private var oauthPollJob: Job? = null
     private var btwJob: Job? = null
     private val ptySockets = mutableMapOf<String, okhttp3.WebSocket>()
@@ -1503,6 +1510,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
+        if (_state.value.serverCommands.isEmpty() && _state.value.connection == ConnectionState.CONNECTED) {
+            viewModelScope.launch {
+                delay(1600L)
+                if (_state.value.connection == ConnectionState.CONNECTED && _state.value.serverCommands.isEmpty()) {
+                    val retryCmds = runCatching { api.listCommands(effectiveDir()) }.getOrDefault(emptyList())
+                    if (retryCmds.isNotEmpty()) {
+                        _state.update { it.copy(serverCommands = retryCmds) }
+                    }
+                }
+            }
+        }
         if (current != null) {
             loadMessages(current.id)
             if (current.id in active) {
@@ -2008,6 +2026,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fallbackPollJob?.cancel()
         refreshJob?.cancel()
         loadMessagesJob?.cancel()
+        loadOlderMessagesJob?.cancel()
         pendingStreamClear = false
         pendingMarkIdleSessionId = null
         _liveStream.value = "" to ""
@@ -2016,6 +2035,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 p.canonical?.trim()?.takeIf { it.isNotBlank() } ?: p.worktree?.trim()?.takeIf { it.isNotBlank() }
             }.orEmpty()
         val prevDir = effectiveDir().trim()
+        val cachedEntry = synchronized(sessionMessagesCache) { sessionMessagesCache[session.id] }
+        currentMessagesNextCursor = cachedEntry?.second
         _state.update {
             it.copy(
                 currentSession = session,
@@ -2023,9 +2044,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 openedChatFromAllSessions = fromAllSessions,
                 activeWorkingDir = if (sessionDir.isNotBlank()) sessionDir else it.activeWorkingDir,
                 folderBrowsePath = if (sessionDir.isNotBlank()) sessionDir else it.folderBrowsePath,
-                messages = emptyList(),
+                messages = cachedEntry?.first ?: emptyList(),
                 stagedRevertMessageId = session.revert?.messageID,
-                isLoadingMessages = true,
+                isLoadingMessages = cachedEntry == null,
+                hasMoreMessages = cachedEntry?.second != null,
+                isLoadingOlderMessages = false,
                 streamingText = "",
                 streamingReasoning = "",
                 pendingAttachments = getDraftAttachments(session.id),
@@ -2034,11 +2057,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (sessionDir.isNotBlank() && !sessionDir.trimEnd('/', '\\').equals(prevDir.trimEnd('/', '\\'), ignoreCase = false)) {
             viewModelScope.launch { prefs.setWorkingDirectory(sessionDir) }
             syncTerminalToWorkingDir(sessionDir)
+            refreshSkillsAndCommands(silent = true)
         }
         loadMessagesJob = viewModelScope.launch {
             try {
                 val activeDef = async { runCatching { api.getActiveSessionIds() }.getOrNull() }
-                loadMessages(session.id)
+                loadMessages(session.id, resetPagination = (cachedEntry == null))
                 val active = activeDef.await()
                 if (active != null) {
                     _state.update { it.copy(activeSessionIds = active) }
@@ -2082,6 +2106,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fallbackPollJob?.cancel()
         refreshJob?.cancel()
         loadMessagesJob?.cancel()
+        loadOlderMessagesJob?.cancel()
+        currentMessagesNextCursor = null
         _liveStream.value = "" to ""
         _newChatFocusNonce.value = _newChatFocusNonce.value + 1
         feedback.hapticTick(_state.value.settings.hapticFeedback)
@@ -2092,6 +2118,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 messages = emptyList(),
                 stagedRevertMessageId = null,
                 isLoadingMessages = false,
+                hasMoreMessages = false,
+                isLoadingOlderMessages = false,
                 streamingText = "",
                 streamingReasoning = "",
                 pendingAttachments = getDraftAttachments("__new_chat__"),
@@ -2197,7 +2225,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 api.stageRevert(sid, messageId, files = revertFiles)
             }.onSuccess {
                 feedback.hapticConfirm(_state.value.settings.hapticFeedback)
-                loadMessages(sid)
+                loadMessages(sid, resetPagination = true)
                 _state.update {
                     it.copy(
                         showUndoPicker = false,
@@ -2230,7 +2258,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     api.stageRevert(sid, nextUserAfterRevert.id, files = true)
                 }.onSuccess {
                     feedback.hapticConfirm(_state.value.settings.hapticFeedback)
-                    loadMessages(sid)
+                    loadMessages(sid, resetPagination = true)
                     _state.update {
                         it.copy(
                             showUndoPicker = false,
@@ -2247,7 +2275,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     api.clearRevert(sid)
                 }.onSuccess {
                     feedback.hapticConfirm(_state.value.settings.hapticFeedback)
-                    loadMessages(sid)
+                    loadMessages(sid, resetPagination = true)
                     _state.update {
                         it.copy(
                             showUndoPicker = false,
@@ -2269,7 +2297,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 api.commitRevert(sid)
             }.onSuccess {
                 feedback.hapticConfirm(_state.value.settings.hapticFeedback)
-                loadMessages(sid)
+                loadMessages(sid, resetPagination = true)
                 _state.update {
                     it.copy(
                         showUndoPicker = false,
@@ -2416,22 +2444,94 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return serverMsgs.toMutableList().apply { add(insertIdx, localUser) }
     }
 
-    private suspend fun loadMessages(sessionId: String) {
-        val msgs = runCatching { api.getSessionMessages(sessionId) }.getOrNull() ?: return
+    private suspend fun loadMessages(sessionId: String, resetPagination: Boolean = false) {
+        val page = runCatching { api.getSessionMessagesPage(sessionId, limit = 25, cursor = null) }.getOrNull() ?: return
         val sessionForms = runCatching { api.listPendingForms(sessionId) }.getOrNull()
         if (_state.value.currentSession?.id == sessionId) {
+            var cachedPair: Pair<List<ChatMessage>, String?>? = null
             _state.update { st ->
                 val updatedForms = if (sessionForms != null) {
                     st.pendingForms.filterNot { it.sessionID == sessionId } + sessionForms
                 } else {
                     st.pendingForms
                 }
+                val latestIds = page.messages.map { it.id }.toSet()
+                val mergedBase = if (resetPagination || st.messages.isEmpty()) {
+                    currentMessagesNextCursor = page.nextCursor
+                    page.messages
+                } else {
+                    // Keep any older paginated messages the user already scrolled up to load,
+                    // while refreshing/appending the latest page cleanly.
+                    val olderKept = st.messages.filter { !it.id.startsWith("local_") && it.id !in latestIds }
+                    if (olderKept.isEmpty()) {
+                        currentMessagesNextCursor = page.nextCursor
+                        page.messages
+                    } else {
+                        olderKept + page.messages
+                    }
+                }
                 // Preserve optimistic "local_..." user prompt in its proper position (NEVER after an AI reply)
-                val nextMsgs = mergeOptimisticUserMessage(msgs, st.messages, sessionId in st.activeSessionIds)
-                if (st.messages == nextMsgs && st.pendingForms == updatedForms) {
+                val nextMsgs = mergeOptimisticUserMessage(mergedBase, st.messages, sessionId in st.activeSessionIds)
+                val hasMore = currentMessagesNextCursor != null && nextMsgs.isNotEmpty()
+                cachedPair = nextMsgs to currentMessagesNextCursor
+                if (st.messages == nextMsgs && st.pendingForms == updatedForms && st.hasMoreMessages == hasMore) {
                     st
                 } else {
-                    st.copy(messages = nextMsgs, pendingForms = updatedForms)
+                    st.copy(messages = nextMsgs, pendingForms = updatedForms, hasMoreMessages = hasMore)
+                }
+            }
+            cachedPair?.let { pair ->
+                synchronized(sessionMessagesCache) {
+                    sessionMessagesCache[sessionId] = pair
+                }
+            }
+        }
+    }
+
+    fun loadOlderMessages() {
+        val stNow = _state.value
+        val sid = stNow.currentSession?.id ?: return
+        val cursor = currentMessagesNextCursor ?: return
+        if (stNow.isLoadingOlderMessages || stNow.isLoadingMessages) return
+        loadOlderMessagesJob?.cancel()
+        loadOlderMessagesJob = viewModelScope.launch {
+            _state.update { it.copy(isLoadingOlderMessages = true) }
+            try {
+                val page = runCatching {
+                    api.getSessionMessagesPage(sid, limit = 30, cursor = cursor)
+                }.getOrNull()
+                if (_state.value.currentSession?.id != sid) return@launch
+                if (page == null) {
+                    _state.update { it.copy(isLoadingOlderMessages = false) }
+                    return@launch
+                }
+                var cachedPair: Pair<List<ChatMessage>, String?>? = null
+                _state.update { st ->
+                    val existingIds = st.messages.map { it.id }.toSet()
+                    val older = page.messages.filter { it.id !in existingIds }
+                    if (older.isEmpty()) {
+                        currentMessagesNextCursor = null
+                        cachedPair = st.messages to null
+                        st.copy(hasMoreMessages = false, isLoadingOlderMessages = false)
+                    } else {
+                        val combined = older + st.messages
+                        currentMessagesNextCursor = page.nextCursor
+                        cachedPair = combined to page.nextCursor
+                        st.copy(
+                            messages = combined,
+                            hasMoreMessages = page.nextCursor != null,
+                            isLoadingOlderMessages = false,
+                        )
+                    }
+                }
+                cachedPair?.let { pair ->
+                    synchronized(sessionMessagesCache) {
+                        sessionMessagesCache[sid] = pair
+                    }
+                }
+            } catch (_: Exception) {
+                if (_state.value.currentSession?.id == sid) {
+                    _state.update { it.copy(isLoadingOlderMessages = false) }
                 }
             }
         }
@@ -3066,17 +3166,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshSkillsAndCommands() {
+    fun refreshSkillsAndCommands(silent: Boolean = false) {
         viewModelScope.launch {
             val startedAt = System.currentTimeMillis()
-            _state.update { it.copy(isRefreshingSkills = true) }
+            if (!silent) _state.update { it.copy(isRefreshingSkills = true) }
             try {
                 val dir = effectiveDir()
                 val skills = runCatching { api.listSkills(dir) }.getOrDefault(emptyList())
-                val cmds = runCatching { api.listCommands(dir) }.getOrDefault(emptyList())
-                val remaining = 1_000L - (System.currentTimeMillis() - startedAt)
-                if (remaining > 0L) delay(remaining)
+                var cmds = runCatching { api.listCommands(dir) }.getOrDefault(emptyList())
+                if (!silent) {
+                    val remaining = 1_000L - (System.currentTimeMillis() - startedAt)
+                    if (remaining > 0L) delay(remaining)
+                }
                 _state.update { it.copy(skills = skills, serverCommands = cmds) }
+                if (cmds.isEmpty() && _state.value.connection == ConnectionState.CONNECTED) {
+                    delay(1500L)
+                    cmds = runCatching { api.listCommands(dir) }.getOrDefault(emptyList())
+                    if (cmds.isNotEmpty()) {
+                        _state.update { it.copy(serverCommands = cmds) }
+                    }
+                }
             } finally {
                 _state.update { it.copy(isRefreshingSkills = false) }
             }

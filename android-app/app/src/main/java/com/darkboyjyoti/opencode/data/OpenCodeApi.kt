@@ -449,16 +449,36 @@ class OpenCodeApi(
         executeJson(buildRequest("/api/session/$sessionId/revert").delete().build())
     }
 
-    suspend fun getSessionMessages(sessionId: String, limit: Int = 200): List<ChatMessage> {
-        // Fetch newest messages first (order=desc) then reverse to chronological order so long sessions never truncate recent messages!
+    data class MessagePage(
+        val messages: List<ChatMessage>,
+        val nextCursor: String?,
+    )
+
+    suspend fun getSessionMessagesPage(
+        sessionId: String,
+        limit: Int = 25,
+        cursor: String? = null,
+    ): MessagePage {
+        // OpenCode V2: initial page uses order=desc + limit; subsequent cursor pages MUST omit `order`
+        // (combining cursor + order is rejected by OpenCode V2). Each page is desc, so reverse to chronological.
+        val query = if (cursor.isNullOrBlank()) {
+            mapOf("limit" to limit.coerceIn(1, 200).toString(), "order" to "desc")
+        } else {
+            mapOf("limit" to limit.coerceIn(1, 200).toString(), "cursor" to cursor)
+        }
         val el = executeJson(
-            buildRequest(
-                "/api/session/$sessionId/message",
-                mapOf("limit" to limit.toString(), "order" to "desc")
-            ).get().build()
-        ) ?: return emptyList()
-        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
-        return arr.mapNotNull { parseMessage(it.jsonObject) }.reversed()
+            buildRequest("/api/session/$sessionId/message", query).get().build()
+        ) ?: return MessagePage(emptyList(), null)
+        val obj = el.jsonObject
+        val arr = obj["data"]?.jsonArray ?: return MessagePage(emptyList(), null)
+        val nextCursor = obj["cursor"]?.jsonObject?.get("next")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+        val parsed = arr.mapNotNull { parseMessage(it.jsonObject) }.reversed()
+        return MessagePage(messages = parsed, nextCursor = nextCursor)
+    }
+
+    suspend fun getSessionMessages(sessionId: String, limit: Int = 200): List<ChatMessage> {
+        return getSessionMessagesPage(sessionId, limit = limit, cursor = null).messages
     }
 
     suspend fun getSessionDiff(
