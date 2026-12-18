@@ -29,6 +29,10 @@ import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -56,6 +60,63 @@ class OpenCodeApi(
         .pingInterval(25, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    private val streamClient = client.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    fun isLocalServer(): Boolean {
+        val host = baseUrl.trim().toHttpUrlOrNull()?.host?.lowercase() ?: return false
+        return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "0.0.0.0"
+    }
+
+    suspend fun streamDownloadToFile(
+        url: String,
+        destFile: File,
+        expectedBytes: Long = -1L,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): Long = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(url).get().build()
+        val call = streamClient.newCall(req)
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IOException("Stream HTTP ${resp.code}")
+                }
+                val body = resp.body ?: throw IOException("Empty stream body")
+                val total = body.contentLength().takeIf { it > 0L } ?: expectedBytes
+                var downloaded = 0L
+                var lastReportMs = 0L
+                val buf = ByteArray(65536)
+                body.byteStream().use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (n > 0) {
+                                output.write(buf, 0, n)
+                                downloaded += n
+                                val now = System.currentTimeMillis()
+                                if (now - lastReportMs >= 120L) {
+                                    lastReportMs = now
+                                    onProgress(downloaded, total)
+                                }
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                onProgress(downloaded, total)
+                downloaded
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            call.cancel()
+            throw e
+        }
+    }
 
     private fun buildRequest(
         path: String,

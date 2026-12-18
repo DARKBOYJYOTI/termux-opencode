@@ -5,6 +5,13 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.webkit.MimeTypeMap
+import android.os.StatFs
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.io.FileOutputStream
+import java.io.FileInputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
@@ -168,6 +175,8 @@ data class AppUiState(
     val showVariantPicker: Boolean = false,
     val showFolderPicker: Boolean = false,
     val openingFilePath: String? = null,
+    val openingFileProgress: String? = null,
+    val openingFileFraction: Float? = null,
     val folderEntryMeta: Map<String, FsEntryMeta> = emptyMap(),
     val isRefreshingFolder: Boolean = false,
     val editorFile: EditorFileState = EditorFileState(),
@@ -3680,6 +3689,233 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             m == "application/vnd.android.package-archive"
     }
 
+    private var openFileJob: Job? = null
+
+    fun cancelOpenFile() {
+        openFileJob?.cancel()
+        openFileJob = null
+        _state.update {
+            it.copy(
+                openingFilePath = null,
+                openingFileProgress = null,
+                openingFileFraction = null,
+                toastMessage = "Cancelled",
+            )
+        }
+    }
+
+    private fun formatTransferBytes(bytes: Long): String {
+        return when {
+            bytes < 1024L -> "${bytes} B"
+            bytes < 1024L * 1024L -> String.format("%.1f KB", bytes / 1024.0)
+            bytes < 1024L * 1024L * 1024L -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+            else -> String.format("%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+        }
+    }
+
+    private fun tryResolveDirectLocalFile(fullPath: String): File? {
+        if (!api.isLocalServer()) return null
+        val app = getApplication<Application>()
+        val candidates = mutableListOf<File>()
+        candidates += File(fullPath)
+        if (fullPath.startsWith("/sdcard/")) {
+            candidates += File("/storage/emulated/0/" + fullPath.removePrefix("/sdcard/"))
+        } else if (fullPath.startsWith("/storage/self/primary/")) {
+            candidates += File("/storage/emulated/0/" + fullPath.removePrefix("/storage/self/primary/"))
+        }
+
+        if (fullPath.startsWith("/")) {
+            candidates += File(standaloneRuntime.rootfsDir, fullPath.trimStart('/'))
+        }
+        val authority = "${app.packageName}.fileprovider"
+        for (cand in candidates) {
+            val resolved = runCatching { cand.canonicalFile }.getOrElse { cand }
+            if (resolved.exists() && resolved.isFile && resolved.canRead()) {
+                val shareable = runCatching {
+                    FileProvider.getUriForFile(app, authority, resolved)
+                }.isSuccess
+                if (shareable) return resolved
+            }
+        }
+        return null
+    }
+
+    private fun isFileLikelyText(file: File): Boolean {
+        val buf = ByteArray(8192)
+        val n = FileInputStream(file).use { it.read(buf) }
+        if (n <= 0) return true
+        return isLikelyTextBytes(if (n == buf.size) buf else buf.copyOf(n))
+    }
+
+    private fun preparePreviewDirAndCheckSpace(requiredBytes: Long): Pair<File?, String?> {
+        val dir = File(getApplication<Application>().cacheDir, "preview")
+        if (!dir.exists()) dir.mkdirs()
+        val cutoff = System.currentTimeMillis() - 2 * 60 * 60 * 1000L
+        dir.listFiles()?.forEach { f ->
+            if (f.lastModified() < cutoff) f.deleteRecursively()
+        }
+        if (requiredBytes > 0L) {
+            var avail = runCatching { StatFs(dir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
+            if (avail < requiredBytes + 64L * 1024L * 1024L) {
+                // Free all cached previews first before giving up
+                dir.listFiles()?.forEach { it.deleteRecursively() }
+                avail = runCatching { StatFs(dir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
+            }
+            if (avail < requiredBytes + 32L * 1024L * 1024L) {
+                return null to "Not enough storage (${formatTransferBytes(requiredBytes)} needed, ${formatTransferBytes(avail)} free)"
+            }
+        }
+        return dir to null
+    }
+
+    private fun updateOpenFileProgress(fullPath: String, downloaded: Long, total: Long) {
+        val fraction = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+        val label = if (total > 0L) {
+            val pct = ((downloaded * 100L) / total).coerceIn(0L, 100L)
+            "Loading $pct% • ${formatTransferBytes(downloaded)} / ${formatTransferBytes(total)}"
+        } else {
+            "Loading ${formatTransferBytes(downloaded)}..."
+        }
+        _state.update { st ->
+            if (st.openingFilePath == fullPath) {
+                st.copy(openingFileProgress = label, openingFileFraction = fraction)
+            } else st
+        }
+    }
+
+    private suspend fun tryStreamViaLoopbackHttp(
+        parentDir: String,
+        fullPath: String,
+        fileSize: Long,
+        tmpFile: File,
+    ): Boolean {
+        if (!api.isLocalServer()) return false
+        val token = UUID.randomUUID().toString().replace("-", "")
+        val safePosix = fullPath.replace("'", "'\\''")
+        val pyCode =
+            "import http.server,os,sys;" +
+            "p,t=sys.argv[1],sys.argv[2];" +
+            "\nclass H(http.server.BaseHTTPRequestHandler):" +
+            "\n def log_message(s,*a):pass" +
+            "\n def do_GET(s):" +
+            "\n  if s.path!='/'+t:s.send_response(403);s.end_headers();return" +
+            "\n  st=os.stat(p);s.send_response(200);" +
+            "s.send_header('Content-Type','application/octet-stream');" +
+            "s.send_header('Content-Length',str(st.st_size));s.end_headers()" +
+            "\n  with open(p,'rb') as f:" +
+            "\n   while True:" +
+            "\n    b=f.read(65536)" +
+            "\n    if not b:break" +
+            "\n    s.wfile.write(b)" +
+            "\nsrv=http.server.HTTPServer(('127.0.0.1',0),H);srv.timeout=25;" +
+            "print('OPENCODE_STREAM_PORT='+str(srv.server_address[1]),flush=True);" +
+            "srv.handle_request();srv.server_close()"
+        val nodeCode =
+            "const http=require('http'),fs=require('fs');" +
+            "const p=process.argv[1],t=process.argv[2];" +
+            "const st=fs.statSync(p);" +
+            "const s=http.createServer((req,res)=>{if(req.url!=='/'+t){res.writeHead(403);res.end();return;}" +
+            "res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':st.size});" +
+            "fs.createReadStream(p,{highWaterMark:65536}).pipe(res);" +
+            "res.on('finish',()=>{s.close();process.exit(0);});});" +
+            "s.listen(0,'127.0.0.1',()=>console.log('OPENCODE_STREAM_PORT='+s.address().port));" +
+            "setTimeout(()=>process.exit(0),30000).unref();"
+        val pyQuoted = pyCode.replace("'", "'\\''")
+        val nodeQuoted = nodeCode.replace("'", "'\\''")
+        val cmd = "if command -v python3 >/dev/null 2>&1; then python3 -u -c '$pyQuoted' '$safePosix' '$token'; " +
+            "elif command -v node >/dev/null 2>&1; then node -e '$nodeQuoted' '$safePosix' '$token'; " +
+            "else echo OPENCODE_STREAM_UNAVAILABLE; fi"
+        val dirArg = parentDir.takeIf { it.isNotBlank() }
+        var shellId: String? = null
+        return try {
+            val run = api.createShellCommand(command = cmd, cwd = dirArg, directory = dirArg, timeoutMs = 600_000L)
+            shellId = run.id
+            val terminalStatuses = setOf("exited", "completed", "failed", "killed", "error", "timed_out")
+            val portRegex = Regex("OPENCODE_STREAM_PORT=(\\d+)")
+            var port: Int? = null
+            var cursor = 0L
+            val outBuf = StringBuilder()
+            repeat(35) {
+                currentCoroutineContext().ensureActive()
+                val chunk = api.getShellOutput(run.id, cursor, directory = dirArg)
+                if (chunk != null && chunk.output.isNotEmpty()) {
+                    outBuf.append(chunk.output)
+                    if (chunk.cursor > cursor) cursor = chunk.cursor
+                }
+                val text = outBuf.toString()
+                val match = portRegex.find(text)
+                if (match != null) {
+                    port = match.groupValues[1].toIntOrNull()
+                    return@repeat
+                }
+                if (text.contains("OPENCODE_STREAM_UNAVAILABLE")) return@repeat
+                val info = api.getShellInfo(run.id, directory = dirArg)
+                if (info != null && info.status.lowercase() in terminalStatuses) return@repeat
+                delay(120)
+            }
+            val resolvedPort = port ?: return false
+            api.streamDownloadToFile(
+                url = "http://127.0.0.1:$resolvedPort/$token",
+                destFile = tmpFile,
+                expectedBytes = fileSize,
+            ) { done, total ->
+                updateOpenFileProgress(fullPath, done, total)
+            }
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        } finally {
+            shellId?.let { id -> runCatching { api.killShell(id, directory = dirArg) } }
+        }
+    }
+
+    private suspend fun streamViaShellChunks(
+        parentDir: String,
+        fullPath: String,
+        isWindows: Boolean,
+        fileSize: Long,
+        tmpFile: File,
+    ): String? {
+        val safePosix = fullPath.replace("'", "'\\''")
+        val safeWin = fullPath.replace("'", "''")
+        val chunkBytes = 1024L * 1024L // 1 MB raw -> ~1.33 MB base64 per chunk, constant low RAM
+        val totalChunks = if (fileSize <= 0L) 1L else ((fileSize + chunkBytes - 1L) / chunkBytes)
+        var downloaded = 0L
+        return withContext(Dispatchers.IO) {
+            FileOutputStream(tmpFile).use { out ->
+                for (chunkIdx in 0L until totalChunks) {
+                    currentCoroutineContext().ensureActive()
+                    val offset = chunkIdx * chunkBytes
+                    val cmd = if (isWindows) {
+                        "powershell -NoProfile -Command \"" +
+                            "\$fs=[IO.File]::OpenRead('$safeWin'); " +
+                            "try { \$fs.Seek($offset,[IO.SeekOrigin]::Begin)|Out-Null; " +
+                            "\$b=New-Object byte[] $chunkBytes; " +
+                            "\$n=\$fs.Read(\$b,0,$chunkBytes); " +
+                            "if(\$n -gt 0){[Convert]::ToBase64String(\$b,0,\$n)} } finally { \$fs.Dispose() }\""
+                    } else {
+                        "dd if='$safePosix' bs=1048576 skip=$chunkIdx count=1 2>/dev/null | base64 | tr -d '\n\r '"
+                    }
+                    val (ok, b64Out, err) = runShellWithOutput(parentDir, cmd, timeoutMs = 45_000L)
+                    if (!ok) {
+                        return@withContext err ?: "chunk $chunkIdx failed"
+                    }
+                    val cleanB64 = b64Out.replace(Regex("\\s+"), "")
+                    if (cleanB64.isNotEmpty()) {
+                        val decoded = Base64.decode(cleanB64, Base64.DEFAULT)
+                        out.write(decoded)
+                        downloaded += decoded.size
+                    }
+                    updateOpenFileProgress(fullPath, downloaded, fileSize)
+                }
+                out.flush()
+            }
+            null
+        }
+    }
+
     fun openFileInBrowser(
         filePath: String,
         fileName: String,
@@ -3698,11 +3934,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val displayName = fileName.ifBlank { fullPath.substringAfterLast('/').substringAfterLast('\\') }
 
-        _state.update { it.copy(openingFilePath = fullPath) }
-        viewModelScope.launch {
+        openFileJob?.cancel()
+        _state.update {
+            it.copy(
+                openingFilePath = fullPath,
+                openingFileProgress = "Opening...",
+                openingFileFraction = null,
+            )
+        }
+        openFileJob = viewModelScope.launch {
+            var tmpFile: File? = null
             try {
+                val mime = guessMimeType(displayName, fallbackBinary = true)
+                val maxEditorBytes = 5L * 1024L * 1024L
+
+                // Tier 1: Direct zero-copy local file (instant, zero RAM, unlimited size!)
+                val directFile = withContext(Dispatchers.IO) { tryResolveDirectLocalFile(fullPath) }
+                if (directFile != null) {
+                    val directSize = directFile.length()
+                    val wantExternal = forceExternal || share || isExplicitExternalMediaMime(mime) || directSize > maxEditorBytes
+                    val openInEditor = !wantExternal && withContext(Dispatchers.IO) { isFileLikelyText(directFile) }
+                    if (openInEditor) {
+                        val text = withContext(Dispatchers.IO) { directFile.readText(Charsets.UTF_8) }
+                        _state.update { st ->
+                            st.copy(
+                                openingFilePath = null,
+                                openingFileProgress = null,
+                                openingFileFraction = null,
+                                screen = AppScreen.EDITOR,
+                                previousScreen = st.screen,
+                                editorFile = EditorFileState(
+                                    path = fullPath,
+                                    fileName = displayName,
+                                    content = text,
+                                    isLoading = false,
+                                    isSaving = false,
+                                    error = null,
+                                    version = st.editorFile.version + 1,
+                                ),
+                            )
+                        }
+                    } else {
+                        _state.update {
+                            it.copy(
+                                openingFilePath = null,
+                                openingFileProgress = null,
+                                openingFileFraction = null,
+                            )
+                        }
+                        _externalOpenEvents.tryEmit(
+                            ExternalFileIntent(
+                                file = directFile,
+                                mimeType = mime,
+                                chooser = forceExternal || share,
+                                share = share,
+                            )
+                        )
+                    }
+                    return@launch
+                }
+
+                // Remote or sandboxed file: inspect size first (zero hardcoded size cap!)
                 val safePosix = fullPath.replace("'", "'\\''")
-                // 1. Check file size
                 val sizeCmd = if (isWindows) {
                     "powershell -NoProfile -Command \"(Get-Item -LiteralPath '${fullPath.replace("'", "''")}').Length\""
                 } else {
@@ -3710,43 +4003,184 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val (sizeOk, sizeOut, sizeErr) = runShellWithOutput(parentDir, sizeCmd, timeoutMs = 15_000L)
                 if (!sizeOk) {
-                    _state.update { it.copy(openingFilePath = null, toastMessage = "Cannot read file: ${sizeErr ?: "error"}") }
+                    _state.update {
+                        it.copy(
+                            openingFilePath = null,
+                            openingFileProgress = null,
+                            openingFileFraction = null,
+                            toastMessage = "Cannot read file: ${sizeErr ?: "error"}",
+                        )
+                    }
                     return@launch
                 }
                 val fileSize = sizeOut.trim().toLongOrNull() ?: 0L
-                val maxExternalBytes = 20L * 1024L * 1024L
-                val maxEditorBytes = 2L * 1024L * 1024L
-                if (fileSize > maxExternalBytes) {
-                    _state.update { it.copy(openingFilePath = null, toastMessage = "File too large (${fileSize / (1024 * 1024)} MB, max 20 MB)") }
-                    return@launch
-                }
-
-                val mime = guessMimeType(displayName, fallbackBinary = true)
                 val wantExternal = forceExternal || share || isExplicitExternalMediaMime(mime) || fileSize > maxEditorBytes
 
-                // 2. Fetch raw bytes as base64
-                val b64Cmd = if (isWindows) {
-                    "powershell -NoProfile -Command \"[Convert]::ToBase64String([IO.File]::ReadAllBytes('${fullPath.replace("'", "''")}'))\""
-                } else {
-                    "base64 < '$safePosix' | tr -d '\n\r '"
-                }
-                val (readOk, b64Out, readErr) = runShellWithOutput(parentDir, b64Cmd, timeoutMs = 45_000L)
-                if (!readOk) {
-                    _state.update { it.copy(openingFilePath = null, toastMessage = "Could not load file: ${readErr ?: "error"}") }
-                    return@launch
-                }
-                val rawBytes = withContext(Dispatchers.IO) {
-                    val cleanB64 = b64Out.replace(Regex("\\s+"), "")
-                    if (cleanB64.isEmpty()) ByteArray(0) else Base64.decode(cleanB64, Base64.DEFAULT)
-                }
-
-                // 3. Global content-based routing (zero hardcoded text extension list!)
-                val openInEditor = !wantExternal && isLikelyTextBytes(rawBytes)
-                if (openInEditor) {
-                    val text = rawBytes.toString(Charsets.UTF_8)
+                // Fast path for empty files
+                if (fileSize == 0L && !wantExternal) {
                     _state.update { st ->
                         st.copy(
                             openingFilePath = null,
+                            openingFileProgress = null,
+                            openingFileFraction = null,
+                            screen = AppScreen.EDITOR,
+                            previousScreen = st.screen,
+                            editorFile = EditorFileState(
+                                path = fullPath,
+                                fileName = displayName,
+                                content = "",
+                                isLoading = false,
+                                isSaving = false,
+                                error = null,
+                                version = st.editorFile.version + 1,
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+
+                // Fast single-shot path for small files (<= 1 MB)
+                if (fileSize <= 1024L * 1024L) {
+                    val b64Cmd = if (isWindows) {
+                        "powershell -NoProfile -Command \"[Convert]::ToBase64String([IO.File]::ReadAllBytes('${fullPath.replace("'", "''")}'))\""
+                    } else {
+                        "base64 < '$safePosix' | tr -d '\n\r '"
+                    }
+                    val (readOk, b64Out, readErr) = runShellWithOutput(parentDir, b64Cmd, timeoutMs = 30_000L)
+                    if (!readOk) {
+                        _state.update {
+                            it.copy(
+                                openingFilePath = null,
+                                openingFileProgress = null,
+                                openingFileFraction = null,
+                                toastMessage = "Could not load file: ${readErr ?: "error"}",
+                            )
+                        }
+                        return@launch
+                    }
+                    val rawBytes = withContext(Dispatchers.IO) {
+                        val cleanB64 = b64Out.replace(Regex("\\s+"), "")
+                        if (cleanB64.isEmpty()) ByteArray(0) else Base64.decode(cleanB64, Base64.DEFAULT)
+                    }
+                    val openInEditor = !wantExternal && isLikelyTextBytes(rawBytes)
+                    if (openInEditor) {
+                        val text = rawBytes.toString(Charsets.UTF_8)
+                        _state.update { st ->
+                            st.copy(
+                                openingFilePath = null,
+                                openingFileProgress = null,
+                                openingFileFraction = null,
+                                screen = AppScreen.EDITOR,
+                                previousScreen = st.screen,
+                                editorFile = EditorFileState(
+                                    path = fullPath,
+                                    fileName = displayName,
+                                    content = text,
+                                    isLoading = false,
+                                    isSaving = false,
+                                    error = null,
+                                    version = st.editorFile.version + 1,
+                                ),
+                            )
+                        }
+                    } else {
+                        val (previewDir, spaceErr) = withContext(Dispatchers.IO) { preparePreviewDirAndCheckSpace(fileSize) }
+                        if (previewDir == null) {
+                            _state.update {
+                                it.copy(
+                                    openingFilePath = null,
+                                    openingFileProgress = null,
+                                    openingFileFraction = null,
+                                    toastMessage = spaceErr ?: "Not enough storage",
+                                )
+                            }
+                            return@launch
+                        }
+                        val previewFile = withContext(Dispatchers.IO) {
+                            val safeLocalName = displayName.replace(Regex("[/\\:*?\"<>|]"), "_").ifBlank { "file" }
+                            val subDir = File(previewDir, Integer.toHexString(fullPath.hashCode()))
+                            if (!subDir.exists()) subDir.mkdirs()
+                            val outFile = File(subDir, safeLocalName)
+                            outFile.writeBytes(rawBytes)
+                            outFile
+                        }
+                        _state.update {
+                            it.copy(
+                                openingFilePath = null,
+                                openingFileProgress = null,
+                                openingFileFraction = null,
+                            )
+                        }
+                        _externalOpenEvents.tryEmit(
+                            ExternalFileIntent(
+                                file = previewFile,
+                                mimeType = mime,
+                                chooser = forceExternal || share,
+                                share = share,
+                            )
+                        )
+                    }
+                    return@launch
+                }
+
+                // Tier 2 & 3: Streaming transfer for ANY file size > 1 MB (zero hardcoded limit, constant low RAM!)
+                val (previewDir, spaceErr) = withContext(Dispatchers.IO) { preparePreviewDirAndCheckSpace(fileSize) }
+                if (previewDir == null) {
+                    _state.update {
+                        it.copy(
+                            openingFilePath = null,
+                            openingFileProgress = null,
+                            openingFileFraction = null,
+                            toastMessage = spaceErr ?: "Not enough storage",
+                        )
+                    }
+                    return@launch
+                }
+                val safeLocalName = displayName.replace(Regex("[/\\:*?\"<>|]"), "_").ifBlank { "file" }
+                val subDir = File(previewDir, Integer.toHexString(fullPath.hashCode()))
+                withContext(Dispatchers.IO) { if (!subDir.exists()) subDir.mkdirs() }
+                val outFile = File(subDir, safeLocalName)
+                val staging = File(subDir, "$safeLocalName.part")
+                tmpFile = staging
+
+                updateOpenFileProgress(fullPath, 0L, fileSize)
+
+                // Tier 2: Fast loopback binary HTTP stream (localhost Termux / Linux)
+                var streamed = if (!isWindows) {
+                    tryStreamViaLoopbackHttp(parentDir, fullPath, fileSize, staging)
+                } else false
+
+                // Tier 3: Universal chunked stream over /api/shell (any remote Linux/macOS/Windows server)
+                if (!streamed) {
+                    val chunkErr = streamViaShellChunks(parentDir, fullPath, isWindows, fileSize, staging)
+                    if (chunkErr != null) {
+                        _state.update {
+                            it.copy(
+                                openingFilePath = null,
+                                openingFileProgress = null,
+                                openingFileFraction = null,
+                                toastMessage = "Could not stream file: $chunkErr",
+                            )
+                        }
+                        return@launch
+                    }
+                    streamed = true
+                }
+
+                currentCoroutineContext().ensureActive()
+                val openInEditor = !wantExternal && withContext(Dispatchers.IO) { isFileLikelyText(staging) }
+                if (openInEditor) {
+                    val text = withContext(Dispatchers.IO) {
+                        val content = staging.readText(Charsets.UTF_8)
+                        staging.delete()
+                        content
+                    }
+                    tmpFile = null
+                    _state.update { st ->
+                        st.copy(
+                            openingFilePath = null,
+                            openingFileProgress = null,
+                            openingFileFraction = null,
                             screen = AppScreen.EDITOR,
                             previousScreen = st.screen,
                             editorFile = EditorFileState(
@@ -3761,29 +4195,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 } else {
-                    val previewFile = withContext(Dispatchers.IO) {
-                        val dir = File(getApplication<Application>().cacheDir, "preview")
-                        if (!dir.exists()) dir.mkdirs()
-                        // Clean stale preview files older than 2 hours
-                        val cutoff = System.currentTimeMillis() - 2 * 60 * 60 * 1000L
-                        dir.listFiles()?.forEach { f -> if (f.lastModified() < cutoff) f.delete() }
-                        val safeLocalName = displayName.replace(Regex("[/\\:*?\"<>|]"), "_").ifBlank { "file" }
-                        val outFile = File(dir, safeLocalName)
-                        outFile.writeBytes(rawBytes)
-                        outFile
+                    withContext(Dispatchers.IO) {
+                        if (outFile.exists()) outFile.delete()
+                        if (!staging.renameTo(outFile)) {
+                            staging.copyTo(outFile, overwrite = true)
+                            staging.delete()
+                        }
                     }
-                    _state.update { it.copy(openingFilePath = null) }
+                    tmpFile = null
+                    _state.update {
+                        it.copy(
+                            openingFilePath = null,
+                            openingFileProgress = null,
+                            openingFileFraction = null,
+                        )
+                    }
                     _externalOpenEvents.tryEmit(
                         ExternalFileIntent(
-                            file = previewFile,
+                            file = outFile,
                             mimeType = mime,
                             chooser = forceExternal || share,
                             share = share,
                         )
                     )
                 }
+            } catch (_: CancellationException) {
+                // User cancelled cleanly
             } catch (e: Exception) {
-                _state.update { it.copy(openingFilePath = null, toastMessage = "Open failed: ${e.message ?: "error"}") }
+                _state.update {
+                    it.copy(
+                        openingFilePath = null,
+                        openingFileProgress = null,
+                        openingFileFraction = null,
+                        toastMessage = "Open failed: ${e.message ?: "error"}",
+                    )
+                }
+            } finally {
+                tmpFile?.let { f -> runCatching { if (f.exists()) f.delete() } }
             }
         }
     }
