@@ -6142,15 +6142,47 @@ private fun DisconnectedOnboardingCard(
                                 color = colors.onSurface,
                             )
                         }
-                        Text(state.settings.serverUrl, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                        val activeSrv = state.settings.activeServer
+                        val isDefaultSrv = activeSrv != null && activeSrv.id == state.settings.defaultServerId
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = activeSrv?.name?.takeIf { it.isNotBlank() } ?: state.settings.serverUrl,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (isDefaultSrv) {
+                                Surface(
+                                    color = colors.primaryContainer,
+                                    shape = RoundedCornerShape(6.dp),
+                                ) {
+                                    Text(
+                                        text = "Default",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.primary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Text(state.settings.serverUrl, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        val liveLogLine = remember(state.standaloneEngineLog) {
+                            state.standaloneEngineLog.lineSequence().map { it.trim() }.lastOrNull { it.isNotBlank() }.orEmpty()
+                        }
                         Text(
-                            text = if (state.isStartingServer) {
-                                "Starting the embedded OpenCode server..."
-                            } else {
-                                "Checking server connection..."
+                            text = when {
+                                state.isStartingServer && liveLogLine.isNotBlank() -> liveLogLine
+                                state.isStartingServer -> "Starting the embedded OpenCode server..."
+                                else -> "Checking server connection..."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             TextButton(onClick = { vm.navigate(AppScreen.SETTINGS) }) {
@@ -6188,8 +6220,42 @@ private fun DisconnectedOnboardingCard(
                     }
 
                     else -> {
+                        val activeSrv = state.settings.activeServer
+                        val isDefaultSrv = activeSrv != null && activeSrv.id == state.settings.defaultServerId
                         Text("OpenCode Server Offline", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-                        Text(state.settings.serverUrl, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = activeSrv?.name?.takeIf { it.isNotBlank() } ?: state.settings.serverUrl,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (isDefaultSrv) {
+                                Surface(
+                                    color = colors.primaryContainer,
+                                    shape = RoundedCornerShape(6.dp),
+                                ) {
+                                    Text(
+                                        text = "Default",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.primary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Text(state.settings.serverUrl, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        if (!isLocalActive) {
+                            Text(
+                                text = "Remote server unreachable — check host, port, or tunnel.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
                         if (isLocalActive) {
                             Button(
                                 onClick = { vm.startTermuxServer() },
@@ -6200,15 +6266,59 @@ private fun DisconnectedOnboardingCard(
                                 Spacer(Modifier.width(6.dp))
                                 Text("Start Built-in Server")
                             }
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { vm.connectAndLoad(autoStartIfDown = false) }, modifier = Modifier.weight(1f)) {
-                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Retry")
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { vm.connectAndLoad(autoStartIfDown = false) }, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Retry")
+                                }
+                                OutlinedButton(onClick = { vm.navigate(AppScreen.SETTINGS) }, modifier = Modifier.weight(1f)) {
+                                    Text("Settings")
+                                }
                             }
-                            OutlinedButton(onClick = { vm.navigate(AppScreen.SETTINGS) }, modifier = Modifier.weight(1f)) {
-                                Text("Settings")
+                        } else {
+                            Button(
+                                onClick = { vm.connectAndLoad(autoStartIfDown = false) },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                            ) {
+                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Retry Connection")
+                            }
+                            OutlinedButton(
+                                onClick = { vm.navigate(AppScreen.SETTINGS) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Server Settings")
+                            }
+                        }
+                        val otherServers = state.settings.servers.filter { it.id != activeSrv?.id }
+                        if (otherServers.isNotEmpty()) {
+                            HorizontalDivider(color = colors.outline)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                otherServers.forEach { srv ->
+                                    Surface(
+                                        onClick = { vm.switchServer(srv.id) },
+                                        color = colors.surface,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
+                                    ) {
+                                        Text(
+                                            text = "Switch to ${srv.name}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.onSurface,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

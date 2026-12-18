@@ -15,3 +15,5 @@
 -keep class com.darkboyjyoti.opencode.ui.screens.TerminalJsBridge { *; }
 -dontwarn okhttp3.**
 -dontwarn okio.**
+-dontwarn io.github.rosemoe.sora.**
+-keep class io.github.rosemoe.sora.** { *; }

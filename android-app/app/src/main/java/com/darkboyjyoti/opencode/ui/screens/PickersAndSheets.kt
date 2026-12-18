@@ -59,6 +59,22 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.NoteAdd
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SystemUpdateAlt
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -2005,36 +2021,55 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
     val parentKeyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val clipboard = LocalClipboardManager.current
     var showHidden by remember { mutableStateOf(false) }
     var showPathInput by remember { mutableStateOf(false) }
+    var showNewMenu by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
+    var showNewFileDialog by remember { mutableStateOf(false) }
+    var newFileName by remember { mutableStateOf("") }
     var menuExpandedPath by remember { mutableStateOf<String?>(null) }
-    var renameTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var renameTarget by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) } // path, oldName, isDir
     var renameInput by remember { mutableStateOf(TextFieldValue("")) }
-    var deleteTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var deleteTarget by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) } // path, name, isDir
     var customPath by remember(state.folderBrowsePath) { mutableStateOf(state.folderBrowsePath) }
 
-    fun cleanFolderLabel(entry: com.darkboyjyoti.opencode.data.FsEntry): String {
+    fun cleanEntryLabel(entry: com.darkboyjyoti.opencode.data.FsEntry): String {
         val fromName = entry.name.trim().trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
         if (fromName.isNotBlank()) return fromName
         return entry.path.trim().trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
     }
+    fun isDirEntry(entry: com.darkboyjyoti.opencode.data.FsEntry): Boolean =
+        entry.type == "directory" || entry.type == "dir"
+
     val allSubdirs = remember(state.folderBrowseEntries) {
         state.folderBrowseEntries
             .filter { entry ->
-                val isDir = entry.type == "directory" || entry.type == "dir"
-                val lbl = cleanFolderLabel(entry)
-                isDir && lbl.isNotBlank() && lbl != "." && lbl != ".." && lbl != "/" && lbl != "\\"
+                val lbl = cleanEntryLabel(entry)
+                isDirEntry(entry) && lbl.isNotBlank() && lbl != "." && lbl != ".." && lbl != "/" && lbl != "\\"
             }
-            .sortedBy { cleanFolderLabel(it).lowercase() }
+            .sortedBy { cleanEntryLabel(it).lowercase() }
     }
-    val hiddenCount = remember(allSubdirs) {
-        allSubdirs.count { entry -> cleanFolderLabel(entry).startsWith(".") }
+    val allFiles = remember(state.folderBrowseEntries) {
+        state.folderBrowseEntries
+            .filter { entry ->
+                val lbl = cleanEntryLabel(entry)
+                !isDirEntry(entry) && lbl.isNotBlank() && lbl != "." && lbl != ".."
+            }
+            .sortedBy { cleanEntryLabel(it).lowercase() }
+    }
+    val hiddenCount = remember(allSubdirs, allFiles) {
+        allSubdirs.count { cleanEntryLabel(it).startsWith(".") } +
+            allFiles.count { cleanEntryLabel(it).startsWith(".") }
     }
     val visibleSubdirs = remember(allSubdirs, showHidden) {
         if (showHidden) allSubdirs
-        else allSubdirs.filter { entry -> !cleanFolderLabel(entry).startsWith(".") }
+        else allSubdirs.filter { !cleanEntryLabel(it).startsWith(".") }
+    }
+    val visibleFiles = remember(allFiles, showHidden) {
+        if (showHidden) allFiles
+        else allFiles.filter { !cleanEntryLabel(it).startsWith(".") }
     }
     val currentPath = state.folderBrowsePath.trim()
     val currentFolderName = remember(currentPath) {
@@ -2055,7 +2090,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
             if (!isWindows && currentPath.startsWith("/")) {
                 result.add("/" to "/")
             }
-            var acc = if (!isWindows && currentPath.startsWith("/")) "" else ""
+            var acc = ""
             parts.forEach { part ->
                 acc = when {
                     acc.isEmpty() && !isWindows && currentPath.startsWith("/") -> "/$part"
@@ -2072,19 +2107,31 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
         breadcrumbScroll.scrollTo(breadcrumbScroll.maxValue)
     }
 
+    fun fileIconFor(name: String): androidx.compose.ui.graphics.vector.ImageVector {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        val mime = if (ext.isNotBlank()) android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) else null
+        return when {
+            mime?.startsWith("image/") == true -> Icons.Rounded.Image
+            mime?.startsWith("video/") == true -> Icons.Rounded.Movie
+            mime?.startsWith("audio/") == true -> Icons.Rounded.AudioFile
+            mime == "application/pdf" -> Icons.Rounded.PictureAsPdf
+            else -> Icons.Rounded.Description
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
             .statusBarsPadding(),
     ) {
-        // Top Header
+        // Clean Top Header: Workspaces + New (File / Folder) + Path
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             CircularChromeButton(onClick = { vm.closeFolderPicker() }) {
                 Icon(
@@ -2094,39 +2141,64 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                     modifier = Modifier.size(20.dp),
                 )
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Open Workspace", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
-                Text(
-                    text = "Chats & terminal automatically follow this workspace",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Surface(
-                onClick = {
-                    newFolderName = ""
-                    showNewFolderDialog = true
-                },
-                shape = RoundedCornerShape(10.dp),
-                color = colors.primaryContainer,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Text(
+                text = "Workspaces",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Box {
+                Surface(
+                    onClick = { showNewMenu = true },
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.primaryContainer,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CreateNewFolder,
-                        contentDescription = "New Folder",
-                        tint = colors.primary,
-                        modifier = Modifier.size(16.dp),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "New",
+                            tint = colors.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "New",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.primary,
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = showNewMenu,
+                    onDismissRequest = { showNewMenu = false },
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = colors.surfaceVariant,
+                    modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(16.dp)),
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("New File", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                        leadingIcon = { Icon(Icons.Rounded.NoteAdd, null, tint = colors.primary, modifier = Modifier.size(18.dp)) },
+                        onClick = {
+                            showNewMenu = false
+                            newFileName = ""
+                            showNewFileDialog = true
+                        },
                     )
-                    Text(
-                        text = "New",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.primary,
+                    HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 2.dp))
+                    DropdownMenuItem(
+                        text = { Text("New Folder", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                        leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, null, tint = colors.primary, modifier = Modifier.size(18.dp)) },
+                        onClick = {
+                            showNewMenu = false
+                            newFolderName = ""
+                            showNewFolderDialog = true
+                        },
                     )
                 }
             }
@@ -2136,12 +2208,81 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                 color = if (showPathInput) colors.primaryContainer else colors.surfaceVariant,
             ) {
                 Text(
-                    text = if (showPathInput) "Hide Path" else "Path",
+                    text = if (showPathInput) "Hide" else "Path",
                     style = MaterialTheme.typography.labelMedium,
                     color = if (showPathInput) colors.primary else colors.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                 )
             }
+        }
+
+        if (showNewFileDialog) {
+            val cleanName = newFileName.trim()
+            val invalidName = cleanName.isBlank() || cleanName.contains("..") || cleanName.contains("/") || cleanName.contains("\\")
+            val newFileFocus = remember { FocusRequester() }
+            val dismissNewFile = {
+                parentKeyboard?.hide()
+                focusManager.clearFocus(force = true)
+                showNewFileDialog = false
+            }
+            val submitNewFile = {
+                if (!invalidName) {
+                    parentKeyboard?.hide()
+                    focusManager.clearFocus(force = true)
+                    vm.createFileInBrowser(currentPath, cleanName, openAfter = true)
+                    showNewFileDialog = false
+                    newFileName = ""
+                }
+            }
+            AlertDialog(
+                onDismissRequest = dismissNewFile,
+                shape = RoundedCornerShape(22.dp),
+                containerColor = colors.surface,
+                titleContentColor = colors.onSurface,
+                textContentColor = colors.onSurfaceVariant,
+                title = { Text("New File") },
+                text = {
+                    val dialogKeyboard = LocalSoftwareKeyboardController.current
+                    LaunchedEffect(Unit) {
+                        delay(120)
+                        runCatching { newFileFocus.requestFocus() }
+                        dialogKeyboard?.show()
+                    }
+                    DisposableEffect(Unit) { onDispose { dialogKeyboard?.hide() } }
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Inside: ${shortenHomePath(currentPath)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        OutlinedTextField(
+                            value = newFileName,
+                            onValueChange = { newFileName = it },
+                            label = { Text("File name") },
+                            placeholder = { Text("notes.txt") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = {
+                                dialogKeyboard?.hide()
+                                submitNewFile()
+                            }),
+                            modifier = Modifier.fillMaxWidth().focusRequester(newFileFocus),
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = submitNewFile,
+                        enabled = !invalidName,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text("Create") }
+                },
+                dismissButton = { TextButton(onClick = dismissNewFile) { Text("Cancel") } },
+            )
         }
 
         if (showNewFolderDialog) {
@@ -2168,7 +2309,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                 containerColor = colors.surface,
                 titleContentColor = colors.onSurface,
                 textContentColor = colors.onSurfaceVariant,
-                title = { Text("Create New Folder") },
+                title = { Text("New Folder") },
                 text = {
                     val dialogKeyboard = LocalSoftwareKeyboardController.current
                     LaunchedEffect(Unit) {
@@ -2176,14 +2317,10 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                         runCatching { newFolderFocus.requestFocus() }
                         dialogKeyboard?.show()
                     }
-                    DisposableEffect(Unit) {
-                        onDispose {
-                            dialogKeyboard?.hide()
-                        }
-                    }
+                    DisposableEffect(Unit) { onDispose { dialogKeyboard?.hide() } }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "Inside: ${currentPath.ifBlank { "(server default)" }}",
+                            text = "Inside: ${shortenHomePath(currentPath)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.onSurfaceVariant,
                             maxLines = 2,
@@ -2201,9 +2338,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                 dialogKeyboard?.hide()
                                 submitNewFolder()
                             }),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(newFolderFocus),
+                            modifier = Modifier.fillMaxWidth().focusRequester(newFolderFocus),
                         )
                     }
                 },
@@ -2215,13 +2350,11 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                         shape = RoundedCornerShape(12.dp),
                     ) { Text("Create") }
                 },
-                dismissButton = {
-                    TextButton(onClick = dismissNewFolder) { Text("Cancel") }
-                },
+                dismissButton = { TextButton(onClick = dismissNewFolder) { Text("Cancel") } },
             )
         }
 
-        renameTarget?.let { (targetPath, oldName) ->
+        renameTarget?.let { (targetPath, oldName, isDir) ->
             val cleanNew = renameInput.text.trim()
             val invalidRename = cleanNew.isBlank() || cleanNew == oldName ||
                 cleanNew.contains("..") || cleanNew.contains("/") || cleanNew.contains("\\")
@@ -2235,7 +2368,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                 if (!invalidRename) {
                     parentKeyboard?.hide()
                     focusManager.clearFocus(force = true)
-                    vm.renameFolderInBrowser(currentPath, targetPath, cleanNew)
+                    vm.renameEntryInBrowser(currentPath, targetPath, cleanNew, isDir)
                     renameTarget = null
                     renameInput = TextFieldValue("")
                 }
@@ -2246,7 +2379,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                 containerColor = colors.surface,
                 titleContentColor = colors.onSurface,
                 textContentColor = colors.onSurfaceVariant,
-                title = { Text("Rename Folder") },
+                title = { Text(if (isDir) "Rename Folder" else "Rename File") },
                 text = {
                     val dialogKeyboard = LocalSoftwareKeyboardController.current
                     LaunchedEffect(targetPath) {
@@ -2254,11 +2387,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                         runCatching { renameFocus.requestFocus() }
                         dialogKeyboard?.show()
                     }
-                    DisposableEffect(targetPath) {
-                        onDispose {
-                            dialogKeyboard?.hide()
-                        }
-                    }
+                    DisposableEffect(targetPath) { onDispose { dialogKeyboard?.hide() } }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             text = "Current: $oldName",
@@ -2270,7 +2399,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                         OutlinedTextField(
                             value = renameInput,
                             onValueChange = { renameInput = it },
-                            label = { Text("New folder name") },
+                            label = { Text(if (isDir) "New folder name" else "New file name") },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -2278,9 +2407,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                 dialogKeyboard?.hide()
                                 submitRename()
                             }),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(renameFocus),
+                            modifier = Modifier.fillMaxWidth().focusRequester(renameFocus),
                         )
                     }
                 },
@@ -2292,29 +2419,31 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                         shape = RoundedCornerShape(12.dp),
                     ) { Text("Rename") }
                 },
-                dismissButton = {
-                    TextButton(onClick = dismissRename) { Text("Cancel") }
-                },
+                dismissButton = { TextButton(onClick = dismissRename) { Text("Cancel") } },
             )
         }
 
-        deleteTarget?.let { (targetPath, name) ->
+        deleteTarget?.let { (targetPath, name, isDir) ->
             AlertDialog(
                 onDismissRequest = { deleteTarget = null },
                 shape = RoundedCornerShape(22.dp),
                 containerColor = colors.surface,
                 titleContentColor = colors.onSurface,
                 textContentColor = colors.onSurfaceVariant,
-                title = { Text("Delete Folder?") },
+                title = { Text(if (isDir) "Delete Folder?" else "Delete File?") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Permanently delete \"$name\" and all files inside it? This action cannot be undone.",
+                            text = if (isDir) {
+                                "Permanently delete "$name" and all files inside it? This cannot be undone."
+                            } else {
+                                "Permanently delete "$name"? This cannot be undone."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.onSurface,
                         )
                         Text(
-                            text = targetPath,
+                            text = shortenHomePath(targetPath),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.onSurfaceVariant,
                             maxLines = 3,
@@ -2325,20 +2454,18 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                 confirmButton = {
                     Button(
                         onClick = {
-                            vm.deleteFolderInBrowser(currentPath, targetPath, name)
+                            vm.deleteEntryInBrowser(currentPath, targetPath, name, isDir)
                             deleteTarget = null
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError),
                         shape = RoundedCornerShape(12.dp),
                     ) { Text("Delete") }
                 },
-                dismissButton = {
-                    TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
-                },
+                dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } },
             )
         }
 
-        // Main Surface with list + sticky bottom Open Folder CTA
+        // Main Surface with list + sticky bottom Open bar
         Surface(
             color = colors.surface,
             shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
@@ -2352,7 +2479,6 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                     .imePadding()
                     .navigationBarsPadding(),
             ) {
-                // Pinned manual path entry directly below header so Path / Hide Path is always immediately visible
                 androidx.compose.animation.AnimatedVisibility(visible = showPathInput) {
                     Row(
                         modifier = Modifier
@@ -2385,7 +2511,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Recent Projects as compact horizontal chips
+                    // RECENT section
                     if (state.projects.isNotEmpty()) {
                         item(key = "recent_proj_section") {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2457,13 +2583,19 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                         }
                     }
 
-                    // Breadcrumb trail + Up + Show Hidden toggle
+                    // BROWSE header + Breadcrumb trail + Up + Show Hidden toggle
                     item(key = "breadcrumb_bar") {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(top = 4.dp),
                         ) {
                             HorizontalDivider(color = colors.outline)
+                            Text(
+                                text = "BROWSE",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurfaceVariant,
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2541,7 +2673,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                         }
                     }
 
-                    if (visibleSubdirs.isEmpty()) {
+                    if (visibleSubdirs.isEmpty() && visibleFiles.isEmpty()) {
                         item(key = "browse_empty") {
                             Surface(
                                 color = colors.surfaceVariant.copy(alpha = 0.5f),
@@ -2550,9 +2682,9 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                             ) {
                                 Text(
                                     text = if (hiddenCount > 0 && !showHidden) {
-                                        "No visible subfolders here ($hiddenCount hidden). Tap Open Workspace below or show hidden."
+                                        "No visible items ($hiddenCount hidden)"
                                     } else {
-                                        "No subfolders here. Tap Open Workspace below to use this directory."
+                                        "Empty folder"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant,
@@ -2561,8 +2693,9 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                             }
                         }
                     } else {
+                        // Folders first
                         items(visibleSubdirs, key = { "dir_${it.path.ifBlank { it.name }}" }) { entry ->
-                            val label = cleanFolderLabel(entry)
+                            val label = cleanEntryLabel(entry)
                             val sep = if (currentPath.contains("\\")) "\\" else "/"
                             val full = when {
                                 entry.path.startsWith("/") || (entry.path.length >= 2 && entry.path[1] == ':') -> entry.path.trimEnd('/', '\\')
@@ -2625,50 +2758,159 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                             modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
                                         ) {
                                             DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        "Rename",
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        color = colors.onSurface,
-                                                    )
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Edit,
-                                                        contentDescription = null,
-                                                        tint = colors.onSurface,
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                },
+                                                text = { Text("Rename", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                                                leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.onSurface, modifier = Modifier.size(18.dp)) },
                                                 onClick = {
                                                     menuExpandedPath = null
                                                     renameInput = TextFieldValue(label, selection = TextRange(label.length))
-                                                    renameTarget = full to label
+                                                    renameTarget = Triple(full, label, true)
                                                 },
-                                            )
-                                            HorizontalDivider(
-                                                color = colors.outline,
-                                                modifier = Modifier.padding(vertical = 2.dp),
                                             )
                                             DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        "Delete",
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        color = colors.error,
-                                                    )
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Delete,
-                                                        contentDescription = null,
-                                                        tint = colors.error,
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                },
+                                                text = { Text("Copy Path", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = colors.onSurface, modifier = Modifier.size(18.dp)) },
                                                 onClick = {
                                                     menuExpandedPath = null
-                                                    deleteTarget = full to label
+                                                    clipboard.setText(AnnotatedString(full))
+                                                    vm.showToast("Path copied")
+                                                },
+                                            )
+                                            HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 2.dp))
+                                            DropdownMenuItem(
+                                                text = { Text("Delete", style = MaterialTheme.typography.bodyMedium, color = colors.error) },
+                                                leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = colors.error, modifier = Modifier.size(18.dp)) },
+                                                onClick = {
+                                                    menuExpandedPath = null
+                                                    deleteTarget = Triple(full, label, true)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Files below folders
+                        items(visibleFiles, key = { "file_${it.path.ifBlank { it.name }}" }) { entry ->
+                            val label = cleanEntryLabel(entry)
+                            val sep = if (currentPath.contains("\\")) "\\" else "/"
+                            val full = when {
+                                entry.path.startsWith("/") || (entry.path.length >= 2 && entry.path[1] == ':') -> entry.path
+                                currentPath.isBlank() -> label
+                                else -> "${currentPath.trimEnd('/', '\\')}$sep$label"
+                            }
+                            val isOpeningThis = state.openingFilePath == full
+                            Surface(
+                                color = colors.surfaceVariant.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (state.openingFilePath == null) {
+                                                    vm.openFileInBrowser(full, label, forceExternal = false, share = false)
+                                                }
+                                            },
+                                            onLongClick = { menuExpandedPath = full },
+                                        )
+                                        .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    if (isOpeningThis) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(17.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.primary,
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = fileIconFor(label),
+                                            contentDescription = null,
+                                            tint = if (label.startsWith(".")) colors.onSurfaceVariant.copy(alpha = 0.55f) else colors.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (label.startsWith(".")) colors.onSurfaceVariant else colors.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        IconButton(
+                                            onClick = { menuExpandedPath = full },
+                                            modifier = Modifier.size(34.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.MoreVert,
+                                                contentDescription = "File options",
+                                                tint = colors.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = menuExpandedPath == full,
+                                            onDismissRequest = { menuExpandedPath = null },
+                                            shape = RoundedCornerShape(18.dp),
+                                            containerColor = colors.surfaceVariant,
+                                            modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Open / Edit", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                                                leadingIcon = { Icon(Icons.Rounded.EditNote, null, tint = colors.primary, modifier = Modifier.size(18.dp)) },
+                                                onClick = {
+                                                    menuExpandedPath = null
+                                                    vm.openFileInBrowser(full, label, forceExternal = false, share = false)
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Open with...", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                                                leadingIcon = { Icon(Icons.Rounded.OpenInNew, null, tint = colors.onSurface, modifier = Modifier.size(18.dp)) },
+                                                onClick = {
+                                                    menuExpandedPath = null
+                                                    vm.openFileInBrowser(full, label, forceExternal = true, share = false)
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Share", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                                                leadingIcon = { Icon(Icons.Rounded.Share, null, tint = colors.onSurface, modifier = Modifier.size(18.dp)) },
+                                                onClick = {
+                                                    menuExpandedPath = null
+                                                    vm.openFileInBrowser(full, label, forceExternal = true, share = true)
+                                                },
+                                            )
+                                            HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 2.dp))
+                                            DropdownMenuItem(
+                                                text = { Text("Rename", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                                                leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.onSurface, modifier = Modifier.size(18.dp)) },
+                                                onClick = {
+                                                    menuExpandedPath = null
+                                                    renameInput = TextFieldValue(label, selection = TextRange(label.length))
+                                                    renameTarget = Triple(full, label, false)
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Copy Path", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = colors.onSurface, modifier = Modifier.size(18.dp)) },
+                                                onClick = {
+                                                    menuExpandedPath = null
+                                                    clipboard.setText(AnnotatedString(full))
+                                                    vm.showToast("Path copied")
+                                                },
+                                            )
+                                            HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 2.dp))
+                                            DropdownMenuItem(
+                                                text = { Text("Delete", style = MaterialTheme.typography.bodyMedium, color = colors.error) },
+                                                leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = colors.error, modifier = Modifier.size(18.dp)) },
+                                                onClick = {
+                                                    menuExpandedPath = null
+                                                    deleteTarget = Triple(full, label, false)
                                                 },
                                             )
                                         }
@@ -2679,7 +2921,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                     }
                 }
 
-                // Sticky VS Code-style "Open This Folder" bottom bar
+                // Sticky Bottom Open Bar
                 HorizontalDivider(color = colors.outline)
                 Row(
                     modifier = Modifier
@@ -2699,7 +2941,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = currentPath.ifBlank { "(server default)" },
+                            text = shortenHomePath(currentPath),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.onSurfaceVariant,
                             maxLines = 1,
@@ -2712,7 +2954,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                         colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                         shape = RoundedCornerShape(12.dp),
                     ) {
-                        Text("Open Workspace", maxLines = 1)
+                        Text("Open", maxLines = 1)
                     }
                 }
             }
@@ -2867,5 +3109,241 @@ fun UndoPickerSheet(state: AppUiState, vm: MainViewModel) {
                     }
                 }
             }
+    }
+}
+
+@Composable
+fun PluginsManagerSheet(state: AppUiState, vm: MainViewModel) {
+    val colors = MaterialTheme.colorScheme
+    var installInput by remember { mutableStateOf("") }
+    var removeConfirmId by remember { mutableStateOf<String?>(null) }
+
+    removeConfirmId?.let { pluginId ->
+        AlertDialog(
+            onDismissRequest = { removeConfirmId = null },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = colors.surface,
+            title = { Text("Remove Plugin?") },
+            text = {
+                Text(
+                    text = "Remove "$pluginId" from your OpenCode global configuration?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.removePlugin(pluginId)
+                        removeConfirmId = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError),
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { removeConfirmId = null }) { Text("Cancel") } },
+        )
+    }
+
+    PickerModalDialog(
+        title = "Plugins",
+        onDismiss = { vm.closePluginsManager() },
+    ) {
+        // Install bar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = installInput,
+                onValueChange = { installInput = it },
+                placeholder = { Text("package or @scope/plugin", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                singleLine = true,
+                enabled = !state.pluginActionBusy,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f),
+            )
+            Button(
+                onClick = {
+                    val pkg = installInput.trim()
+                    if (pkg.isNotBlank()) {
+                        vm.installPlugin(pkg)
+                        installInput = ""
+                    }
+                },
+                enabled = installInput.isNotBlank() && !state.pluginActionBusy,
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text("Add")
+            }
+        }
+
+        // Action row: Refresh / Check / Update All
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = { vm.refreshPlugins() },
+                enabled = !state.isLoadingPlugins && !state.pluginActionBusy,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Refresh", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+                onClick = { vm.checkPluginUpdates() },
+                enabled = !state.pluginActionBusy,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Check", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+                onClick = { vm.updatePlugin(null) },
+                enabled = !state.pluginActionBusy,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.SystemUpdateAlt, null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Update", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+
+        // Status banner if busy or status message exists
+        state.pluginStatusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+            Surface(
+                color = colors.surfaceVariant,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (state.pluginActionBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = colors.primary)
+                    }
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = colors.outline)
+
+        // Installed / Configured Plugins List
+        when {
+            state.isLoadingPlugins -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.primary)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Loading plugins...", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+            }
+            state.plugins.isEmpty() -> {
+                Surface(
+                    color = colors.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "No plugins installed yet. Add a package name above or place local plugins in ~/.config/opencode/plugins/.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                }
+            }
+            else -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    state.plugins.forEach { plugin ->
+                        Surface(
+                            color = colors.surfaceVariant,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Extension,
+                                    contentDescription = null,
+                                    tint = if (plugin.enabled) colors.primary else colors.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = plugin.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (plugin.enabled) colors.onSurface else colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val sub = listOf(plugin.version, plugin.source).filter { it.isNotBlank() }.joinToString(" • ")
+                                    if (sub.isNotBlank()) {
+                                        Text(
+                                            text = sub,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { vm.updatePlugin(plugin.id) },
+                                    enabled = !state.pluginActionBusy,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SystemUpdateAlt,
+                                        contentDescription = "Update plugin",
+                                        tint = colors.onSurfaceVariant,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { removeConfirmId = plugin.id },
+                                    enabled = !state.pluginActionBusy,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = "Remove plugin",
+                                        tint = colors.error,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
