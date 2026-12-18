@@ -3224,11 +3224,21 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     if (isOpeningThis) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(17.dp),
-                                            strokeWidth = 2.dp,
-                                            color = colors.primary,
-                                        )
+                                        val frac = state.openingFileFraction
+                                        if (frac != null) {
+                                            CircularProgressIndicator(
+                                                progress = { frac },
+                                                modifier = Modifier.size(17.dp),
+                                                strokeWidth = 2.dp,
+                                                color = colors.primary,
+                                            )
+                                        } else {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(17.dp),
+                                                strokeWidth = 2.dp,
+                                                color = colors.primary,
+                                            )
+                                        }
                                     } else {
                                         Icon(
                                             imageVector = fileIconFor(label),
@@ -3246,7 +3256,16 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        if (meta != null) {
+                                        val progressText = if (isOpeningThis) state.openingFileProgress else null
+                                        if (!progressText.isNullOrBlank()) {
+                                            Text(
+                                                text = progressText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        } else if (meta != null) {
                                             val metaStr = buildString {
                                                 append(formatFileSize(meta.sizeBytes))
                                                 val d = formatShortDate(meta.modifiedEpochSec)
@@ -3265,16 +3284,30 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                         }
                                     }
                                     Box(contentAlignment = Alignment.Center) {
-                                        IconButton(
-                                            onClick = { menuExpandedPath = full },
-                                            modifier = Modifier.size(34.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.MoreVert,
-                                                contentDescription = "File options",
-                                                tint = colors.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp),
-                                            )
+                                        if (isOpeningThis) {
+                                            IconButton(
+                                                onClick = { vm.cancelOpenFile() },
+                                                modifier = Modifier.size(34.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Cancel",
+                                                    tint = colors.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        } else {
+                                            IconButton(
+                                                onClick = { menuExpandedPath = full },
+                                                modifier = Modifier.size(34.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.MoreVert,
+                                                    contentDescription = "File options",
+                                                    tint = colors.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
                                         }
                                         DropdownMenu(
                                             expanded = menuExpandedPath == full,
