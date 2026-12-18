@@ -1973,6 +1973,7 @@ fun DiffViewerSheet(state: AppUiState, vm: MainViewModel) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
@@ -1980,6 +1981,10 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
     var showPathInput by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
+    var menuExpandedPath by remember { mutableStateOf<String?>(null) }
+    var renameTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var customPath by remember(state.folderBrowsePath) { mutableStateOf(state.folderBrowsePath) }
 
     val allSubdirs = remember(state.folderBrowseEntries) {
@@ -2156,6 +2161,94 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                 },
                 dismissButton = {
                     TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel") }
+                },
+            )
+        }
+
+        renameTarget?.let { (targetPath, oldName) ->
+            val cleanNew = renameInput.trim()
+            val invalidRename = cleanNew.isBlank() || cleanNew == oldName ||
+                cleanNew.contains("..") || cleanNew.contains("/") || cleanNew.contains("\\")
+            AlertDialog(
+                onDismissRequest = { renameTarget = null },
+                shape = RoundedCornerShape(22.dp),
+                containerColor = colors.surface,
+                titleContentColor = colors.onSurface,
+                textContentColor = colors.onSurfaceVariant,
+                title = { Text("Rename Folder") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Current: $oldName",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        OutlinedTextField(
+                            value = renameInput,
+                            onValueChange = { renameInput = it },
+                            label = { Text("New folder name") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            vm.renameFolderInBrowser(currentPath, targetPath, cleanNew)
+                            renameTarget = null
+                            renameInput = ""
+                        },
+                        enabled = !invalidRename,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text("Rename") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+                },
+            )
+        }
+
+        deleteTarget?.let { (targetPath, name) ->
+            AlertDialog(
+                onDismissRequest = { deleteTarget = null },
+                shape = RoundedCornerShape(22.dp),
+                containerColor = colors.surface,
+                titleContentColor = colors.onSurface,
+                textContentColor = colors.onSurfaceVariant,
+                title = { Text("Delete Folder?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Permanently delete \"$name\" and all files inside it? This action cannot be undone.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurface,
+                        )
+                        Text(
+                            text = targetPath,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            vm.deleteFolderInBrowser(currentPath, targetPath, name)
+                            deleteTarget = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError),
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text("Delete") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
                 },
             )
         }
@@ -2395,32 +2488,74 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                 currentPath.isBlank() -> label
                                 else -> "${currentPath.trimEnd('/', '\\')}$sep$label"
                             }
-                            Surface(
-                                onClick = { vm.browseFolder(full) },
-                                color = colors.surfaceVariant,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Surface(
+                                    color = colors.surfaceVariant,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.FolderOpen,
-                                        contentDescription = null,
-                                        tint = if (label.startsWith(".")) colors.onSurfaceVariant.copy(alpha = 0.6f) else colors.primary,
-                                        modifier = Modifier.size(18.dp),
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .combinedClickable(
+                                                onClick = { vm.browseFolder(full) },
+                                                onLongClick = { menuExpandedPath = full },
+                                            )
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.FolderOpen,
+                                            contentDescription = null,
+                                            tint = if (label.startsWith(".")) colors.onSurfaceVariant.copy(alpha = 0.6f) else colors.primary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (label.startsWith(".")) colors.onSurfaceVariant else colors.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Icon(Icons.Rounded.ChevronRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = menuExpandedPath == full,
+                                    onDismissRequest = { menuExpandedPath = null },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Rename") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Edit,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpandedPath = null
+                                            renameInput = label
+                                            renameTarget = full to label
+                                        },
                                     )
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = if (label.startsWith(".")) colors.onSurfaceVariant else colors.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
+                                    DropdownMenuItem(
+                                        text = { Text("Delete", color = colors.error) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Delete,
+                                                contentDescription = null,
+                                                tint = colors.error,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpandedPath = null
+                                            deleteTarget = full to label
+                                        },
                                     )
-                                    Icon(Icons.Rounded.ChevronRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
