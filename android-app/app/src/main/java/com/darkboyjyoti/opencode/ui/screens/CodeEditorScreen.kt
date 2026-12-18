@@ -102,6 +102,20 @@ import io.github.rosemoe.sora.lang.diagnostic.DiagnosticRegion
 import io.github.rosemoe.sora.lang.diagnostic.DiagnosticsContainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import android.content.Intent
+import android.net.Uri
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalContext
+import java.io.ByteArrayInputStream
+import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.runBlocking
+
 
 
 internal fun shortenHomePath(path: String): String {
@@ -765,14 +779,446 @@ private fun checkSyntaxIssues(text: String, fileName: String): List<SyntaxIssue>
     return issues.sortedBy { it.line }
 }
 
+private fun escapeHtml(s: String): String = buildString(s.length + 16) {
+    for (c in s) {
+        when (c) {
+            '&' -> append("&amp;")
+            '<' -> append("&lt;")
+            '>' -> append("&gt;")
+            '"' -> append("&quot;")
+            else -> append(c)
+        }
+    }
+}
+
+private fun colorToHex(argb: Int): String = String.format("#%06X", argb and 0xFFFFFF)
+
+private fun renderInlineMarkdown(raw: String): String {
+    // Preserve raw inline HTML tags (<img ...>, <a ...>, <br>, <b>, <i>, <code>, <kbd>, <sub>, <sup>, <span>, etc.)
+    // while converting Markdown inline syntax outside HTML tags and code spans.
+    val out = StringBuilder(raw.length + 32)
+    var i = 0
+    val n = raw.length
+    while (i < n) {
+        val c = raw[i]
+        // 1. Inline code span `...`
+        if (c == '`') {
+            val end = raw.indexOf('`', i + 1)
+            if (end > i) {
+                out.append("<code>").append(escapeHtml(raw.substring(i + 1, end))).append("</code>")
+                i = end + 1
+                continue
+            }
+        }
+        // 2. Raw HTML tag <...>
+        if (c == '<' && i + 1 < n && (raw[i + 1].isLetter() || raw[i + 1] == '/' || raw[i + 1] == '!')) {
+            val end = raw.indexOf('>', i + 1)
+            if (end > i) {
+                out.append(raw.substring(i, end + 1))
+                i = end + 1
+                continue
+            }
+        }
+        // 3. Linked image [![alt](imgUrl)](linkUrl)
+        if (c == '[' && i + 1 < n && raw[i + 1] == '!') {
+            val m = Regex("""^\[!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)\]\(([^)\s]+)\)""").find(raw.substring(i))
+            if (m != null) {
+                val alt = escapeHtml(m.groupValues[1])
+                val imgSrc = m.groupValues[2]
+                val href = m.groupValues[4]
+                out.append("""<a href="$href"><img src="$imgSrc" alt="$alt" /></a>""")
+                i += m.value.length
+                continue
+            }
+        }
+        // 4. Image ![alt](url)
+        if (c == '!' && i + 1 < n && raw[i + 1] == '[') {
+            val m = Regex("""^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)""").find(raw.substring(i))
+            if (m != null) {
+                val alt = escapeHtml(m.groupValues[1])
+                val imgSrc = m.groupValues[2]
+                out.append("""<img src="$imgSrc" alt="$alt" />""")
+                i += m.value.length
+                continue
+            }
+        }
+        // 5. Link [label](url)
+        if (c == '[') {
+            val m = Regex("""^\[([^\]]+)\]\(([^)\s]+)\)""").find(raw.substring(i))
+            if (m != null) {
+                val label = renderInlineMarkdown(m.groupValues[1])
+                val href = m.groupValues[2]
+                out.append("""<a href="$href">$label</a>""")
+                i += m.value.length
+                continue
+            }
+        }
+        // 6. Bold **...** or __...__
+        if ((c == '*' && i + 1 < n && raw[i + 1] == '*') || (c == '_' && i + 1 < n && raw[i + 1] == '_')) {
+            val delim = "$c$c"
+            val end = raw.indexOf(delim, i + 2)
+            if (end > i + 2) {
+                out.append("<strong>").append(renderInlineMarkdown(raw.substring(i + 2, end))).append("</strong>")
+                i = end + 2
+                continue
+            }
+        }
+        // 7. Strikethrough ~~...~~
+        if (c == '~' && i + 1 < n && raw[i + 1] == '~') {
+            val end = raw.indexOf("~~", i + 2)
+            if (end > i + 2) {
+                out.append("<del>").append(renderInlineMarkdown(raw.substring(i + 2, end))).append("</del>")
+                i = end + 2
+                continue
+            }
+        }
+        // 8. Italic *...*
+        if (c == '*' && (i == 0 || !raw[i - 1].isLetterOrDigit())) {
+            val end = raw.indexOf('*', i + 1)
+            if (end > i + 1 && !raw[i + 1].isWhitespace()) {
+                out.append("<em>").append(renderInlineMarkdown(raw.substring(i + 1, end))).append("</em>")
+                i = end + 1
+                continue
+            }
+        }
+        // 9. Bare URL https://... or http://...
+        if (raw.startsWith("https://", i) || raw.startsWith("http://", i)) {
+            var end = i
+            while (end < n && !raw[end].isWhitespace() && raw[end] !in "<>\"'") end++
+            while (end > i && raw[end - 1] in ".,;:!?)") end--
+            val url = raw.substring(i, end)
+            out.append("""<a href="$url">${escapeHtml(url)}</a>""")
+            i = end
+            continue
+        }
+        out.append(c)
+        i++
+    }
+    return out.toString()
+}
+
+private fun renderMarkdownToHtml(
+    markdown: String,
+    bgHex: String,
+    surfaceHex: String,
+    textHex: String,
+    mutedHex: String,
+    primaryHex: String,
+    borderHex: String,
+): String {
+    val lines = markdown.replace("\r\n", "\n").split('\n')
+    val body = StringBuilder(markdown.length * 2 + 256)
+    var i = 0
+    val n = lines.size
+    val htmlBlockOpen = Regex("^\\s*<(?:p|div|h[1-6]|table|thead|tbody|tr|td|th|ul|ol|li|details|summary|blockquote|hr|br|img|a|center|section|article|header|footer|figure|figcaption|pre|code|!--)\\b", RegexOption.IGNORE_CASE)
+
+    fun isTableSep(line: String): Boolean {
+        val t = line.trim().trim('|')
+        if (!t.contains('-')) return false
+        return t.split('|').all { cell -> cell.trim().matches(Regex("^:?-{2,}:?$")) }
+    }
+
+    fun splitCells(line: String): List<String> =
+        line.trim().removePrefix("|").removeSuffix("|").split('|').map { it.trim() }
+
+    while (i < n) {
+        val line = lines[i]
+        val trimmed = line.trim()
+
+        if (trimmed.isEmpty()) {
+            i++
+            continue
+        }
+
+        // 1. Fenced code block ```
+        if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+            val fence = if (trimmed.startsWith("```")) "```" else "~~~"
+            val lang = trimmed.removePrefix(fence).trim()
+            i++
+            val codeBuf = StringBuilder()
+            while (i < n && !lines[i].trim().startsWith(fence)) {
+                if (codeBuf.isNotEmpty()) codeBuf.append('\n')
+                codeBuf.append(lines[i])
+                i++
+            }
+            if (i < n) i++
+            val langBadge = if (lang.isNotBlank()) """<div class="code-lang">${escapeHtml(lang)}</div>""" else ""
+            body.append("""<div class="code-box">$langBadge<pre><code>${escapeHtml(codeBuf.toString())}</code></pre></div>""")
+            continue
+        }
+
+        // 2. Raw HTML block (pass through cleanly so <p align="center">, <img>, <h1>, <a href>, <details> render natively!)
+        if (htmlBlockOpen.containsMatchIn(line)) {
+            val htmlBuf = StringBuilder()
+            while (i < n && lines[i].trim().isNotEmpty()) {
+                htmlBuf.append(lines[i]).append('\n')
+                i++
+            }
+            body.append(htmlBuf.toString())
+            continue
+        }
+
+        // 3. ATX Heading # .. ######
+        val hMatch = Regex("^(#{1,6})\\s+(.+?)(?:\\s+#+)?$").find(trimmed)
+        if (hMatch != null) {
+            val level = hMatch.groupValues[1].length
+            body.append("<h$level>").append(renderInlineMarkdown(hMatch.groupValues[2])).append("</h$level>\n")
+            i++
+            continue
+        }
+
+        // 4. Horizontal Rule
+        if (trimmed.matches(Regex("^([-*_]\\s*){3,}$"))) {
+            body.append("<hr />\n")
+            i++
+            continue
+        }
+
+        // 5. GFM Table
+        if (line.contains('|') && i + 1 < n && isTableSep(lines[i + 1])) {
+            val headers = splitCells(line)
+            i += 2
+            body.append("""<div class="table-wrap"><table><thead><tr>""")
+            headers.forEach { h -> body.append("<th>").append(renderInlineMarkdown(h)).append("</th>") }
+            body.append("</tr></thead><tbody>")
+            while (i < n && lines[i].contains('|') && lines[i].trim().isNotEmpty()) {
+                val cells = splitCells(lines[i])
+                body.append("<tr>")
+                for (cIdx in headers.indices) {
+                    val cellText = cells.getOrElse(cIdx) { "" }
+                    body.append("<td>").append(renderInlineMarkdown(cellText)).append("</td>")
+                }
+                body.append("</tr>")
+                i++
+            }
+            body.append("</tbody></table></div>\n")
+            continue
+        }
+
+        // 6. Blockquote >
+        if (trimmed.startsWith(">")) {
+            val qLines = mutableListOf<String>()
+            while (i < n && lines[i].trim().startsWith(">")) {
+                qLines += lines[i].trim().removePrefix(">").trimStart()
+                i++
+            }
+            body.append("<blockquote>").append(qLines.joinToString("<br/>") { renderInlineMarkdown(it) }).append("</blockquote>\n")
+            continue
+        }
+
+        // 7. Unordered list (- / * / +) including task checkboxes [x] / [ ]
+        if (trimmed.matches(Regex("^[-*+]\\s+.*"))) {
+            body.append("<ul>\n")
+            while (i < n && lines[i].trim().matches(Regex("^[-*+]\\s+.*"))) {
+                val itemRaw = lines[i].trim().replaceFirst(Regex("^[-*+]\\s+"), "")
+                val rendered = when {
+                    itemRaw.startsWith("[x] ", ignoreCase = true) ->
+                        """<input type="checkbox" checked disabled /> ${renderInlineMarkdown(itemRaw.drop(4))}"""
+                    itemRaw.startsWith("[ ] ") ->
+                        """<input type="checkbox" disabled /> ${renderInlineMarkdown(itemRaw.drop(4))}"""
+                    else -> renderInlineMarkdown(itemRaw)
+                }
+                body.append("<li>").append(rendered).append("</li>\n")
+                i++
+            }
+            body.append("</ul>\n")
+            continue
+        }
+
+        // 8. Ordered list (1. / 2.)
+        if (trimmed.matches(Regex("^\\d+\\.\\s+.*"))) {
+            body.append("<ol>\n")
+            while (i < n && lines[i].trim().matches(Regex("^\\d+\\.\\s+.*"))) {
+                val itemRaw = lines[i].trim().replaceFirst(Regex("^\\d+\\.\\s+"), "")
+                body.append("<li>").append(renderInlineMarkdown(itemRaw)).append("</li>\n")
+                i++
+            }
+            body.append("</ol>\n")
+            continue
+        }
+
+        // 9. Paragraph
+        val pLines = mutableListOf<String>()
+        while (
+            i < n &&
+            lines[i].trim().isNotEmpty() &&
+            !lines[i].trim().startsWith("#") &&
+            !lines[i].trim().startsWith("```") &&
+            !lines[i].trim().startsWith("~~~") &&
+            !lines[i].trim().startsWith(">") &&
+            !lines[i].trim().matches(Regex("^[-*+]\\s+.*")) &&
+            !lines[i].trim().matches(Regex("^\\d+\\.\\s+.*")) &&
+            !htmlBlockOpen.containsMatchIn(lines[i])
+        ) {
+            pLines += lines[i].trim()
+            i++
+        }
+        body.append("<p>").append(pLines.joinToString(" ") { renderInlineMarkdown(it) }).append("</p>\n")
+    }
+
+    return """<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: $bgHex;
+    color: $textHex;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 15px;
+    line-height: 1.65;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+  }
+  .md-container {
+    max-width: 820px;
+    margin: 0 auto;
+    padding: 16px 16px 36px 16px;
+  }
+  h1, h2, h3, h4, h5, h6 {
+    color: $textHex;
+    margin: 1.15em 0 0.5em 0;
+    line-height: 1.3;
+    font-weight: 600;
+  }
+  h1 { font-size: 1.65em; border-bottom: 1px solid $borderHex; padding-bottom: 0.3em; }
+  h2 { font-size: 1.35em; border-bottom: 1px solid $borderHex; padding-bottom: 0.25em; }
+  h3 { font-size: 1.15em; }
+  p { margin: 0.7em 0; }
+  a { color: $primaryHex; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  img {
+    max-width: 100%;
+    height: auto;
+    vertical-align: middle;
+    border-radius: 6px;
+  }
+  p[align="center"] img, center img { margin: 3px; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.88em;
+    background: $surfaceHex;
+    padding: 2px 6px;
+    border-radius: 6px;
+    border: 1px solid $borderHex;
+  }
+  .code-box {
+    background: $surfaceHex;
+    border: 1px solid $borderHex;
+    border-radius: 10px;
+    margin: 12px 0;
+    overflow: hidden;
+  }
+  .code-lang {
+    font-family: ui-monospace, monospace;
+    font-size: 11px;
+    color: $mutedHex;
+    padding: 5px 12px;
+    border-bottom: 1px solid $borderHex;
+  }
+  pre {
+    margin: 0;
+    padding: 12px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  pre code {
+    background: transparent;
+    border: none;
+    padding: 0;
+    font-size: 13px;
+    line-height: 1.5;
+    white-space: pre;
+  }
+  .table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    margin: 12px 0;
+    border-radius: 10px;
+    border: 1px solid $borderHex;
+  }
+  table {
+    border-collapse: collapse;
+    width: max-content;
+    min-width: 100%;
+    font-size: 13.5px;
+  }
+  th, td {
+    padding: 8px 12px;
+    border: 1px solid $borderHex;
+    text-align: left;
+  }
+  th {
+    background: $surfaceHex;
+    font-weight: 600;
+  }
+  blockquote {
+    margin: 10px 0;
+    padding: 6px 14px;
+    border-left: 3px solid $primaryHex;
+    background: $surfaceHex;
+    color: $mutedHex;
+    border-radius: 0 8px 8px 0;
+  }
+  ul, ol { padding-left: 22px; margin: 8px 0; }
+  li { margin: 4px 0; }
+  hr { border: none; border-top: 1px solid $borderHex; margin: 16px 0; }
+  details {
+    background: $surfaceHex;
+    border: 1px solid $borderHex;
+    border-radius: 10px;
+    padding: 8px 12px;
+    margin: 10px 0;
+  }
+  summary { cursor: pointer; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="md-container">
+$body
+</div>
+</body>
+</html>"""
+}
+
+private fun resolveRelativeFilePath(baseDir: String, relRaw: String): String {
+    val cleanRel = URLDecoder.decode(relRaw.substringBefore('#').substringBefore('?'), "UTF-8").trim()
+    val isWin = baseDir.contains("\\")
+    val sep = if (isWin) "\\" else "/"
+    val rawJoined = when {
+        cleanRel.startsWith("/") -> cleanRel
+        baseDir.isBlank() -> cleanRel
+        else -> "${baseDir.trimEnd('/', '\\')}$sep${cleanRel.trimStart('/')}"
+    }
+    val parts = rawJoined.split('/', '\\')
+    val resolved = ArrayDeque<String>()
+    val leadingSlash = rawJoined.startsWith("/")
+    for (p in parts) {
+        when (p) {
+            "", "." -> Unit
+            ".." -> if (resolved.isNotEmpty()) resolved.removeLast()
+            else -> resolved.addLast(p)
+        }
+    }
+    val joined = resolved.joinToString(sep)
+    return if (leadingSlash && !isWin) "/$joined" else joined
+}
+
 @Composable
 fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
+    val ctx = LocalContext.current
     val isDarkTheme = colors.background.luminance() < 0.5f
     val editorState = state.editorFile
     val isMarkdown = remember(editorState.fileName) { isMarkdownFileName(editorState.fileName) }
 
     var editorRef by remember { mutableStateOf<CodeEditor?>(null) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var savedContent by remember(editorState.path, editorState.version) { mutableStateOf(editorState.content) }
     var liveContent by remember(editorState.path, editorState.version) { mutableStateOf(editorState.content) }
     val isDirty = liveContent != savedContent
@@ -784,6 +1230,9 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
     var ctrlActive by remember { mutableStateOf(false) }
     var shiftActive by remember { mutableStateOf(false) }
     var altActive by remember { mutableStateOf(false) }
+    val ctrlActiveRef = remember { AtomicBoolean(false) }
+    SideEffect { ctrlActiveRef.set(ctrlActive) }
+
     val repeatScope = rememberCoroutineScope()
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -792,6 +1241,12 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
     var showUnsavedDialog by remember { mutableStateOf(false) }
     var syntaxIssues by remember(editorState.path, editorState.version) { mutableStateOf<List<SyntaxIssue>>(emptyList()) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
+    val mdAssetCache = remember(editorState.path) { ConcurrentHashMap<String, Pair<ByteArray, String>>() }
+
+    val fullParentDir = remember(editorState.path) {
+        val idx = maxOf(editorState.path.lastIndexOf('/'), editorState.path.lastIndexOf('\\'))
+        if (idx > 0) editorState.path.substring(0, idx) else ""
+    }
 
     val applyThemeToEditor: (CodeEditor) -> Unit = { ed ->
         val scheme = EditorColorScheme()
@@ -907,14 +1362,13 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
         }
     }
 
-    LaunchedEffect(searchQuery, showSearchBar, isMarkdownPreview, editorRef, liveContent) {
+    LaunchedEffect(searchQuery, showSearchBar, isMarkdownPreview, editorRef, webViewRef) {
         if (!showSearchBar || searchQuery.isEmpty()) {
             runCatching { editorRef?.searcher?.stopSearch() }
+            runCatching { webViewRef?.clearMatches() }
             matchCount = 0
         } else if (isMarkdownPreview) {
-            matchCount = withContext(Dispatchers.Default) {
-                Regex(Regex.escape(searchQuery), RegexOption.IGNORE_CASE).findAll(liveContent).count()
-            }
+            runCatching { webViewRef?.findAllAsync(searchQuery) }
         } else {
             val ed = editorRef ?: return@LaunchedEffect
             runCatching {
@@ -931,6 +1385,8 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
         onDispose {
             runCatching { editorRef?.release() }
             editorRef = null
+            runCatching { webViewRef?.destroy() }
+            webViewRef = null
         }
     }
 
@@ -1024,9 +1480,21 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
         )
     }
 
-    val parentPath = remember(editorState.path) {
-        val idx = maxOf(editorState.path.lastIndexOf('/'), editorState.path.lastIndexOf('\\'))
-        if (idx > 0) shortenHomePath(editorState.path.substring(0, idx)) else ""
+    val parentPath = remember(fullParentDir) {
+        if (fullParentDir.isNotBlank()) shortenHomePath(fullParentDir) else ""
+    }
+
+    val renderedMdHtml = remember(liveContent, isDarkTheme, isMarkdownPreview) {
+        if (!isMarkdownPreview) ""
+        else renderMarkdownToHtml(
+            markdown = liveContent.ifBlank { "_Empty Markdown file_" },
+            bgHex = colorToHex(colors.background.toArgb()),
+            surfaceHex = colorToHex(colors.surfaceVariant.toArgb()),
+            textHex = colorToHex(colors.onBackground.toArgb()),
+            mutedHex = colorToHex(colors.onSurfaceVariant.toArgb()),
+            primaryHex = colorToHex(colors.primary.toArgb()),
+            borderHex = colorToHex(colors.outline.toArgb()),
+        )
     }
 
     Column(
@@ -1086,7 +1554,6 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
             }
 
             if (isMarkdownPreview) {
-                // Markdown Reader Header: Search + Edit
                 IconButton(
                     onClick = { showSearchBar = !showSearchBar },
                     modifier = Modifier.size(34.dp),
@@ -1123,7 +1590,6 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                     }
                 }
             } else {
-                // Code Editor Header: Optional Syntax Error Pill + Preview (for .md) + Undo/Redo + Search + Wrap + Save
                 if (syntaxIssues.isNotEmpty()) {
                     Surface(
                         onClick = { showDiagnosticsDialog = true },
@@ -1265,7 +1731,7 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
             }
         }
 
-        // Collapsible Search Bar (works in BOTH Markdown Reader & Code Editor!)
+        // Collapsible Search Bar (live Prev/Next highlight in BOTH Markdown Reader & Code Editor!)
         AnimatedVisibility(visible = showSearchBar) {
             Column(
                 modifier = Modifier
@@ -1287,7 +1753,9 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                         shape = RoundedCornerShape(10.dp),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = {
-                            if (!isMarkdownPreview) {
+                            if (isMarkdownPreview) {
+                                runCatching { webViewRef?.findNext(true) }
+                            } else {
                                 runCatching { editorRef?.searcher?.gotoNext() }
                             }
                         }),
@@ -1301,25 +1769,29 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    if (isMarkdownPreview) {
-                        if (searchQuery.isNotEmpty() && matchCount > 0) {
-                            TextButton(
-                                onClick = { isMarkdownPreview = false },
-                            ) { Text("Jump") }
-                        }
-                    } else {
-                        IconButton(
-                            onClick = { runCatching { editorRef?.searcher?.gotoPrevious() } },
-                            modifier = Modifier.size(34.dp),
-                        ) {
-                            Icon(Icons.Rounded.KeyboardArrowUp, "Previous", tint = colors.onSurface)
-                        }
-                        IconButton(
-                            onClick = { runCatching { editorRef?.searcher?.gotoNext() } },
-                            modifier = Modifier.size(34.dp),
-                        ) {
-                            Icon(Icons.Rounded.KeyboardArrowDown, "Next", tint = colors.onSurface)
-                        }
+                    IconButton(
+                        onClick = {
+                            if (isMarkdownPreview) {
+                                runCatching { webViewRef?.findNext(false) }
+                            } else {
+                                runCatching { editorRef?.searcher?.gotoPrevious() }
+                            }
+                        },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowUp, "Previous", tint = colors.onSurface)
+                    }
+                    IconButton(
+                        onClick = {
+                            if (isMarkdownPreview) {
+                                runCatching { webViewRef?.findNext(true) }
+                            } else {
+                                runCatching { editorRef?.searcher?.gotoNext() }
+                            }
+                        },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowDown, "Next", tint = colors.onSurface)
                     }
                     IconButton(
                         onClick = {
@@ -1371,7 +1843,7 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
 
         HorizontalDivider(color = colors.outline)
 
-        // Main Body: Responsive Markdown Reader OR Sora Code Editor
+        // Main Body: GitHub-Grade WebView Markdown Reader OR Sora Code Editor
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -1418,33 +1890,98 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                     }
                 }
                 isMarkdownPreview -> {
-                    // Responsive Markdown Reader (clickable URLs, horizontally scrollable tables & code boxes, selectable text)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
-                        contentAlignment = Alignment.TopCenter,
-                    ) {
-                        SelectionContainer {
-                            Column(
-                                modifier = Modifier
-                                    .widthIn(max = 820.dp)
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                            ) {
-                                MarkdownText(
-                                    markdown = liveContent.ifBlank { "_Empty Markdown file_" },
-                                    modifier = Modifier.fillMaxWidth(),
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { wCtx ->
+                            WebView(wCtx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
                                 )
+                                setBackgroundColor(colors.background.toArgb())
+                                settings.javaScriptEnabled = false
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                settings.loadsImagesAutomatically = true
+                                settings.blockNetworkImage = false
+                                settings.builtInZoomControls = false
+                                settings.displayZoomControls = false
+                                setFindListener { _, numberOfMatches, _ ->
+                                    matchCount = numberOfMatches
+                                }
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldInterceptRequest(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                    ): WebResourceResponse? {
+                                        val url = request?.url ?: return null
+                                        if (url.host == "local-md.opencode") {
+                                            val relPath = url.encodedPath?.trimStart('/').orEmpty()
+                                            if (relPath.isBlank()) return null
+                                            val resolvedPath = resolveRelativeFilePath(fullParentDir, relPath)
+                                            val cached = mdAssetCache[resolvedPath] ?: runBlocking {
+                                                vm.readLocalAssetBytes(resolvedPath)
+                                            }?.also { mdAssetCache[resolvedPath] = it }
+                                            if (cached != null) {
+                                                return WebResourceResponse(
+                                                    cached.second,
+                                                    null,
+                                                    ByteArrayInputStream(cached.first),
+                                                )
+                                            }
+                                            return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                                        }
+                                        return super.shouldInterceptRequest(view, request)
+                                    }
+
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                    ): Boolean {
+                                        val uri = request?.url ?: return false
+                                        val urlStr = uri.toString()
+                                        if (uri.host == "local-md.opencode") {
+                                            val relPath = uri.encodedPath?.trimStart('/').orEmpty()
+                                            if (relPath.isNotBlank()) {
+                                                val target = resolveRelativeFilePath(fullParentDir, relPath)
+                                                val name = target.substringAfterLast('/').substringAfterLast('\\')
+                                                vm.openFileInBrowser(target, name, forceExternal = false, share = false)
+                                            }
+                                            return true
+                                        }
+                                        if (urlStr.startsWith("http://", ignoreCase = true) || urlStr.startsWith("https://", ignoreCase = true)) {
+                                            runCatching {
+                                                ctx.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse(urlStr))
+                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                )
+                                            }
+                                            return true
+                                        }
+                                        return true
+                                    }
+                                }
+                                tag = renderedMdHtml.hashCode()
+                                loadDataWithBaseURL("https://local-md.opencode/", renderedMdHtml, "text/html", "UTF-8", null)
+                                webViewRef = this
                             }
-                        }
-                    }
+                        },
+                        update = { wv ->
+                            wv.setBackgroundColor(colors.background.toArgb())
+                            val h = renderedMdHtml.hashCode()
+                            if (wv.tag != h) {
+                                wv.tag = h
+                                wv.loadDataWithBaseURL("https://local-md.opencode/", renderedMdHtml, "text/html", "UTF-8", null)
+                            }
+                        },
+                    )
                 }
                 else -> {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            CodeEditor(ctx).apply {
+                        factory = { edCtx ->
+                            var handlingCtrlShortcut = false
+                            CodeEditor(edCtx).apply {
                                 layoutParams = ViewGroup.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1453,16 +1990,61 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                                 typefaceLineNumber = Typeface.MONOSPACE
                                 setTextSize(13.5f)
                                 isLineNumberEnabled = true
-                                val dp = ctx.resources.displayMetrics.density
+                                val dp = edCtx.resources.displayMetrics.density
                                 setDividerMargin(6f * dp, 10f * dp)
                                 setLineSpacing(4f * dp, 1.25f)
                                 isWordwrap = wordWrap
                                 applyThemeToEditor(this)
                                 setEditorLanguage(UniversalCodeLanguage(editorState.fileName))
-                                subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
-                                    liveContent = this.text.toString()
-                                    canUndo = this.canUndo()
-                                    canRedo = this.canRedo()
+                                subscribeEvent(ContentChangeEvent::class.java) { event, _ ->
+                                    if (!handlingCtrlShortcut &&
+                                        ctrlActiveRef.get() &&
+                                        !event.isCausedByUndoManager &&
+                                        event.action == ContentChangeEvent.ACTION_INSERT
+                                    ) {
+                                        val inserted = event.changedText.toString()
+                                        if (inserted.length == 1) {
+                                            val key = inserted[0].lowercaseChar()
+                                            if (key in setOf('a', 'c', 'x', 'v', 'z', 'y', 's', 'f')) {
+                                                handlingCtrlShortcut = true
+                                                runCatching {
+                                                    this.text.delete(
+                                                        event.changeStart.line,
+                                                        event.changeStart.column,
+                                                        event.changeEnd.line,
+                                                        event.changeEnd.column,
+                                                    )
+                                                }
+                                                ctrlActive = false
+                                                ctrlActiveRef.set(false)
+                                                when (key) {
+                                                    'a' -> runCatching { this.selectAll() }
+                                                    'c' -> runCatching { this.copyText() }
+                                                    'x' -> runCatching { this.cutText() }
+                                                    'v' -> runCatching { this.pasteText() }
+                                                    'z' -> runCatching { this.undo() }
+                                                    'y' -> runCatching { this.redo() }
+                                                    'f' -> showSearchBar = true
+                                                    's' -> {
+                                                        val txtNow = this.text.toString()
+                                                        savedContent = txtNow
+                                                        liveContent = txtNow
+                                                        vm.saveEditorFile(txtNow, closeAfter = false)
+                                                    }
+                                                }
+                                                handlingCtrlShortcut = false
+                                                liveContent = this.text.toString()
+                                                canUndo = this.canUndo()
+                                                canRedo = this.canRedo()
+                                                return@subscribeEvent
+                                            }
+                                        }
+                                    }
+                                    if (!handlingCtrlShortcut) {
+                                        liveContent = this.text.toString()
+                                        canUndo = this.canUndo()
+                                        canRedo = this.canRedo()
+                                    }
                                 }
                                 setText(liveContent)
                                 editorRef = this
@@ -1480,7 +2062,7 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
 
         // Two-Row Center-Wide Bottom Toolbar (ONLY in Code Edit mode):
         // Row 1 (Top): Smart Context-Aware Symbols
-        // Row 2 (Bottom): Esc · Tab · Ctrl · Shift · Alt · ← ↑ ↓ → · Home · End · PgUp · PgDn · Del
+        // Row 2 (Bottom): Uniform-spaced & uniform-styled Esc · Tab · Ctrl · Shift · Alt · ← ↑ ↓ → · Home · End · PgUp · PgDn · Del
         if (!isMarkdownPreview && !editorState.isLoading && editorState.error == null) {
             val latestCtrl by rememberUpdatedState(ctrlActive)
             val latestShift by rememberUpdatedState(shiftActive)
@@ -1516,7 +2098,7 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                 runCatching { ed.moveOrExtendSelection(movement, extend) }
             }
 
-            // Optional Ctrl Quick Shortcut Bar
+            // Optional Ctrl Quick Shortcut Bar (works alongside Ctrl+A/C/X/V/Z/Y/S/F on soft keyboard!)
             AnimatedVisibility(visible = ctrlActive) {
                 Column {
                     HorizontalDivider(color = colors.outline)
@@ -1589,10 +2171,10 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.surface)
-                    .padding(vertical = 5.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                    .padding(vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // ROW 1 (TOP): Smart Context-Aware Symbols (center-wide responsive!)
+                // ROW 1 (TOP): Smart Context-Aware Symbols (uniform 6dp gap, center-wide responsive)
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                     val minW = maxWidth
                     Row(
@@ -1600,7 +2182,7 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                             .horizontalScroll(rememberScrollState())
                             .widthIn(min = minW)
                             .padding(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         smartSymbols.forEach { sym ->
@@ -1613,7 +2195,7 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                                 },
                                 shape = RoundedCornerShape(8.dp),
                                 color = colors.surfaceVariant,
-                                border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.4f)),
+                                border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.5f)),
                                 modifier = Modifier.height(32.dp),
                             ) {
                                 Box(
@@ -1633,7 +2215,8 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                     }
                 }
 
-                // ROW 2 (BOTTOM): Esc · Tab · Ctrl · Shift · Alt · ← ↑ ↓ → · Home · End · PgUp · PgDn · Del
+                // ROW 2 (BOTTOM): Uniform 6dp spacing & uniform color for ALL soft keys!
+                // Order: Esc · Tab · Ctrl · Shift · Alt · ← · ↑ · ↓ · → · Home · End · PgUp · PgDn · Del
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                     val minW = maxWidth
                     Row(
@@ -1641,7 +2224,7 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                             .horizontalScroll(rememberScrollState())
                             .widthIn(min = minW)
                             .padding(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         // 1. Esc
@@ -1760,51 +2343,65 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                             }
                         }
 
-                        // 4. Arrow Keys (← ↑ ↓ →) — tap + long-press repeat
+                        // 4. Arrow Keys (← ↑ ↓ →) — SAME color & uniform 6dp gap as other keys,
+                        //    swipe-safe (touchSlop check so scrolling NEVER triggers arrow press!)
                         val arrowButtons = listOf(
                             Triple(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Left", "LEFT"),
                             Triple(Icons.Rounded.KeyboardArrowUp, "Up", "UP"),
                             Triple(Icons.Rounded.KeyboardArrowDown, "Down", "DOWN"),
                             Triple(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Right", "RIGHT"),
                         )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            arrowButtons.forEach { (icon, desc, dir) ->
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (shiftActive) colors.primaryContainer else colors.primaryContainer.copy(alpha = 0.65f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (shiftActive) colors.primary else colors.primary.copy(alpha = 0.4f),
-                                    ),
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .pointerInput(dir) {
-                                            awaitEachGesture {
-                                                awaitFirstDown(requireUnconsumed = false)
-                                                performArrow(dir)
-                                                val repeatJob = repeatScope.launch {
-                                                    delay(360)
+                        arrowButtons.forEach { (icon, desc, dir) ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = colors.surfaceVariant,
+                                border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .width(36.dp)
+                                    .height(34.dp)
+                                    .pointerInput(dir) {
+                                        val slop = viewConfiguration.touchSlop
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            var moved = false
+                                            var repeating = false
+                                            val repeatJob = repeatScope.launch {
+                                                delay(340)
+                                                if (!moved) {
+                                                    repeating = true
                                                     while (true) {
                                                         performArrow(dir)
                                                         delay(55)
                                                     }
                                                 }
-                                                waitForUpOrCancellation()
-                                                repeatJob.cancel()
                                             }
-                                        },
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = desc,
-                                            tint = colors.primary,
-                                            modifier = Modifier.size(19.dp),
-                                        )
-                                    }
+                                            while (true) {
+                                                val ev = awaitPointerEvent()
+                                                val change = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                if (!change.pressed) {
+                                                    repeatJob.cancel()
+                                                    if (!moved && !repeating) {
+                                                        performArrow(dir)
+                                                    }
+                                                    break
+                                                }
+                                                if ((change.position - down.position).getDistance() > slop) {
+                                                    moved = true
+                                                    repeatJob.cancel()
+                                                    break
+                                                }
+                                            }
+                                            repeatJob.cancel()
+                                        }
+                                    },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = desc,
+                                        tint = colors.onSurface,
+                                        modifier = Modifier.size(19.dp),
+                                    )
                                 }
                             }
                         }
@@ -1858,18 +2455,18 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                                 onClick = action,
                                 shape = RoundedCornerShape(8.dp),
                                 color = colors.surfaceVariant,
-                                border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.45f)),
+                                border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.55f)),
                                 modifier = Modifier.height(34.dp),
                             ) {
                                 Box(
-                                    modifier = Modifier.padding(horizontal = 9.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = label,
                                         fontFamily = FontFamily.Monospace,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = colors.onSurface,
                                     )
                                 }
