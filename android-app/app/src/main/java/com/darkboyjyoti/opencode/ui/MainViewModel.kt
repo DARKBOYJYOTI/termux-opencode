@@ -3661,7 +3661,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 val rawBytes = withContext(Dispatchers.IO) {
-                    val cleanB64 = b64Out.replace(Regex("\s+"), "")
+                    val cleanB64 = b64Out.replace(Regex("\\s+"), "")
                     if (cleanB64.isEmpty()) ByteArray(0) else Base64.decode(cleanB64, Base64.DEFAULT)
                 }
 
@@ -3949,7 +3949,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 // 1. Live CLI query on connected OpenCode server
                 val (_, listOut, _) = runShellWithOutput(effectiveDir(), "opencode plugin list 2>&1", timeoutMs = 20_000L)
-                val stripAnsi = Regex("\u001B\[[;\d]*[ -/]*[@-~]")
+                val stripAnsi = Regex("\u001B\\[[;\\d]*[ -/]*[@-~]")
                 listOut.lineSequence()
                     .map { stripAnsi.replace(it, "").trim() }
                     .filter { line ->
@@ -3961,7 +3961,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .forEach { line ->
                         val cleaned = line.removePrefix("•").removePrefix("-").removePrefix("*").trim()
                         if (cleaned.isNotBlank()) {
-                            val tokens = cleaned.split(Regex("\s+"))
+                            val tokens = cleaned.split(Regex("\\s+"))
                             val id = tokens.first()
                             val version = tokens.drop(1).firstOrNull { it.startsWith("v") || it.firstOrNull()?.isDigit() == true }.orEmpty()
                             val rest = tokens.drop(1).filterNot { it == version }.joinToString(" ")
