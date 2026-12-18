@@ -67,6 +67,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -2308,6 +2309,105 @@ fun SettingsScreen(
                                         }
                                     },
                                 )
+                            }
+                        }
+                        SectionCard("Background & Keep Alive") {
+                            val kaCtx = androidx.compose.ui.platform.LocalContext.current
+                            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                            val wakeHeld by com.darkboyjyoti.opencode.data.StandaloneEngineService.wakeLockHeld
+                                .collectAsStateWithLifecycle()
+                            var isBatteryUnrestricted by remember {
+                                mutableStateOf(
+                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                                        val pm = kaCtx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                                        pm?.isIgnoringBatteryOptimizations(kaCtx.packageName) == true
+                                    } else true
+                                )
+                            }
+                            DisposableEffect(lifecycleOwner) {
+                                val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                                        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M
+                                    ) {
+                                        val pm = kaCtx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                                        isBatteryUnrestricted = pm?.isIgnoringBatteryOptimizations(kaCtx.packageName) == true
+                                    }
+                                }
+                                lifecycleOwner.lifecycle.addObserver(obs)
+                                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = "CPU & Wi-Fi WakeLock",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        text = if (wakeHeld) "Active — prevents sleep when minimized" else "Keep server & chat stream awake on screen-off",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (wakeHeld) EmeraldOk else colors.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = state.settings.wakeLockEnabled,
+                                    onCheckedChange = { vm.setWakeLockEnabled(it) },
+                                )
+                            }
+                            HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = "Unrestricted Battery",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        text = if (isBatteryUnrestricted) "Allowed — Android won't kill on minimize" else "Recommended to stop OS from closing the app",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isBatteryUnrestricted) EmeraldOk else colors.onSurfaceVariant,
+                                    )
+                                }
+                                if (isBatteryUnrestricted) {
+                                    Text(
+                                        text = "Allowed",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = EmeraldOk,
+                                    )
+                                } else {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                                                runCatching {
+                                                    val intent = android.content.Intent(
+                                                        android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                                        android.net.Uri.parse("package:${kaCtx.packageName}"),
+                                                    ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                                    kaCtx.startActivity(intent)
+                                                }.onFailure {
+                                                    runCatching {
+                                                        val fallback = android.content.Intent(
+                                                            android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                                                        ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                                        kaCtx.startActivity(fallback)
+                                                    }.onFailure {
+                                                        vm.showToast("Open App Info → Battery → Unrestricted")
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) { Text("Allow") }
+                                }
                             }
                         }
                         } // end APPEARANCE

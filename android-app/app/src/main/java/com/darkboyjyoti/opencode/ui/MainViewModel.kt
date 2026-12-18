@@ -994,6 +994,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             s.serverPort,
                             s.serverPassword,
                             s.bindHost,
+                            wakeLock = s.wakeLockEnabled,
                         )
                         var lastErr: String = probe.message
                         repeat(15) {
@@ -1364,7 +1365,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         sseJob?.cancel()
         fallbackPollJob?.cancel()
-        com.darkboyjyoti.opencode.data.StandaloneEngineService.start(ctx, port, pass, bindHost)
+        com.darkboyjyoti.opencode.data.StandaloneEngineService.start(
+            ctx,
+            port,
+            pass,
+            bindHost,
+            wakeLock = s.wakeLockEnabled,
+        )
         feedback.hapticConfirm(s.hapticFeedback)
         _state.update {
             it.copy(
@@ -4256,6 +4263,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSoundFeedback(enabled: Boolean) = viewModelScope.launch { prefs.setSoundFeedback(enabled) }
     fun setHapticFeedback(enabled: Boolean) = viewModelScope.launch { prefs.setHapticFeedback(enabled) }
     fun setNotificationsEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setNotificationsEnabled(enabled) }
+    fun setKeepAliveEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setKeepAliveEnabled(enabled) }
+    fun setWakeLockEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefs.setWakeLockEnabled(enabled) }
+        com.darkboyjyoti.opencode.data.StandaloneEngineService.setWakeLock(getApplication(), enabled)
+    }
     fun setDisplayName(name: String) = viewModelScope.launch { prefs.setDisplayName(name) }
     fun setOnlineHeroQuotes(enabled: Boolean) = viewModelScope.launch { prefs.setOnlineHeroQuotes(enabled) }
 }

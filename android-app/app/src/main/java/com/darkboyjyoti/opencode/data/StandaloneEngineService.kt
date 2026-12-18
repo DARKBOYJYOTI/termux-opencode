@@ -8,8 +8,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.darkboyjyoti.opencode.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -29,9 +31,12 @@ class StandaloneEngineService : Service() {
     companion object {
         const val ACTION_START = "com.darkboyjyoti.opencode.standalone.START"
         const val ACTION_STOP = "com.darkboyjyoti.opencode.standalone.STOP"
+        const val ACTION_SET_WAKELOCK = "com.darkboyjyoti.opencode.standalone.SET_WAKELOCK"
+        const val ACTION_TOGGLE_WAKELOCK = "com.darkboyjyoti.opencode.standalone.TOGGLE_WAKELOCK"
         const val EXTRA_PORT = "port"
         const val EXTRA_PASSWORD = "password"
         const val EXTRA_BIND_HOST = "bind_host"
+        const val EXTRA_WAKELOCK = "wake_lock"
 
         const val ENGINE_CHANNEL_ID = "opencode_standalone_engine_v2"
         private const val LEGACY_CHANNEL_ID = "opencode_standalone_engine"
@@ -40,29 +45,54 @@ class StandaloneEngineService : Service() {
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
+        private val _wakeLockHeld = MutableStateFlow(false)
+        val wakeLockHeld: StateFlow<Boolean> = _wakeLockHeld.asStateFlow()
+
         private val _lastLog = MutableStateFlow("")
         val lastLog: StateFlow<String> = _lastLog.asStateFlow()
 
-        fun start(context: Context, port: Int, password: String, bindHost: String = "127.0.0.1") {
+        fun start(
+            context: Context,
+            port: Int,
+            password: String,
+            bindHost: String = "127.0.0.1",
+            wakeLock: Boolean = true,
+        ) {
             val safeHost = if (bindHost == "0.0.0.0") "0.0.0.0" else "127.0.0.1"
-            val intent = Intent(context, StandaloneEngineService::class.java).apply {
-                action = ACTION_START
-                putExtra(EXTRA_PORT, port)
-                putExtra(EXTRA_PASSWORD, password)
-                putExtra(EXTRA_BIND_HOST, safeHost)
+            runCatching {
+                val intent = Intent(context, StandaloneEngineService::class.java).apply {
+                    action = ACTION_START
+                    putExtra(EXTRA_PORT, port)
+                    putExtra(EXTRA_PASSWORD, password)
+                    putExtra(EXTRA_BIND_HOST, safeHost)
+                    putExtra(EXTRA_WAKELOCK, wakeLock)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
+        }
+
+        fun setWakeLock(context: Context, enabled: Boolean) {
+            if (!_isRunning.value) return
+            runCatching {
+                val intent = Intent(context, StandaloneEngineService::class.java).apply {
+                    action = ACTION_SET_WAKELOCK
+                    putExtra(EXTRA_WAKELOCK, enabled)
+                }
                 context.startService(intent)
             }
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, StandaloneEngineService::class.java).apply {
-                action = ACTION_STOP
+            runCatching {
+                val intent = Intent(context, StandaloneEngineService::class.java).apply {
+                    action = ACTION_STOP
+                }
+                context.startService(intent)
             }
-            context.startService(intent)
         }
     }
 
@@ -71,6 +101,10 @@ class StandaloneEngineService : Service() {
     private var readerJob: Job? = null
     private var schedulerJob: Job? = null
     private var bridgeServer: StandaloneBridgeServer? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var activePort: Int = 4097
+    private var activeBindHost: String = "127.0.0.1"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -78,9 +112,21 @@ class StandaloneEngineService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 stopEngine()
+                releaseLocks()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_TOGGLE_WAKELOCK -> {
+                applyWakeLock(!_wakeLockHeld.value)
+                updateNotification()
+                return START_STICKY
+            }
+            ACTION_SET_WAKELOCK -> {
+                val want = intent.getBooleanExtra(EXTRA_WAKELOCK, false)
+                applyWakeLock(want)
+                updateNotification()
+                return START_STICKY
             }
             else -> {
                 val port = intent?.getIntExtra(EXTRA_PORT, 4097) ?: 4097
@@ -88,6 +134,10 @@ class StandaloneEngineService : Service() {
                 val bindHost = intent?.getStringExtra(EXTRA_BIND_HOST)
                     ?.takeIf { it == "0.0.0.0" || it == "127.0.0.1" }
                     ?: "127.0.0.1"
+                val wantLock = intent?.getBooleanExtra(EXTRA_WAKELOCK, true) ?: _wakeLockHeld.value
+                activePort = port
+                activeBindHost = bindHost
+                applyWakeLock(wantLock)
                 startForegroundCompat(buildNotification(port, bindHost))
                 StandaloneNotificationListener.ensureBound(this)
                 startEngine(port, password, bindHost)
@@ -97,10 +147,60 @@ class StandaloneEngineService : Service() {
     }
 
     private fun startForegroundCompat(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIF_ID, notification)
+        }
+    }
+
+    private fun applyWakeLock(enable: Boolean) {
+        if (enable) acquireLocks() else releaseLocks()
+    }
+
+    private fun acquireLocks() {
+        runCatching {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "OpenCodeStandalone::EngineWakeLock",
+                )?.apply { setReferenceCounted(false) }
+            }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire()
+            }
+        }
+        runCatching {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm?.createWifiLock(mode, "OpenCodeStandalone::EngineWifiLock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        }
+        _wakeLockHeld.value = wakeLock?.isHeld == true
+    }
+
+    private fun releaseLocks() {
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+        _wakeLockHeld.value = false
+    }
+
+    private fun updateNotification() {
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIF_ID, buildNotification(activePort, activeBindHost))
         }
     }
 
@@ -259,6 +359,12 @@ class StandaloneEngineService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val toggleLockIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, StandaloneEngineService::class.java).apply { action = ACTION_TOGGLE_WAKELOCK },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         val stopIntent = PendingIntent.getService(
             this,
             1,
@@ -266,24 +372,28 @@ class StandaloneEngineService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
+        val held = _wakeLockHeld.value
+        val hostLabel = if (bindHost == "0.0.0.0") "0.0.0.0:$port (LAN)" else "127.0.0.1:$port"
+        val statusText = if (held) "Running on $hostLabel · WakeLock held" else "Running on $hostLabel"
+        val lockActionLabel = if (held) "Release WakeLock" else "Acquire WakeLock"
+
         return NotificationCompat.Builder(this, ENGINE_CHANNEL_ID)
             .setContentTitle("OpenCode Local Engine")
-            .setContentText(
-                if (bindHost == "0.0.0.0") "Running on 0.0.0.0:$port (LAN enabled)"
-                else "Running on 127.0.0.1:$port"
-            )
+            .setContentText(statusText)
             .setSmallIcon(com.darkboyjyoti.opencode.R.drawable.ic_stat_opencode)
-            .setOngoing(false)
+            .setOngoing(true)
             .setSilent(true)
             .setShowWhen(false)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openIntent)
+            .addAction(0, lockActionLabel, toggleLockIntent)
             .addAction(0, "Stop", stopIntent)
             .build()
     }
 
     override fun onDestroy() {
         stopEngine()
+        releaseLocks()
         scope.cancel()
         super.onDestroy()
     }
