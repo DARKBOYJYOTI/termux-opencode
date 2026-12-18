@@ -149,9 +149,7 @@ fun SettingsScreen(
         }
     }
 
-    var shellPath by remember { mutableStateOf("/data/data/com.termux/files/usr/bin/bash") }
     var showAdvanced by remember { mutableStateOf(false) }
-    var showRawConfig by remember { mutableStateOf(false) }
     var editingServer by remember { mutableStateOf<ServerProfile?>(null) }
     var deletingServer by remember { mutableStateOf<ServerProfile?>(null) }
     var showLanWarningDialog by remember { mutableStateOf(false) }
@@ -1679,13 +1677,58 @@ fun SettingsScreen(
                                 )
                             }
                             AnimatedVisibility(visible = showAdvanced) {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    OutlinedTextField(value = shellPath, onValueChange = { shellPath = it }, label = { Text("OpenCode Shell Path") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        FilledTonalButton(onClick = { vm.updateServerShell(shellPath) }, modifier = Modifier.weight(1f)) { Text("Save Shell") }
-                                        OutlinedButton(onClick = { vm.reloadServer() }, modifier = Modifier.weight(1f)) { Text("Reload Config") }
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                            Text(
+                                                text = "Reload Server Config",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.onSurface,
+                                            )
+                                            Text(
+                                                text = "Refresh models, providers & MCPs without restarting",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant,
+                                            )
+                                        }
+                                        FilledTonalButton(
+                                            onClick = { vm.reloadServer() },
+                                            shape = RoundedCornerShape(12.dp),
+                                        ) {
+                                            Text("Reload", maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                    HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                            Text(
+                                                text = "Setup Wizard",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.onSurface,
+                                            )
+                                            Text(
+                                                text = "Re-run initial server & connection setup",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant,
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { vm.openSetupWizard() },
+                                            shape = RoundedCornerShape(12.dp),
+                                        ) {
+                                            Text("Run", maxLines = 1, softWrap = false)
+                                        }
                                     }
                                     if (state.savedPermissions.isNotEmpty()) {
+                                        HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
                                         Text("Saved Tool Permissions (${state.savedPermissions.size})", style = MaterialTheme.typography.labelMedium, color = colors.primary)
                                         state.savedPermissions.take(8).forEach { perm ->
                                             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1699,27 +1742,6 @@ fun SettingsScreen(
                                             }
                                         }
                                     }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { showRawConfig = !showRawConfig }
-                                            .padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text("Raw /api/config JSON", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
-                                        Icon(if (showRawConfig) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = colors.onSurfaceVariant)
-                                    }
-                                    AnimatedVisibility(visible = showRawConfig) {
-                                        Text(
-                                            text = state.rawConfigJson.ifBlank { "Server offline" }.take(3000),
-                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                                            color = colors.onSurfaceVariant,
-                                        )
-                                    }
-                                    OutlinedButton(
-                                        onClick = { vm.openSetupWizard() },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) { Text("Run Setup Wizard") }
                                 }
                             }
                         }
