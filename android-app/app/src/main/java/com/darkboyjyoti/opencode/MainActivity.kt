@@ -146,6 +146,19 @@ class MainActivity : ComponentActivity() {
 
             val isDark = resolveIsDarkTheme(state.settings.themeMode)
             val useDarkStatusBar = isDark || state.screen == AppScreen.TERMINAL
+            val keepScreenOn = state.settings.keepScreenOnWholeApp ||
+                (state.settings.keepScreenOnTerminal && state.screen == AppScreen.TERMINAL)
+
+            DisposableEffect(keepScreenOn) {
+                if (keepScreenOn) {
+                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                onDispose {
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
 
             // Sync status bar / nav bar icon brightness with theme + dark Terminal screen
             LaunchedEffect(useDarkStatusBar, isDark) {

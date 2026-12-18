@@ -86,6 +86,8 @@ data class UserSettings(
     val notificationsEnabled: Boolean = true,
     val keepAliveEnabled: Boolean = true,
     val wakeLockEnabled: Boolean = true,
+    val keepScreenOnTerminal: Boolean = true,
+    val keepScreenOnWholeApp: Boolean = false,
     val pinnedSessionIds: Set<String> = emptySet(),
     val onboardingCompleted: Boolean = false,
     val terminalFontSizePx: Int = 0,
@@ -119,6 +121,8 @@ class AppPrefs(private val context: Context) {
         val NOTIFICATIONS = booleanPreferencesKey("notifications_enabled")
         val KEEP_ALIVE = booleanPreferencesKey("keep_alive_enabled")
         val WAKE_LOCK = booleanPreferencesKey("wake_lock_enabled")
+        val KEEP_SCREEN_ON_TERMINAL = booleanPreferencesKey("keep_screen_on_terminal")
+        val KEEP_SCREEN_ON_WHOLE_APP = booleanPreferencesKey("keep_screen_on_whole_app")
         val PINNED_SESSIONS = stringSetPreferencesKey("pinned_sessions")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         val TERMINAL_FONT_SIZE = intPreferencesKey("terminal_font_size_px")
@@ -210,6 +214,8 @@ class AppPrefs(private val context: Context) {
             notificationsEnabled = p[Keys.NOTIFICATIONS] ?: true,
             keepAliveEnabled = p[Keys.KEEP_ALIVE] ?: true,
             wakeLockEnabled = p[Keys.WAKE_LOCK] ?: true,
+            keepScreenOnTerminal = p[Keys.KEEP_SCREEN_ON_TERMINAL] ?: true,
+            keepScreenOnWholeApp = p[Keys.KEEP_SCREEN_ON_WHOLE_APP] ?: false,
             pinnedSessionIds = p[Keys.PINNED_SESSIONS] ?: emptySet(),
             onboardingCompleted = p[Keys.ONBOARDING_DONE] ?: active.password.isNotBlank(),
             terminalFontSizePx = p[Keys.TERMINAL_FONT_SIZE] ?: 0,
@@ -380,6 +386,8 @@ class AppPrefs(private val context: Context) {
     suspend fun setNotificationsEnabled(enabled: Boolean) = context.dataStore.edit { it[Keys.NOTIFICATIONS] = enabled }
     suspend fun setKeepAliveEnabled(enabled: Boolean) = context.dataStore.edit { it[Keys.KEEP_ALIVE] = enabled }
     suspend fun setWakeLockEnabled(enabled: Boolean) = context.dataStore.edit { it[Keys.WAKE_LOCK] = enabled }
+    suspend fun setKeepScreenOnTerminal(enabled: Boolean) = context.dataStore.edit { it[Keys.KEEP_SCREEN_ON_TERMINAL] = enabled }
+    suspend fun setKeepScreenOnWholeApp(enabled: Boolean) = context.dataStore.edit { it[Keys.KEEP_SCREEN_ON_WHOLE_APP] = enabled }
     suspend fun setDisplayName(name: String) = context.dataStore.edit { it[Keys.DISPLAY_NAME] = name.trim().take(24) }
     suspend fun setOnlineHeroQuotes(enabled: Boolean) = context.dataStore.edit { it[Keys.ONLINE_HERO_QUOTES] = enabled }
 

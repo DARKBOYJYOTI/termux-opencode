@@ -718,7 +718,7 @@ fun SettingsScreen(
                                 val ppkHubOk = phantomInfo.status != com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE
                                 SettingsHubRow(
                                     title = "System & Stability",
-                                    subtitle = if (ppkHubOk) "Phantom Process Killer · OK" else "Phantom Process Killer · Action needed",
+                                    subtitle = if (ppkHubOk) "Keep Alive · Screen On · PPK OK" else "Keep Alive · Screen On · PPK Action needed",
                                     onClick = { activeSubPage = SettingsSubPage.SYSTEM },
                                 )
                             }
@@ -2066,8 +2066,156 @@ fun SettingsScreen(
 
                         } // end VOICE
 
-                        // ── System & Stability (flat inline Phantom Process Killer status + guide) ──
+                        // ── System & Stability (Background & Keep Alive, Keep Screen On, Phantom Process Killer) ──
                         if (page == SettingsSubPage.SYSTEM) {
+                        SectionCard("Background & Keep Alive") {
+                            val kaCtx = androidx.compose.ui.platform.LocalContext.current
+                            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                            val wakeHeld by com.darkboyjyoti.opencode.data.StandaloneEngineService.wakeLockHeld
+                                .collectAsStateWithLifecycle()
+                            var isBatteryUnrestricted by remember {
+                                mutableStateOf(
+                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                                        val pm = kaCtx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                                        pm?.isIgnoringBatteryOptimizations(kaCtx.packageName) == true
+                                    } else true
+                                )
+                            }
+                            DisposableEffect(lifecycleOwner) {
+                                val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                                        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M
+                                    ) {
+                                        val pm = kaCtx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                                        isBatteryUnrestricted = pm?.isIgnoringBatteryOptimizations(kaCtx.packageName) == true
+                                    }
+                                }
+                                lifecycleOwner.lifecycle.addObserver(obs)
+                                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = "CPU & Wi-Fi WakeLock",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        text = if (wakeHeld) "Active — prevents sleep when minimized" else "Keep server & chat stream awake on screen-off",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (wakeHeld) EmeraldOk else colors.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = state.settings.wakeLockEnabled,
+                                    onCheckedChange = { vm.setWakeLockEnabled(it) },
+                                )
+                            }
+                            HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = "Unrestricted Battery",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        text = if (isBatteryUnrestricted) "Allowed — Android won't kill on minimize" else "Recommended to stop OS from closing the app",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isBatteryUnrestricted) EmeraldOk else colors.onSurfaceVariant,
+                                    )
+                                }
+                                if (isBatteryUnrestricted) {
+                                    Text(
+                                        text = "Allowed",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = EmeraldOk,
+                                    )
+                                } else {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                                                runCatching {
+                                                    val intent = android.content.Intent(
+                                                        android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                                        android.net.Uri.parse("package:${kaCtx.packageName}"),
+                                                    ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                                    kaCtx.startActivity(intent)
+                                                }.onFailure {
+                                                    runCatching {
+                                                        val fallback = android.content.Intent(
+                                                            android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                                                        ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                                        kaCtx.startActivity(fallback)
+                                                    }.onFailure {
+                                                        vm.showToast("Open App Info → Battery → Unrestricted")
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) { Text("Allow") }
+                                }
+                            }
+                        }
+
+                        SectionCard("Keep Screen On") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = "Terminal Only",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        text = "Prevent screen sleep while the Terminal tab is open",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = state.settings.keepScreenOnTerminal || state.settings.keepScreenOnWholeApp,
+                                    enabled = !state.settings.keepScreenOnWholeApp,
+                                    onCheckedChange = { vm.setKeepScreenOnTerminal(it) },
+                                )
+                            }
+                            HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = "Whole App",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        text = "Keep screen awake across all tabs while the app is open",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = state.settings.keepScreenOnWholeApp,
+                                    onCheckedChange = { vm.setKeepScreenOnWholeApp(it) },
+                                )
+                            }
+                        }
                             val ppkOk = phantomInfo.status != com.darkboyjyoti.opencode.data.PhantomProcessStatus.ACTIVE
                             Surface(
                                 color = colors.surfaceVariant,
@@ -2286,105 +2434,6 @@ fun SettingsScreen(
                                         }
                                     },
                                 )
-                            }
-                        }
-                        SectionCard("Background & Keep Alive") {
-                            val kaCtx = androidx.compose.ui.platform.LocalContext.current
-                            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-                            val wakeHeld by com.darkboyjyoti.opencode.data.StandaloneEngineService.wakeLockHeld
-                                .collectAsStateWithLifecycle()
-                            var isBatteryUnrestricted by remember {
-                                mutableStateOf(
-                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                                        val pm = kaCtx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
-                                        pm?.isIgnoringBatteryOptimizations(kaCtx.packageName) == true
-                                    } else true
-                                )
-                            }
-                            DisposableEffect(lifecycleOwner) {
-                                val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
-                                        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M
-                                    ) {
-                                        val pm = kaCtx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
-                                        isBatteryUnrestricted = pm?.isIgnoringBatteryOptimizations(kaCtx.packageName) == true
-                                    }
-                                }
-                                lifecycleOwner.lifecycle.addObserver(obs)
-                                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Text(
-                                        text = "CPU & Wi-Fi WakeLock",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.onSurface,
-                                    )
-                                    Text(
-                                        text = if (wakeHeld) "Active — prevents sleep when minimized" else "Keep server & chat stream awake on screen-off",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (wakeHeld) EmeraldOk else colors.onSurfaceVariant,
-                                    )
-                                }
-                                Switch(
-                                    checked = state.settings.wakeLockEnabled,
-                                    onCheckedChange = { vm.setWakeLockEnabled(it) },
-                                )
-                            }
-                            HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Text(
-                                        text = "Unrestricted Battery",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.onSurface,
-                                    )
-                                    Text(
-                                        text = if (isBatteryUnrestricted) "Allowed — Android won't kill on minimize" else "Recommended to stop OS from closing the app",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isBatteryUnrestricted) EmeraldOk else colors.onSurfaceVariant,
-                                    )
-                                }
-                                if (isBatteryUnrestricted) {
-                                    Text(
-                                        text = "Allowed",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = EmeraldOk,
-                                    )
-                                } else {
-                                    FilledTonalButton(
-                                        onClick = {
-                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                                                runCatching {
-                                                    val intent = android.content.Intent(
-                                                        android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                                        android.net.Uri.parse("package:${kaCtx.packageName}"),
-                                                    ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
-                                                    kaCtx.startActivity(intent)
-                                                }.onFailure {
-                                                    runCatching {
-                                                        val fallback = android.content.Intent(
-                                                            android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
-                                                        ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
-                                                        kaCtx.startActivity(fallback)
-                                                    }.onFailure {
-                                                        vm.showToast("Open App Info → Battery → Unrestricted")
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                    ) { Text("Allow") }
-                                }
                             }
                         }
                         } // end APPEARANCE
@@ -3407,7 +3456,6 @@ private fun ServerEditModal(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.52f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -3560,7 +3608,14 @@ private fun ServerEditModal(
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
-                        ) { Text(if (initial == null && connectNow) "Save & Connect" else "Save") }
+                        ) {
+                            Text(
+                                text = if (initial == null && connectNow) "Save & Connect" else "Save",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -3574,11 +3629,12 @@ private fun ColorThemeSelector(
     onSelect: (com.darkboyjyoti.opencode.data.ColorTheme) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    // Brand-free round color theme chips (OpenCode default Indigo first)
+    val isDark = colors.background.luminance() < 0.5f
+    // Brand-free round color theme chips matching exact Theme.kt light/dark primaries
     val options = listOf(
-        com.darkboyjyoti.opencode.data.ColorTheme.OPENCODE to Color(0xFF6366F1),
-        com.darkboyjyoti.opencode.data.ColorTheme.CLAUDE to Color(0xFFD97757),
-        com.darkboyjyoti.opencode.data.ColorTheme.GEMINI to Color(0xFF1A73E8),
+        com.darkboyjyoti.opencode.data.ColorTheme.OPENCODE to if (isDark) Color(0xFF5C9CF5) else Color(0xFF2563EB),
+        com.darkboyjyoti.opencode.data.ColorTheme.CLAUDE to if (isDark) Color(0xFFD97757) else Color(0xFFC96442),
+        com.darkboyjyoti.opencode.data.ColorTheme.GEMINI to if (isDark) Color(0xFFA8C7FA) else Color(0xFF1A73E8),
         com.darkboyjyoti.opencode.data.ColorTheme.CHATGPT to Color(0xFF10A37F),
     )
     Row(

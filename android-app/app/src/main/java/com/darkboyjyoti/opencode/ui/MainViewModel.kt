@@ -2622,8 +2622,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (cmd) {
             "new" -> createNewSession(arg.ifBlank { null })
             "btw" -> openBtwModal(arg)
-            "undo" -> if (arg.equals("pick", ignoreCase = true)) openUndoPicker() else undoLastMessage()
-            "revert" -> openUndoPicker()
+            "undo", "revert" -> openUndoPicker()
             "redo" -> redoRevert()
             "connect", "auth", "login" -> navigate(AppScreen.CONNECT)
             "models", "model" -> toggleModelPicker(true)
@@ -4426,6 +4425,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setHapticFeedback(enabled: Boolean) = viewModelScope.launch { prefs.setHapticFeedback(enabled) }
     fun setNotificationsEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setNotificationsEnabled(enabled) }
     fun setKeepAliveEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setKeepAliveEnabled(enabled) }
+    fun setKeepScreenOnTerminal(enabled: Boolean) = viewModelScope.launch { prefs.setKeepScreenOnTerminal(enabled) }
+    fun setKeepScreenOnWholeApp(enabled: Boolean) = viewModelScope.launch { prefs.setKeepScreenOnWholeApp(enabled) }
     fun setWakeLockEnabled(enabled: Boolean) {
         viewModelScope.launch { prefs.setWakeLockEnabled(enabled) }
         com.darkboyjyoti.opencode.data.StandaloneEngineService.setWakeLock(getApplication(), enabled)
