@@ -215,7 +215,7 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
             title = { Text("Unsaved Changes") },
             text = {
                 Text(
-                    text = "Save changes to "${editorState.fileName}" before closing?",
+                    text = "Save changes to \"${editorState.fileName}\" before closing?",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,
                 )

@@ -783,6 +783,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             AppScreen.SESSIONS -> if (st.sessions.isEmpty()) refreshSessionsOnly()
             AppScreen.FOLDERS -> Unit
             AppScreen.DIFF -> Unit
+            AppScreen.EDITOR -> Unit
             AppScreen.CHAT -> Unit
         }
     }
@@ -3433,7 +3434,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val safePosix = fullPath.replace("'", "'\\''")
                 // 1. Check file size
                 val sizeCmd = if (isWindows) {
-                    "powershell -NoProfile -Command "(Get-Item -LiteralPath '${fullPath.replace("'", "''")}').Length""
+                    "powershell -NoProfile -Command \"(Get-Item -LiteralPath '${fullPath.replace("'", "''")}').Length\""
                 } else {
                     "wc -c < '$safePosix' | tr -d ' \n\r'"
                 }
@@ -3455,7 +3456,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 // 2. Fetch raw bytes as base64
                 val b64Cmd = if (isWindows) {
-                    "powershell -NoProfile -Command "[Convert]::ToBase64String([IO.File]::ReadAllBytes('${fullPath.replace("'", "''")}'))""
+                    "powershell -NoProfile -Command \"[Convert]::ToBase64String([IO.File]::ReadAllBytes('${fullPath.replace("'", "''")}'))\""
                 } else {
                     "base64 < '$safePosix' | tr -d '\n\r '"
                 }
@@ -3496,7 +3497,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         // Clean stale preview files older than 2 hours
                         val cutoff = System.currentTimeMillis() - 2 * 60 * 60 * 1000L
                         dir.listFiles()?.forEach { f -> if (f.lastModified() < cutoff) f.delete() }
-                        val safeLocalName = displayName.replace(Regex("[/\\:*?"<>|]"), "_").ifBlank { "file" }
+                        val safeLocalName = displayName.replace(Regex("[/\\:*?\"<>|]"), "_").ifBlank { "file" }
                         val outFile = File(dir, safeLocalName)
                         outFile.writeBytes(rawBytes)
                         outFile
@@ -3530,7 +3531,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val writeCmd = if (isWindows) {
                     val safeWin = current.path.replace("'", "''")
-                    "powershell -NoProfile -Command "[IO.File]::WriteAllBytes('$safeWin', [Convert]::FromBase64String('$b64'))""
+                    "powershell -NoProfile -Command \"[IO.File]::WriteAllBytes('$safeWin', [Convert]::FromBase64String('$b64'))\""
                 } else {
                     val safePosix = current.path.replace("'", "'\\''")
                     val tmpPosix = "${current.path}.opencode.tmp".replace("'", "'\\''")
@@ -3589,7 +3590,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> "$effectiveParent$sep$cleanName"
         }
         val createCmd = if (isWindows) {
-            "type nul > "${targetPath.replace(""", "")}""
+            "type nul > \"${targetPath.replace("\"", "")}\""
         } else {
             val safePosix = targetPath.replace("'", "'\\''")
             "touch -- '$safePosix' && [ -f '$safePosix' ]"
@@ -3658,7 +3659,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> "$parentOfOld$sep$cleanName"
         }
         val mvCmd = if (isWindows) {
-            "ren "${oldClean.replace(""", "")}" "${cleanName.replace(""", "")}""
+            "ren \"${oldClean.replace("\"", "")}\" \"${cleanName.replace("\"", "")}\""
         } else {
             val safeOld = oldClean.replace("'", "'\\''")
             val safeNew = newTargetPath.replace("'", "'\\''")
@@ -3697,7 +3698,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (targetClean.isBlank()) return
         val rmCmd = if (isWindows) {
-            "del /f /q "${targetClean.replace(""", "")}""
+            "del /f /q \"${targetClean.replace("\"", "")}\""
         } else {
             val safePosix = targetClean.replace("'", "'\\''")
             "rm -f -- '$safePosix' && [ ! -e '$safePosix' ]"
