@@ -2348,6 +2348,32 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                     .imePadding()
                     .navigationBarsPadding(),
             ) {
+                // Pinned manual path entry directly below header so Path / Hide Path is always immediately visible
+                androidx.compose.animation.AnimatedVisibility(visible = showPathInput) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = customPath,
+                            onValueChange = { customPath = it },
+                            placeholder = { Text("/path/to/project", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = { vm.startNewChatInFolder(customPath) },
+                            enabled = customPath.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                            shape = RoundedCornerShape(14.dp),
+                        ) { Text("Open") }
+                    }
+                }
+
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f)
@@ -2355,32 +2381,6 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Optional manual path entry (toggled from header for clean VS Code-like UX)
-                    if (showPathInput) {
-                        item(key = "custom_path_row") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                OutlinedTextField(
-                                    value = customPath,
-                                    onValueChange = { customPath = it },
-                                    placeholder = { Text("/path/to/project", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Button(
-                                    onClick = { vm.startNewChatInFolder(customPath) },
-                                    enabled = customPath.isNotBlank(),
-                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
-                                    shape = RoundedCornerShape(14.dp),
-                                ) { Text("Open") }
-                            }
-                        }
-                    }
-
                     // Recent Projects as compact horizontal chips
                     if (state.projects.isNotEmpty()) {
                         item(key = "recent_proj_section") {

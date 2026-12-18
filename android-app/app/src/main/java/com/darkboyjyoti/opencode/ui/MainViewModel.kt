@@ -2412,8 +2412,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (cmd) {
             "new" -> createNewSession(arg.ifBlank { null })
             "btw" -> openBtwModal(arg)
-            "undo" -> if (arg.equals("pick", ignoreCase = true)) openUndoPicker() else undoLastMessage()
-            "revert" -> openUndoPicker()
+            "undo", "revert" -> openUndoPicker()
             "redo" -> redoRevert()
             "connect", "auth", "login" -> navigate(AppScreen.CONNECT)
             "models", "model" -> toggleModelPicker(true)
@@ -4219,6 +4218,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             com.darkboyjyoti.opencode.data.TermuxKeepAliveService.stop(getApplication())
         }
     }
+    fun setKeepScreenOnTerminal(enabled: Boolean) = viewModelScope.launch { prefs.setKeepScreenOnTerminal(enabled) }
+    fun setKeepScreenOnWholeApp(enabled: Boolean) = viewModelScope.launch { prefs.setKeepScreenOnWholeApp(enabled) }
     fun setWakeLockEnabled(enabled: Boolean) {
         viewModelScope.launch { prefs.setWakeLockEnabled(enabled) }
         com.darkboyjyoti.opencode.data.TermuxKeepAliveService.setWakeLock(getApplication(), enabled)
