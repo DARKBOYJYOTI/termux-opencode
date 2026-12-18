@@ -350,10 +350,11 @@ fun SessionsScreen(
                                         }
                                         if (!folderDir.isNullOrBlank()) {
                                             Surface(
-                                                color = colors.secondary,
+                                                color = colors.surfaceVariant,
                                                 shape = CircleShape,
                                                 modifier = Modifier
-                                                    .size(30.dp)
+                                                    .size(32.dp)
+                                                    .border(1.dp, colors.outline, CircleShape)
                                                     .clip(CircleShape)
                                                     .clickable { vm.startNewChatInFolder(folderDir) },
                                             ) {
@@ -361,7 +362,7 @@ fun SessionsScreen(
                                                     Icon(
                                                         imageVector = Icons.Rounded.EditNote,
                                                         contentDescription = "New chat in $folderName",
-                                                        tint = colors.onSecondary,
+                                                        tint = colors.onSurface,
                                                         modifier = Modifier.size(18.dp),
                                                     )
                                                 }

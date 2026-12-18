@@ -1564,14 +1564,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             "session.tool.called", "session.tool.success", "session.tool.failed",
-            "session.step.ended", "session.shell.ended", "session.skill.activated",
-            "session.revert.committed", "session.revert.staged", "session.revert.cleared" -> {
+            "session.step.ended", "session.shell.ended", "session.skill.activated" -> {
                 if (ev.type == "session.tool.success") {
                     feedback.hapticTick(s.hapticFeedback)
                 }
                 if (currentId != null && evSessionId == currentId) {
                     scheduleMessageRefresh(currentId, clearStreamAfterLoad = true)
                 }
+            }
+            "session.revert.committed", "session.revert.cleared" -> {
+                if (currentId != null && evSessionId == currentId) {
+                    _state.update { it.copy(stagedRevertMessageId = null) }
+                    scheduleMessageRefresh(currentId, clearStreamAfterLoad = true)
+                }
+                refreshSessionsOnly()
+            }
+            "session.revert.staged" -> {
+                val revMsgId = ev.data["messageID"]?.jsonPrimitive?.contentOrNull
+                    ?: (ev.data["revert"] as? kotlinx.serialization.json.JsonObject)?.get("messageID")?.jsonPrimitive?.contentOrNull
+                if (currentId != null && evSessionId == currentId) {
+                    if (!revMsgId.isNullOrBlank()) {
+                        _state.update { it.copy(stagedRevertMessageId = revMsgId) }
+                    }
+                    scheduleMessageRefresh(currentId, clearStreamAfterLoad = true)
+                }
+                refreshSessionsOnly()
             }
             "session.created", "session.deleted", "session.renamed", "session.updated",
             "session.agent.selected", "session.model.selected" -> {
@@ -1809,6 +1826,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 activeWorkingDir = if (sessionDir.isNotBlank()) sessionDir else it.activeWorkingDir,
                 folderBrowsePath = if (sessionDir.isNotBlank()) sessionDir else it.folderBrowsePath,
                 messages = emptyList(),
+                stagedRevertMessageId = session.revert?.messageID,
                 isLoadingMessages = true,
                 streamingText = "",
                 streamingReasoning = "",
@@ -1874,6 +1892,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 currentSession = null,
                 openedChatFromAllSessions = false,
                 messages = emptyList(),
+                stagedRevertMessageId = null,
                 isLoadingMessages = false,
                 streamingText = "",
                 streamingReasoning = "",
@@ -2000,21 +2019,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(toastMessage = "Nothing to redo in this chat") }
             return
         }
+        val currentRevertId = _state.value.stagedRevertMessageId
+        val userMessages = _state.value.messages.filter { it.type == "user" }
+        val nextUserAfterRevert = if (currentRevertId != null) {
+            val idx = userMessages.indexOfFirst { it.id == currentRevertId }
+            if (idx >= 0) userMessages.getOrNull(idx + 1) else null
+        } else null
+
         viewModelScope.launch {
-            runCatching {
-                api.clearRevert(sid)
-            }.onSuccess {
-                feedback.hapticConfirm(_state.value.settings.hapticFeedback)
-                loadMessages(sid)
-                _state.update {
-                    it.copy(
-                        showUndoPicker = false,
-                        stagedRevertMessageId = null,
-                        toastMessage = "Restored (redo complete)",
-                    )
+            if (nextUserAfterRevert != null) {
+                runCatching {
+                    api.stageRevert(sid, nextUserAfterRevert.id, files = true)
+                }.onSuccess {
+                    feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                    loadMessages(sid)
+                    _state.update {
+                        it.copy(
+                            showUndoPicker = false,
+                            stagedRevertMessageId = nextUserAfterRevert.id,
+                            pendingComposerInsert = nextUserAfterRevert.text.takeIf { t -> t.isNotBlank() && t != "(attachment)" },
+                            toastMessage = "Redid 1 step · Type /redo again to restore more",
+                        )
+                    }
+                }.onFailure { e ->
+                    _state.update { it.copy(errorMessage = "Redo failed: ${e.message}") }
                 }
-            }.onFailure { e ->
-                _state.update { it.copy(errorMessage = "Redo failed: ${e.message}") }
+            } else {
+                runCatching {
+                    api.clearRevert(sid)
+                }.onSuccess {
+                    feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                    loadMessages(sid)
+                    _state.update {
+                        it.copy(
+                            showUndoPicker = false,
+                            stagedRevertMessageId = null,
+                            toastMessage = "Restored (redo complete)",
+                        )
+                    }
+                }.onFailure { e ->
+                    _state.update { it.copy(errorMessage = "Redo failed: ${e.message}") }
+                }
             }
         }
     }
@@ -2040,7 +2085,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun undoLastMessage() = openUndoPicker()
+    fun undoLastMessage() {
+        val sid = _state.value.currentSession?.id
+        if (sid == null) {
+            _state.update { it.copy(toastMessage = "Nothing to undo in this chat") }
+            return
+        }
+        val userMessages = _state.value.messages.filter { it.type == "user" }
+        if (userMessages.isEmpty()) {
+            _state.update { it.copy(toastMessage = "Nothing to undo in this chat") }
+            return
+        }
+        val currentRevertId = _state.value.stagedRevertMessageId
+        val target = if (currentRevertId == null) {
+            userMessages.lastOrNull()
+        } else {
+            val idx = userMessages.indexOfFirst { it.id == currentRevertId }
+            if (idx > 0) userMessages[idx - 1] else null
+        }
+        if (target == null) {
+            _state.update { it.copy(toastMessage = "Already at the first message") }
+            return
+        }
+        undoToMessage(target.id, target.text, revertFiles = true)
+    }
 
     fun forkCurrentSession() {
         val sid = _state.value.currentSession?.id ?: return
@@ -2282,6 +2350,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             handleSlashCommand(text)
             return
         }
+        if (_state.value.stagedRevertMessageId != null) {
+            _state.update { it.copy(stagedRevertMessageId = null) }
+        }
 
         val draftKeyBefore = activeDraftKey()
         viewModelScope.launch {
@@ -2341,7 +2412,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (cmd) {
             "new" -> createNewSession(arg.ifBlank { null })
             "btw" -> openBtwModal(arg)
-            "undo", "revert" -> openUndoPicker()
+            "undo" -> if (arg.equals("pick", ignoreCase = true)) openUndoPicker() else undoLastMessage()
+            "revert" -> openUndoPicker()
             "redo" -> redoRevert()
             "connect", "auth", "login" -> navigate(AppScreen.CONNECT)
             "models", "model" -> toggleModelPicker(true)

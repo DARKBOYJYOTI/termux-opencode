@@ -42,10 +42,19 @@ data class SessionFork(
 
 @Immutable
 @Serializable
+data class SessionRevert(
+    val messageID: String,
+    val partID: String? = null,
+    val snapshot: String? = null,
+)
+
+@Immutable
+@Serializable
 data class SessionInfo(
     val id: String,
     val parentID: String? = null,
     val fork: SessionFork? = null,
+    val revert: SessionRevert? = null,
     val projectID: String? = null,
     val agent: String? = null,
     val model: ModelRef? = null,
