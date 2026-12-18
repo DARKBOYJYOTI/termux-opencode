@@ -141,6 +141,7 @@ data class AppUiState(
     val activePtyId: String? = null,
     val ptyOutputs: Map<String, String> = emptyMap(),
     val setupStep: SetupStep = SetupStep.NONE,
+    val onboardingTermuxVersion: String = "",
     val openedChatFromAllSessions: Boolean = false,
     val pendingComposerInsert: String? = null,
     val btwModal: BtwModalState = BtwModalState(),
@@ -487,21 +488,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var awaitingTermuxReturnStep: SetupStep? = null
+
     fun setSetupStep(step: SetupStep) {
+        awaitingTermuxReturnStep = null
         _state.update { it.copy(setupStep = step) }
     }
 
     fun openSetupWizard() {
+        awaitingTermuxReturnStep = null
         refreshTermuxStatus()
         _state.update { it.copy(setupStep = SetupStep.CHOOSE_MODE, screen = AppScreen.CHAT) }
     }
 
-    fun startTermuxWizard() {
+    fun startTermuxWizard(hasNotificationPermission: Boolean = true) {
+        awaitingTermuxReturnStep = null
         refreshTermuxStatus()
         val st = _state.value
-        if (!st.termuxInstalled || !st.hasTermuxPermission) {
+        if (!st.termuxInstalled || !st.hasTermuxPermission || !hasNotificationPermission) {
             _state.update { it.copy(setupStep = SetupStep.TERMUX_PERMISSION) }
         } else {
+            checkTermuxOpenCodeInstalled()
+        }
+    }
+
+    fun markAwaitingTermuxReturn(step: SetupStep) {
+        awaitingTermuxReturnStep = step
+    }
+
+    fun onAppResumedDuringOnboarding() {
+        refreshTermuxStatus()
+        val pending = awaitingTermuxReturnStep
+        val current = _state.value.setupStep
+        if (pending != null && pending == current && (current == SetupStep.TERMUX_EXTERNAL_APPS || current == SetupStep.TERMUX_INSTALL)) {
+            awaitingTermuxReturnStep = null
             checkTermuxOpenCodeInstalled()
         }
     }
@@ -509,10 +529,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onTermuxPermissionResult(granted: Boolean) {
         refreshTermuxStatus()
         if (_state.value.setupStep == SetupStep.TERMUX_PERMISSION) {
-            if (granted) {
-                checkTermuxOpenCodeInstalled()
-            } else {
-                _state.update { it.copy(errorMessage = "Termux RUN_COMMAND permission is required for local mode.") }
+            if (!granted) {
+                _state.update { it.copy(toastMessage = "Termux RUN_COMMAND permission is required for local mode.") }
             }
         } else if (granted) {
             startTermuxServer()
@@ -521,12 +539,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun checkTermuxOpenCodeInstalled() {
         viewModelScope.launch {
+            awaitingTermuxReturnStep = null
             _state.update { it.copy(setupStep = SetupStep.TERMUX_CHECKING) }
-            val result = TermuxBridge.checkOpenCodeInstalled(getApplication())
-            when (result) {
-                TermuxCheckResult.INSTALLED -> _state.update { it.copy(setupStep = SetupStep.TERMUX_PASSWORD) }
-                TermuxCheckResult.NOT_INSTALLED -> _state.update { it.copy(setupStep = SetupStep.TERMUX_INSTALL) }
-                TermuxCheckResult.EXTERNAL_APPS_DISABLED -> _state.update { it.copy(setupStep = SetupStep.TERMUX_EXTERNAL_APPS) }
+            val info = TermuxBridge.checkOpenCodeStatus(getApplication())
+            when (info.status) {
+                TermuxCheckResult.INSTALLED -> _state.update {
+                    it.copy(
+                        setupStep = SetupStep.TERMUX_PASSWORD,
+                        onboardingTermuxVersion = info.installedVersion,
+                    )
+                }
+                TermuxCheckResult.NOT_INSTALLED -> _state.update {
+                    it.copy(
+                        setupStep = SetupStep.TERMUX_INSTALL,
+                        onboardingTermuxVersion = "",
+                    )
+                }
+                TermuxCheckResult.EXTERNAL_APPS_DISABLED -> _state.update {
+                    it.copy(setupStep = SetupStep.TERMUX_EXTERNAL_APPS)
+                }
             }
         }
     }
@@ -534,7 +565,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun launchTermuxInstallFromWizard() {
         val ctx = getApplication<Application>()
         TermuxBridge.installOrUpgradeOpenCode(ctx, reinstall = false)
-            .onSuccess { _state.update { it.copy(toastMessage = "Installing OpenCode in Termux...") } }
+            .onSuccess {
+                awaitingTermuxReturnStep = SetupStep.TERMUX_INSTALL
+                _state.update { it.copy(toastMessage = "Opening Termux installer...") }
+            }
             .onFailure { e -> _state.update { it.copy(errorMessage = "Termux launch failed: ${e.message}") } }
     }
 

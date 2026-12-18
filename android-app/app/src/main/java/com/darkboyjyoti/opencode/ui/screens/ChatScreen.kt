@@ -2669,14 +2669,7 @@ fun ChatScreen(
         }
     }
 
-    // Smart First-Launch Onboarding Wizard (Local Termux vs Remote Server)
-    if (state.setupStep != SetupStep.NONE) {
-        OnboardingWizardModal(
-            state = state,
-            vm = vm,
-            onRequestTermuxPermission = onRequestTermuxPermission,
-        )
-    }
+    // Onboarding wizard is hosted full-screen in MainActivity
 
     if (showCameraOnboarding) {
         AlertDialog(

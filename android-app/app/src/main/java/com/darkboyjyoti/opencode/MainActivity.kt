@@ -163,12 +163,37 @@ class MainActivity : ComponentActivity() {
                 vm.onTermuxPermissionResult(granted)
             }
 
+            val checkNotifGranted: () -> Boolean = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    androidx.core.content.ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                } else {
+                    true
+                }
+            }
+            var hasNotifPermission by remember { mutableStateOf(checkNotifGranted()) }
+
             val notifLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
-            ) { }
-
-            LaunchedEffect(Unit) {
+            ) { granted ->
+                hasNotifPermission = granted || checkNotifGranted()
+            }
+            val requestNotifPermission = {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    hasNotifPermission = true
+                }
+            }
+
+            LaunchedEffect(state.settings.onboardingCompleted, state.setupStep) {
+                if (state.settings.onboardingCompleted &&
+                    state.setupStep == com.darkboyjyoti.opencode.ui.SetupStep.NONE &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !hasNotifPermission
+                ) {
                     notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
             }
@@ -179,6 +204,8 @@ class MainActivity : ComponentActivity() {
                         Lifecycle.Event.ON_START -> vm.setForeground(true)
                         Lifecycle.Event.ON_RESUME -> {
                             vm.setForeground(true)
+                            hasNotifPermission = checkNotifGranted()
+                            vm.onAppResumedDuringOnboarding()
                             com.darkboyjyoti.opencode.data.VoiceInputManager.onAppResumed()
                             com.darkboyjyoti.opencode.data.EdgeTtsManager.onAppResumed()
                         }
@@ -555,6 +582,15 @@ class MainActivity : ComponentActivity() {
                                 onClick = { vm.dismissConnectionErrorDialog() },
                             ) { androidx.compose.material3.Text("Close") }
                         },
+                    )
+                }
+                if (state.setupStep != com.darkboyjyoti.opencode.ui.SetupStep.NONE) {
+                    com.darkboyjyoti.opencode.ui.screens.OnboardingWizardModal(
+                        state = state,
+                        vm = vm,
+                        hasNotificationPermission = hasNotifPermission,
+                        onRequestNotificationPermission = requestNotifPermission,
+                        onRequestTermuxPermission = requestTermuxPermission,
                     )
                 }
             }

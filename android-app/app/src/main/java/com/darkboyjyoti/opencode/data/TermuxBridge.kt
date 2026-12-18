@@ -35,7 +35,7 @@ object TermuxBridge {
 
     private const val BASH_PATH = "/data/data/com.termux/files/usr/bin/bash"
     const val ALLOW_EXTERNAL_CMD =
-        "mkdir -p ~/.termux && { grep -qE '^allow-external-apps[[:space:]]*=[[:space:]]*true' ~/.termux/termux.properties 2>/dev/null || echo 'allow-external-apps=true' >> ~/.termux/termux.properties; } && termux-reload-settings && am start --user 0 -n com.darkboyjyoti.opencode/.MainActivity >/dev/null 2>&1"
+        "mkdir -p ~/.termux && touch ~/.termux/termux.properties && (grep -qE '^[[:space:]]*allow-external-apps[[:space:]]*=[[:space:]]*true([[:space:]]*#.*)?$' ~/.termux/termux.properties || (grep -qE '^[[:space:]]*#?[[:space:]]*allow-external-apps[[:space:]]*=' ~/.termux/termux.properties && sed -i -E 's/^[[:space:]]*#?[[:space:]]*allow-external-apps[[:space:]]*=.*/allow-external-apps = true/' ~/.termux/termux.properties || printf '\\nallow-external-apps = true\\n' >> ~/.termux/termux.properties)) && termux-reload-settings && am start --user 0 -n com.darkboyjyoti.opencode/.MainActivity >/dev/null 2>&1"
 
     fun isTermuxInstalled(context: Context): Boolean {
         return try {
@@ -387,7 +387,39 @@ object TermuxBridge {
 
     fun installOrUpgradeOpenCode(context: Context, reinstall: Boolean = false): Result<Unit> {
         val flag = if (reinstall) " -s -- --reinstall" else ""
-        val script = "pkg update -y && pkg install -y curl && curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/install.sh | bash$flag; echo ''; echo 'Done! You can switch back to the OpenCode app.'; read -rp 'Press Enter to close...' _"
+        val script = """
+            clear
+            _oc_bar() {
+              local pct="${'$'}1" msg="${'$'}2"
+              local fill=${'$'}(( pct / 5 ))
+              local empty=${'$'}(( 20 - fill ))
+              local b1 b2
+              b1=${'$'}(printf '%*s' "${'$'}fill" '' | tr ' ' '#')
+              b2=${'$'}(printf '%*s' "${'$'}empty" '' | tr ' ' '-')
+              printf '\n\033[1;36m[%s%s] %3d%%\033[0m  \033[1m%s\033[0m\n\n' "${'$'}b1" "${'$'}b2" "${'$'}pct" "${'$'}msg"
+            }
+            printf '\033[1;36m=== OpenCode Termux Installer ===\033[0m\n'
+            _oc_bar 10 "Updating Termux package lists..."
+            pkg update -y
+            _oc_bar 35 "Installing required tools (curl)..."
+            pkg install -y curl
+            _oc_bar 60 "Downloading & installing OpenCode..."
+            if curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/install.sh | bash$flag; then
+              _oc_bar 95 "Verifying OpenCode installation..."
+              if command -v opencode >/dev/null 2>&1 || [ -x /data/data/com.termux/files/usr/bin/opencode ]; then
+                VER=${'$'}(opencode --version 2>/dev/null | head -n 1)
+                _oc_bar 100 "OpenCode ready (${'$'}VER)! Returning to app..."
+                sleep 1.2
+                am start --user 0 -n com.darkboyjyoti.opencode/.MainActivity >/dev/null 2>&1 || true
+              else
+                printf '\n\033[1;31mOpenCode binary not found after install.\033[0m\n'
+                read -rp 'Press Enter to close...' _
+              fi
+            else
+              printf '\n\033[1;31mInstallation failed. Review the log above.\033[0m\n'
+              read -rp 'Press Enter to close...' _
+            fi
+        """.trimIndent()
         return runCommand(
             context = context,
             script = script,
