@@ -59,6 +59,11 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material3.RadioButton
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -2034,6 +2039,33 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
     var renameInput by remember { mutableStateOf(TextFieldValue("")) }
     var deleteTarget by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) } // path, name, isDir
     var customPath by remember(state.folderBrowsePath) { mutableStateOf(state.folderBrowsePath) }
+    var sortField by remember { mutableStateOf("name") } // "name" | "date" | "size"
+    var sortAscending by remember { mutableStateOf(true) }
+    var showSortModal by remember { mutableStateOf(false) }
+    var sortDropdownExpanded by remember { mutableStateOf(false) }
+
+    fun formatFileSize(bytes: Long): String = when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)
+        bytes < 1024L * 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        else -> String.format(java.util.Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    }
+
+    fun formatShortDate(epochSec: Long): String {
+        if (epochSec <= 0L) return ""
+        val cal = java.util.Calendar.getInstance()
+        val nowYear = cal.get(java.util.Calendar.YEAR)
+        val nowDay = cal.get(java.util.Calendar.DAY_OF_YEAR)
+        cal.timeInMillis = epochSec * 1000L
+        val fmt = if (cal.get(java.util.Calendar.YEAR) == nowYear && cal.get(java.util.Calendar.DAY_OF_YEAR) == nowDay) {
+            java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault())
+        } else if (cal.get(java.util.Calendar.YEAR) == nowYear) {
+            java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault())
+        } else {
+            java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.getDefault())
+        }
+        return fmt.format(cal.time)
+    }
 
     fun cleanEntryLabel(entry: com.darkboyjyoti.opencode.data.FsEntry): String {
         val fromName = entry.name.trim().trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
@@ -2043,21 +2075,36 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
     fun isDirEntry(entry: com.darkboyjyoti.opencode.data.FsEntry): Boolean =
         entry.type == "directory" || entry.type == "dir"
 
-    val allSubdirs = remember(state.folderBrowseEntries) {
-        state.folderBrowseEntries
-            .filter { entry ->
+    fun sortEntries(list: List<com.darkboyjyoti.opencode.data.FsEntry>): List<com.darkboyjyoti.opencode.data.FsEntry> {
+        val meta = state.folderEntryMeta
+        val cmp = Comparator<com.darkboyjyoti.opencode.data.FsEntry> { a, b ->
+            val la = cleanEntryLabel(a)
+            val lb = cleanEntryLabel(b)
+            val primary = when (sortField) {
+                "date" -> (meta[la]?.modifiedEpochSec ?: 0L).compareTo(meta[lb]?.modifiedEpochSec ?: 0L)
+                "size" -> (meta[la]?.sizeBytes ?: 0L).compareTo(meta[lb]?.sizeBytes ?: 0L)
+                else -> la.lowercase().compareTo(lb.lowercase())
+            }
+            val ordered = if (sortAscending) primary else -primary
+            if (ordered != 0) ordered else la.lowercase().compareTo(lb.lowercase())
+        }
+        return list.sortedWith(cmp)
+    }
+    val allSubdirs = remember(state.folderBrowseEntries, state.folderEntryMeta, sortField, sortAscending) {
+        sortEntries(
+            state.folderBrowseEntries.filter { entry ->
                 val lbl = cleanEntryLabel(entry)
                 isDirEntry(entry) && lbl.isNotBlank() && lbl != "." && lbl != ".." && lbl != "/" && lbl != "\\"
             }
-            .sortedBy { cleanEntryLabel(it).lowercase() }
+        )
     }
-    val allFiles = remember(state.folderBrowseEntries) {
-        state.folderBrowseEntries
-            .filter { entry ->
+    val allFiles = remember(state.folderBrowseEntries, state.folderEntryMeta, sortField, sortAscending) {
+        sortEntries(
+            state.folderBrowseEntries.filter { entry ->
                 val lbl = cleanEntryLabel(entry)
                 !isDirEntry(entry) && lbl.isNotBlank() && lbl != "." && lbl != ".."
             }
-            .sortedBy { cleanEntryLabel(it).lowercase() }
+        )
     }
     val hiddenCount = remember(allSubdirs, allFiles) {
         allSubdirs.count { cleanEntryLabel(it).startsWith(".") } +
@@ -2465,6 +2512,224 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
             )
         }
 
+        if (showSortModal) {
+            val sortFieldLabel = when (sortField) {
+                "date" -> "Date modified"
+                "size" -> "Size"
+                else -> "Name"
+            }
+            val ascHint = when (sortField) {
+                "date" -> "Oldest first"
+                "size" -> "Smallest first"
+                else -> "A → Z"
+            }
+            val descHint = when (sortField) {
+                "date" -> "Newest first"
+                "size" -> "Largest first"
+                else -> "Z → A"
+            }
+            AlertDialog(
+                onDismissRequest = {
+                    sortDropdownExpanded = false
+                    showSortModal = false
+                },
+                shape = RoundedCornerShape(22.dp),
+                containerColor = colors.surface,
+                titleContentColor = colors.onSurface,
+                textContentColor = colors.onSurfaceVariant,
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Sort,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text("Sort By")
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        // Sort By Dropdown
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "SORT FIELD",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurfaceVariant,
+                            )
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Surface(
+                                    onClick = { sortDropdownExpanded = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = colors.surfaceVariant,
+                                    border = BorderStroke(1.dp, colors.outline),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = sortFieldLabel,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.onSurface,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.ArrowDropDown,
+                                            contentDescription = "Choose sort field",
+                                            tint = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = sortDropdownExpanded,
+                                    onDismissRequest = { sortDropdownExpanded = false },
+                                    shape = RoundedCornerShape(14.dp),
+                                    containerColor = colors.surfaceVariant,
+                                    modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
+                                ) {
+                                    listOf(
+                                        "name" to "Name",
+                                        "date" to "Date modified",
+                                        "size" to "Size",
+                                    ).forEach { (key, title) ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = title,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = if (sortField == key) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (sortField == key) colors.primary else colors.onSurface,
+                                                )
+                                            },
+                                            onClick = {
+                                                sortField = key
+                                                if (key == "date" || key == "size") {
+                                                    sortAscending = false
+                                                } else {
+                                                    sortAscending = true
+                                                }
+                                                sortDropdownExpanded = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Order: Two separate Ascending & Descending radio buttons
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "ORDER",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                // Ascending button
+                                Surface(
+                                    onClick = { sortAscending = true },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (sortAscending) colors.primaryContainer else colors.surfaceVariant,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (sortAscending) colors.primary else colors.outline,
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        RadioButton(
+                                            selected = sortAscending,
+                                            onClick = { sortAscending = true },
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "Ascending",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (sortAscending) colors.primary else colors.onSurface,
+                                                maxLines = 1,
+                                            )
+                                            Text(
+                                                text = ascHint,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Descending button
+                                Surface(
+                                    onClick = { sortAscending = false },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (!sortAscending) colors.primaryContainer else colors.surfaceVariant,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (!sortAscending) colors.primary else colors.outline,
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        RadioButton(
+                                            selected = !sortAscending,
+                                            onClick = { sortAscending = false },
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "Descending",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (!sortAscending) colors.primary else colors.onSurface,
+                                                maxLines = 1,
+                                            )
+                                            Text(
+                                                text = descHint,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            sortDropdownExpanded = false
+                            showSortModal = false
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text("Done") }
+                },
+            )
+        }
+
         // Main Surface with list + sticky bottom Open bar
         Surface(
             color = colors.surface,
@@ -2590,12 +2855,81 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                             modifier = Modifier.padding(top = 4.dp),
                         ) {
                             HorizontalDivider(color = colors.outline)
-                            Text(
-                                text = "BROWSE",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurfaceVariant,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "BROWSE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                // Refresh directory button
+                                Surface(
+                                    onClick = { vm.browseFolder(currentPath) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.surfaceVariant,
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (state.isRefreshingFolder) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 1.8.dp,
+                                                color = colors.primary,
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = "Refresh directory",
+                                                tint = colors.onSurfaceVariant,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                // Sort By button (opens Sort Modal)
+                                val shortSortLabel = when (sortField) {
+                                    "date" -> "Date"
+                                    "size" -> "Size"
+                                    else -> "Name"
+                                }
+                                Surface(
+                                    onClick = { showSortModal = true },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (sortField != "name" || !sortAscending) colors.primaryContainer else colors.surfaceVariant,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                            contentDescription = "Sort by",
+                                            tint = if (sortField != "name" || !sortAscending) colors.primary else colors.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = shortSortLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (sortField != "name" || !sortAscending) colors.primary else colors.onSurfaceVariant,
+                                        )
+                                        Icon(
+                                            imageVector = if (sortAscending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                                            contentDescription = if (sortAscending) "Ascending" else "Descending",
+                                            tint = if (sortField != "name" || !sortAscending) colors.primary else colors.onSurfaceVariant,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    }
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2834,14 +3168,33 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = if (label.startsWith(".")) colors.onSurfaceVariant else colors.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
+                                    val meta = state.folderEntryMeta[label]
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (label.startsWith(".")) colors.onSurfaceVariant else colors.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (meta != null) {
+                                            val metaStr = buildString {
+                                                append(formatFileSize(meta.sizeBytes))
+                                                val d = formatShortDate(meta.modifiedEpochSec)
+                                                if (d.isNotBlank()) {
+                                                    append(" • ")
+                                                    append(d)
+                                                }
+                                            }
+                                            Text(
+                                                text = metaStr,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant.copy(alpha = 0.8f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                     Box(contentAlignment = Alignment.Center) {
                                         IconButton(
                                             onClick = { menuExpandedPath = full },

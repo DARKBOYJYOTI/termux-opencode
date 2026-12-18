@@ -116,6 +116,12 @@ data class PluginEntry(
     val isBuiltin: Boolean = false,
 )
 
+@Immutable
+data class FsEntryMeta(
+    val sizeBytes: Long = 0L,
+    val modifiedEpochSec: Long = 0L,
+)
+
 data class AppUiState(
     val screen: AppScreen = AppScreen.CHAT,
     val previousScreen: AppScreen = AppScreen.CHAT,
@@ -162,6 +168,8 @@ data class AppUiState(
     val showVariantPicker: Boolean = false,
     val showFolderPicker: Boolean = false,
     val openingFilePath: String? = null,
+    val folderEntryMeta: Map<String, FsEntryMeta> = emptyMap(),
+    val isRefreshingFolder: Boolean = false,
     val editorFile: EditorFileState = EditorFileState(),
     val showPluginsSheet: Boolean = false,
     val plugins: List<PluginEntry> = emptyList(),
@@ -3299,14 +3307,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun browseFolder(path: String) {
         val clean = path.trim().ifBlank { effectiveDir() }
-        _state.update { it.copy(folderBrowsePath = clean) }
+        val switchingDir = _state.value.folderBrowsePath.trim() != clean
+        _state.update {
+            it.copy(
+                folderBrowsePath = clean,
+                isRefreshingFolder = true,
+                folderEntryMeta = if (switchingDir) emptyMap() else it.folderEntryMeta,
+            )
+        }
         viewModelScope.launch {
             val (resolvedDir, entries) = runCatching {
                 api.listDirectoryResolved(path = clean, directory = clean)
             }.getOrDefault(null to emptyList())
+            var resolvedTarget = clean
             _state.update { st ->
                 val nextPath = st.folderBrowsePath.ifBlank { resolvedDir.orEmpty() }
-                st.copy(folderBrowsePath = nextPath, folderBrowseEntries = entries)
+                resolvedTarget = nextPath
+                st.copy(
+                    folderBrowsePath = nextPath,
+                    folderBrowseEntries = entries,
+                    isRefreshingFolder = false,
+                )
+            }
+            if (resolvedTarget.isNotBlank() && entries.isNotEmpty()) {
+                fetchFolderEntryMeta(resolvedTarget)
+            }
+        }
+    }
+
+    private fun fetchFolderEntryMeta(targetPath: String) {
+        viewModelScope.launch {
+            val isWindows = targetPath.contains("\\")
+            val cmd = if (isWindows) {
+                "powershell -NoProfile -Command \"Get-ChildItem -Force | ForEach-Object { '{0}|{1}|{2}' -f ([DateTimeOffset]\$_.LastWriteTimeUtc).ToUnixTimeSeconds(), \$(if(\$_.PSIsContainer){0}else{\$_.Length}), \$_.Name }\""
+            } else {
+                "stat -c '%Y|%s|%n' -- * .* 2>/dev/null || stat -f '%m|%z|%N' -- * .* 2>/dev/null || true"
+            }
+            val (_, out, _) = runCatching {
+                runShellWithOutput(targetPath, cmd, timeoutMs = 12_000L)
+            }.getOrDefault(Triple(false, "", null))
+            if (out.isBlank()) return@launch
+            val map = HashMap<String, FsEntryMeta>()
+            out.lineSequence().forEach { rawLine ->
+                val line = rawLine.trim()
+                if (line.isEmpty()) return@forEach
+                val p1 = line.indexOf('|')
+                val p2 = if (p1 > 0) line.indexOf('|', p1 + 1) else -1
+                if (p1 > 0 && p2 > p1) {
+                    val mtime = line.substring(0, p1).toLongOrNull() ?: 0L
+                    val size = line.substring(p1 + 1, p2).toLongOrNull() ?: 0L
+                    val name = line.substring(p2 + 1).trim().trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+                    if (name.isNotBlank() && name != "." && name != "..") {
+                        map[name] = FsEntryMeta(sizeBytes = size, modifiedEpochSec = mtime)
+                    }
+                }
+            }
+            if (map.isNotEmpty()) {
+                _state.update { st ->
+                    if (st.folderBrowsePath.trim() == targetPath.trim()) {
+                        st.copy(folderEntryMeta = map)
+                    } else st
+                }
             }
         }
     }
