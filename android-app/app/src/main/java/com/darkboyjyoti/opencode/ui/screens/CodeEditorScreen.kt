@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,6 +26,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.WrapText
@@ -37,7 +38,6 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -57,6 +57,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -68,8 +69,15 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.darkboyjyoti.opencode.ui.AppUiState
 import com.darkboyjyoti.opencode.ui.MainViewModel
 import io.github.rosemoe.sora.event.ContentChangeEvent
+import io.github.rosemoe.sora.lang.EmptyLanguage
+import io.github.rosemoe.sora.lang.analysis.AnalyzeManager
+import io.github.rosemoe.sora.lang.analysis.SimpleAnalyzeManager
+import io.github.rosemoe.sora.lang.styling.MappedSpans
+import io.github.rosemoe.sora.lang.styling.Styles
+import io.github.rosemoe.sora.lang.styling.TextStyle
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.EditorSearcher
+import io.github.rosemoe.sora.widget.SelectionMovement
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 
 internal fun shortenHomePath(path: String): String {
@@ -106,9 +114,341 @@ private val CODING_SYMBOLS = listOf(
     "\\" to "\\",
 )
 
+// ── Lightweight Universal Syntax Highlighter for Sora Editor ────────────────
+
+private enum class SyntaxProfile {
+    C_LIKE,     // Kotlin, Java, JS, TS, C, C++, C#, Go, Rust, Dart, Swift, PHP, CSS
+    HASH_SCRIPT,// Python, Bash, Shell, Ruby, YAML, TOML, Dockerfile, Makefile, .env, INI
+    MARKUP,     // HTML, XML, SVG, JSX-like tags
+    JSON,       // JSON, JSONC
+    SQL,        // SQL
+    MARKDOWN,   // MD, MDX
+    PLAIN,
+}
+
+private fun detectSyntaxProfile(fileName: String, firstLine: String): SyntaxProfile {
+    val lower = fileName.lowercase()
+    val ext = lower.substringAfterLast('.', "")
+    return when {
+        ext in setOf("json", "jsonc", "json5") -> SyntaxProfile.JSON
+        ext in setOf("html", "htm", "xml", "svg", "xhtml", "plist", "xaml", "vue") -> SyntaxProfile.MARKUP
+        ext in setOf("md", "markdown", "mdx") -> SyntaxProfile.MARKDOWN
+        ext in setOf("sql") -> SyntaxProfile.SQL
+        ext in setOf(
+            "py", "pyw", "sh", "bash", "zsh", "fish", "rb", "pl", "yml", "yaml",
+            "toml", "ini", "cfg", "conf", "properties", "env", "mk", "cmake", "dockerfile", "gitignore",
+        ) || lower in setOf("makefile", "dockerfile", ".env", ".bashrc", ".zshrc", ".profile", ".gitignore", "gradlew") ->
+            SyntaxProfile.HASH_SCRIPT
+        ext in setOf(
+            "kt", "kts", "java", "js", "mjs", "cjs", "jsx", "ts", "tsx",
+            "c", "h", "cpp", "cc", "cxx", "hpp", "cs", "go", "rs", "swift",
+            "dart", "php", "scala", "groovy", "gradle", "css", "scss", "less", "proto",
+        ) -> SyntaxProfile.C_LIKE
+        firstLine.startsWith("#!") -> {
+            val sb = firstLine.lowercase()
+            if (sb.contains("node") || sb.contains("deno") || sb.contains("bun")) SyntaxProfile.C_LIKE
+            else SyntaxProfile.HASH_SCRIPT
+        }
+        else -> SyntaxProfile.C_LIKE
+    }
+}
+
+private val UNIVERSAL_KEYWORDS = setOf(
+    // Common control & declarations
+    "if", "else", "elif", "for", "while", "do", "switch", "case", "default", "when",
+    "break", "continue", "return", "yield", "throw", "throws", "try", "catch", "finally", "except", "raise",
+    "class", "interface", "object", "struct", "enum", "trait", "impl", "type", "typealias", "record", "sealed",
+    "fun", "function", "def", "fn", "sub", "proc", "async", "await", "suspend", "inline", "operator", "infix",
+    "val", "var", "let", "const", "final", "static", "mut", "auto", "extern", "register", "volatile",
+    "public", "private", "protected", "internal", "open", "abstract", "override", "companion", "data",
+    "import", "export", "from", "as", "package", "module", "namespace", "using", "include", "require",
+    "new", "this", "super", "self", "typeof", "instanceof", "sizeof", "is", "in", "not", "and", "or", "with",
+    "pass", "lambda", "global", "nonlocal", "del", "assert", "match", "where", "extends", "implements",
+    "void", "int", "long", "short", "byte", "float", "double", "char", "boolean", "bool", "string", "any",
+    "pub", "mod", "use", "crate", "ref", "move", "loop", "defer", "go", "chan", "select", "func", "range",
+    "then", "fi", "esac", "done", "local", "echo", "exit", "set", "unset", "source",
+)
+
+private val SQL_KEYWORDS = setOf(
+    "select", "from", "where", "insert", "into", "values", "update", "set", "delete", "create", "table",
+    "drop", "alter", "index", "join", "inner", "left", "right", "outer", "on", "group", "by", "order",
+    "asc", "desc", "limit", "offset", "having", "distinct", "as", "and", "or", "not", "null", "is",
+    "in", "between", "like", "union", "all", "exists", "case", "when", "then", "else", "end", "primary",
+    "key", "foreign", "references", "constraint", "default", "unique", "begin", "commit", "rollback",
+)
+
+private val LITERAL_CONSTANTS = setOf(
+    "true", "false", "null", "nil", "none", "None", "True", "False", "undefined", "NaN", "Infinity",
+)
+
+private class UniversalCodeLanguage(private val fileName: String) : EmptyLanguage() {
+    private val manager = UniversalAnalyzeManager(fileName)
+    override fun getAnalyzeManager(): AnalyzeManager = manager
+}
+
+private class UniversalAnalyzeManager(private val fileName: String) : SimpleAnalyzeManager<Unit>() {
+    override fun analyze(text: StringBuilder, delegate: Delegate<Unit>): Styles {
+        val styles = Styles()
+        val spans = MappedSpans.Builder()
+        val lines = text.toString().split('\n')
+        val firstLine = lines.firstOrNull().orEmpty().trim()
+        val profile = detectSyntaxProfile(fileName, firstLine)
+
+        val styleNormal = TextStyle.makeStyle(EditorColorScheme.TEXT_NORMAL)
+        val styleKeyword = TextStyle.makeStyle(EditorColorScheme.KEYWORD, 0, true, false, false)
+        val styleString = TextStyle.makeStyle(EditorColorScheme.LITERAL)
+        val styleComment = TextStyle.makeStyle(EditorColorScheme.COMMENT, 0, false, true, false)
+        val styleNumber = TextStyle.makeStyle(EditorColorScheme.IDENTIFIER_VAR)
+        val styleFunc = TextStyle.makeStyle(EditorColorScheme.FUNCTION_NAME)
+        val styleAnnotation = TextStyle.makeStyle(EditorColorScheme.ANNOTATION)
+        val styleTag = TextStyle.makeStyle(EditorColorScheme.HTML_TAG)
+        val styleAttr = TextStyle.makeStyle(EditorColorScheme.ATTRIBUTE_NAME)
+        val styleType = TextStyle.makeStyle(EditorColorScheme.ATTRIBUTE_VALUE)
+        val styleOp = TextStyle.makeStyle(EditorColorScheme.OPERATOR)
+
+        var inBlockComment = false
+        var inHtmlComment = false
+
+        for (lineIdx in lines.indices) {
+            if (delegate.isCancelled) break
+            val line = lines[lineIdx]
+            val n = line.length
+            if (n == 0) {
+                spans.addIfNeeded(lineIdx, 0, styleNormal)
+                continue
+            }
+
+            // Markdown fast path
+            if (profile == SyntaxProfile.MARKDOWN) {
+                val trimmed = line.trimStart()
+                when {
+                    trimmed.startsWith("#") -> spans.addIfNeeded(lineIdx, 0, styleKeyword)
+                    trimmed.startsWith("```") -> spans.addIfNeeded(lineIdx, 0, styleAnnotation)
+                    trimmed.startsWith(">") -> spans.addIfNeeded(lineIdx, 0, styleComment)
+                    trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
+                        val dashCol = line.indexOfFirst { it == '-' || it == '*' }
+                        spans.addIfNeeded(lineIdx, 0, styleNormal)
+                        if (dashCol >= 0) {
+                            spans.addIfNeeded(lineIdx, dashCol, styleOp)
+                            if (dashCol + 1 < n) spans.addIfNeeded(lineIdx, dashCol + 1, styleNormal)
+                        }
+                    }
+                    else -> {
+                        var i = 0
+                        while (i < n) {
+                            if (line[i] == '`') {
+                                val end = line.indexOf('`', i + 1)
+                                if (end > i) {
+                                    spans.addIfNeeded(lineIdx, i, styleString)
+                                    i = end + 1
+                                    if (i < n) spans.addIfNeeded(lineIdx, i, styleNormal)
+                                    continue
+                                }
+                            }
+                            if (i == 0) spans.addIfNeeded(lineIdx, 0, styleNormal)
+                            i++
+                        }
+                    }
+                }
+                continue
+            }
+
+            var i = 0
+            while (i < n) {
+                if (inBlockComment) {
+                    spans.addIfNeeded(lineIdx, i, styleComment)
+                    val endIdx = line.indexOf("*/", i)
+                    if (endIdx >= 0) {
+                        inBlockComment = false
+                        i = endIdx + 2
+                        if (i < n) spans.addIfNeeded(lineIdx, i, styleNormal)
+                    } else {
+                        i = n
+                    }
+                    continue
+                }
+                if (inHtmlComment) {
+                    spans.addIfNeeded(lineIdx, i, styleComment)
+                    val endIdx = line.indexOf("-->", i)
+                    if (endIdx >= 0) {
+                        inHtmlComment = false
+                        i = endIdx + 3
+                        if (i < n) spans.addIfNeeded(lineIdx, i, styleNormal)
+                    } else {
+                        i = n
+                    }
+                    continue
+                }
+
+                val c = line[i]
+                val next = if (i + 1 < n) line[i + 1] else '\u0000'
+
+                // Whitespace
+                if (c == ' ' || c == '\t' || c == '\r') {
+                    if (i == 0) spans.addIfNeeded(lineIdx, 0, styleNormal)
+                    i++
+                    continue
+                }
+
+                // HTML / XML comment
+                if (profile == SyntaxProfile.MARKUP && c == '<' && line.startsWith("<!--", i)) {
+                    spans.addIfNeeded(lineIdx, i, styleComment)
+                    val endIdx = line.indexOf("-->", i + 4)
+                    if (endIdx >= 0) {
+                        i = endIdx + 3
+                    } else {
+                        inHtmlComment = true
+                        i = n
+                    }
+                    continue
+                }
+
+                // C-style line comment //
+                if ((profile == SyntaxProfile.C_LIKE || profile == SyntaxProfile.JSON) && c == '/' && next == '/') {
+                    spans.addIfNeeded(lineIdx, i, styleComment)
+                    i = n
+                    continue
+                }
+
+                // C-style block comment /* ... */
+                if ((profile == SyntaxProfile.C_LIKE || profile == SyntaxProfile.JSON) && c == '/' && next == '*') {
+                    spans.addIfNeeded(lineIdx, i, styleComment)
+                    val endIdx = line.indexOf("*/", i + 2)
+                    if (endIdx >= 0) {
+                        i = endIdx + 2
+                    } else {
+                        inBlockComment = true
+                        i = n
+                    }
+                    continue
+                }
+
+                // Hash comment # (Python, Bash, YAML, TOML, etc.) or SQL -- comment
+                if (profile == SyntaxProfile.HASH_SCRIPT && c == '#') {
+                    spans.addIfNeeded(lineIdx, i, styleComment)
+                    i = n
+                    continue
+                }
+                if (profile == SyntaxProfile.SQL && c == '-' && next == '-') {
+                    spans.addIfNeeded(lineIdx, i, styleComment)
+                    i = n
+                    continue
+                }
+
+                // C/C++ preprocessor (#include, #define)
+                if (profile == SyntaxProfile.C_LIKE && c == '#' && line.substring(0, i).isBlank()) {
+                    spans.addIfNeeded(lineIdx, i, styleAnnotation)
+                    var j = i + 1
+                    while (j < n && (line[j].isLetterOrDigit() || line[j] == '_')) j++
+                    i = j
+                    continue
+                }
+
+                // Strings: "...", '...', `...`
+                if (c == '"' || c == '\'' || c == '`') {
+                    val quote = c
+                    var j = i + 1
+                    while (j < n) {
+                        if (line[j] == '\\' && j + 1 < n) {
+                            j += 2
+                        } else if (line[j] == quote) {
+                            j++
+                            break
+                        } else {
+                            j++
+                        }
+                    }
+                    // In JSON, a quoted key followed by ':' gets attribute color
+                    val isJsonKey = if (profile == SyntaxProfile.JSON && quote == '"') {
+                        var k = j
+                        while (k < n && line[k].isWhitespace()) k++
+                        k < n && line[k] == ':'
+                    } else false
+                    spans.addIfNeeded(lineIdx, i, if (isJsonKey) styleAttr else styleString)
+                    i = j
+                    continue
+                }
+
+                // HTML/XML tag name (<tag or </tag)
+                if (profile == SyntaxProfile.MARKUP && c == '<' && (next.isLetter() || next == '/' || next == '!')) {
+                    spans.addIfNeeded(lineIdx, i, styleOp)
+                    var j = i + 1
+                    if (j < n && (line[j] == '/' || line[j] == '!')) j++
+                    val tagStart = j
+                    while (j < n && (line[j].isLetterOrDigit() || line[j] == '-' || line[j] == ':' || line[j] == '_')) j++
+                    if (j > tagStart) {
+                        spans.addIfNeeded(lineIdx, tagStart, styleTag)
+                    }
+                    i = j
+                    continue
+                }
+
+                // Annotations / Decorators (@Composable, @override)
+                if (c == '@' && (next.isLetter() || next == '_')) {
+                    var j = i + 1
+                    while (j < n && (line[j].isLetterOrDigit() || line[j] == '_')) j++
+                    spans.addIfNeeded(lineIdx, i, styleAnnotation)
+                    i = j
+                    continue
+                }
+
+                // Numbers (0xFF, 3.14, 42)
+                if (c.isDigit() || (c == '.' && next.isDigit())) {
+                    var j = i + 1
+                    while (j < n && (line[j].isLetterOrDigit() || line[j] == '.' || line[j] == '_')) j++
+                    spans.addIfNeeded(lineIdx, i, styleNumber)
+                    i = j
+                    continue
+                }
+
+                // Identifiers / Keywords / Functions / Types / YAML-INI keys
+                if (c.isLetter() || c == '_' || (profile == SyntaxProfile.HASH_SCRIPT && c == '$')) {
+                    var j = i + 1
+                    while (j < n && (line[j].isLetterOrDigit() || line[j] == '_' || (profile == SyntaxProfile.MARKUP && line[j] == '-'))) j++
+                    val word = line.substring(i, j)
+                    var look = j
+                    while (look < n && line[look] == ' ') look++
+                    val nextNonSpace = if (look < n) line[look] else '\u0000'
+
+                    val tokenStyle = when {
+                        profile == SyntaxProfile.HASH_SCRIPT && c == '$' -> styleNumber
+                        profile == SyntaxProfile.SQL && word.lowercase() in SQL_KEYWORDS -> styleKeyword
+                        word in LITERAL_CONSTANTS -> styleNumber
+                        profile != SyntaxProfile.JSON && profile != SyntaxProfile.MARKUP && word in UNIVERSAL_KEYWORDS -> styleKeyword
+                        profile == SyntaxProfile.HASH_SCRIPT && nextNonSpace == ':' && line.substring(0, i).isBlank() -> styleAttr
+                        profile == SyntaxProfile.MARKUP && nextNonSpace == '=' -> styleAttr
+                        nextNonSpace == '(' -> styleFunc
+                        word.first().isUpperCase() && word.any { it.isLowerCase() } -> styleType
+                        else -> styleNormal
+                    }
+                    spans.addIfNeeded(lineIdx, i, tokenStyle)
+                    i = j
+                    continue
+                }
+
+                // Operators & brackets
+                if (c in "=+-*/%&|^!~<>?:;,.(){}[]") {
+                    spans.addIfNeeded(lineIdx, i, styleOp)
+                    i++
+                    continue
+                }
+
+                spans.addIfNeeded(lineIdx, i, styleNormal)
+                i++
+            }
+        }
+
+        spans.determine(lines.size)
+        spans.addNormalIfNull()
+        styles.spans = spans.build()
+        return styles
+    }
+}
+
 @Composable
 fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
+    val isDarkTheme = colors.background.luminance() < 0.5f
     val editorState = state.editorFile
 
     var editorRef by remember { mutableStateOf<CodeEditor?>(null) }
@@ -154,6 +494,31 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
         scheme.setColor(EditorColorScheme.LINE_NUMBER_PANEL_TEXT, onBg)
         scheme.setColor(EditorColorScheme.TEXT_ACTION_WINDOW_BACKGROUND, surfVar)
         scheme.setColor(EditorColorScheme.TEXT_ACTION_WINDOW_ICON_COLOR, onBg)
+
+        // VS Code One Dark / Light+ inspired syntax token palette
+        if (isDarkTheme) {
+            scheme.setColor(EditorColorScheme.KEYWORD, 0xFFC792EA.toInt())
+            scheme.setColor(EditorColorScheme.LITERAL, 0xFFC3E88D.toInt())
+            scheme.setColor(EditorColorScheme.COMMENT, 0xFF6A7394.toInt())
+            scheme.setColor(EditorColorScheme.FUNCTION_NAME, 0xFF82AAFF.toInt())
+            scheme.setColor(EditorColorScheme.ANNOTATION, 0xFFFFCB6B.toInt())
+            scheme.setColor(EditorColorScheme.IDENTIFIER_VAR, 0xFFF78C6C.toInt())
+            scheme.setColor(EditorColorScheme.HTML_TAG, 0xFFF07178.toInt())
+            scheme.setColor(EditorColorScheme.ATTRIBUTE_NAME, 0xFFFFCB6B.toInt())
+            scheme.setColor(EditorColorScheme.ATTRIBUTE_VALUE, 0xFF89DDFF.toInt())
+            scheme.setColor(EditorColorScheme.OPERATOR, 0xFF89DDFF.toInt())
+        } else {
+            scheme.setColor(EditorColorScheme.KEYWORD, 0xFF7C3AED.toInt())
+            scheme.setColor(EditorColorScheme.LITERAL, 0xFF15803D.toInt())
+            scheme.setColor(EditorColorScheme.COMMENT, 0xFF6B7280.toInt())
+            scheme.setColor(EditorColorScheme.FUNCTION_NAME, 0xFF1D4ED8.toInt())
+            scheme.setColor(EditorColorScheme.ANNOTATION, 0xFFB45309.toInt())
+            scheme.setColor(EditorColorScheme.IDENTIFIER_VAR, 0xFFC2410C.toInt())
+            scheme.setColor(EditorColorScheme.HTML_TAG, 0xFFBE123C.toInt())
+            scheme.setColor(EditorColorScheme.ATTRIBUTE_NAME, 0xFF0369A1.toInt())
+            scheme.setColor(EditorColorScheme.ATTRIBUTE_VALUE, 0xFF0F766E.toInt())
+            scheme.setColor(EditorColorScheme.OPERATOR, 0xFF0284C7.toInt())
+        }
         ed.colorScheme = scheme
     }
 
@@ -172,6 +537,7 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
     LaunchedEffect(editorState.path, editorState.version, editorRef) {
         val ed = editorRef ?: return@LaunchedEffect
         if (!editorState.isLoading && editorState.error == null) {
+            ed.setEditorLanguage(UniversalCodeLanguage(editorState.fileName))
             ignoreNextChange = true
             ed.setText(editorState.content)
             isDirty = false
@@ -560,6 +926,7 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                                 isLineNumberEnabled = true
                                 isWordwrap = wordWrap
                                 applyThemeToEditor(this)
+                                setEditorLanguage(UniversalCodeLanguage(editorState.fileName))
                                 subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
                                     if (ignoreNextChange) {
                                         ignoreNextChange = false
@@ -584,39 +951,83 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
             }
         }
 
-        // Slim bottom coding symbol strip
+        // Bottom Toolbar: Pinned Arrow Keys (← ↑ ↓ →) + Scrollable Coding Symbol Strip
         if (!editorState.isLoading && editorState.error == null) {
             HorizontalDivider(color = colors.outline)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.surface)
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                CODING_SYMBOLS.forEach { (label, insert) ->
+                // Pinned directional cursor keys
+                val arrows = listOf(
+                    Triple(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Left", SelectionMovement.LEFT),
+                    Triple(Icons.Rounded.KeyboardArrowUp, "Up", SelectionMovement.UP),
+                    Triple(Icons.Rounded.KeyboardArrowDown, "Down", SelectionMovement.DOWN),
+                    Triple(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Right", SelectionMovement.RIGHT),
+                )
+                arrows.forEach { (icon, desc, movement) ->
                     Surface(
-                        onClick = {
-                            editorRef?.let { ed ->
-                                ed.insertText(insert, insert.length)
-                                isDirty = true
-                            }
-                        },
+                        onClick = { runCatching { editorRef?.moveSelection(movement) } },
                         shape = RoundedCornerShape(8.dp),
-                        color = colors.surfaceVariant,
-                        border = BorderStroke(0.8.dp, colors.outline.copy(alpha = 0.6f)),
+                        color = colors.primaryContainer.copy(alpha = 0.65f),
+                        border = BorderStroke(0.8.dp, colors.primary.copy(alpha = 0.35f)),
                     ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 13.sp,
-                            ),
-                            color = colors.onSurface,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
+                        Box(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = desc,
+                                tint = colors.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 2.dp)
+                        .width(1.dp)
+                        .height(22.dp)
+                        .background(colors.outline),
+                )
+
+                // Scrollable coding symbols
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CODING_SYMBOLS.forEach { (label, insert) ->
+                        Surface(
+                            onClick = {
+                                editorRef?.let { ed ->
+                                    ed.insertText(insert, insert.length)
+                                    isDirty = true
+                                }
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.surfaceVariant,
+                            border = BorderStroke(0.8.dp, colors.outline.copy(alpha = 0.6f)),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 13.sp,
+                                ),
+                                color = colors.onSurface,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
                     }
                 }
             }
