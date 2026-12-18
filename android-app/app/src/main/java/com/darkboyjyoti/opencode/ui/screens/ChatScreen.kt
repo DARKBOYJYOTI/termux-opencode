@@ -216,6 +216,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1061,8 +1062,11 @@ fun ChatScreen(
                             // Flatten assistant messages into block-level LazyColumn rows so huge
                             // multi-paragraph Markdown replies compose/measure 1-2 blocks per frame
                             // instead of all 40+ blocks at once (eliminating boundary scroll stutter).
+                            val assistantRowCache = remember(state.currentSession?.id, state.settings.showReasoning) {
+                                HashMap<String, Pair<List<ChatPart>, List<ChatListRow>>>()
+                            }
                             val chatRows = remember(displayMessages, state.settings.showReasoning) {
-                                buildChatListRows(displayMessages, state.settings.showReasoning)
+                                buildChatListRows(displayMessages, state.settings.showReasoning, assistantRowCache)
                             }
                             val activeTurnUserIndex = remember(chatRows, activeTurnUserOrdinal) {
                                 if (activeTurnUserOrdinal >= 0) chatRows.indexOfFirst { it.userOrdinal == activeTurnUserOrdinal } else -1
@@ -1222,10 +1226,12 @@ fun ChatScreen(
                             var prevSessionIdForPrepend by remember { mutableStateOf(state.currentSession?.id) }
                             var prevFirstMsgIdForPrepend by remember { mutableStateOf(displayMessages.firstOrNull()?.id) }
                             var prevRowCountForPrepend by remember { mutableIntStateOf(chatRows.size) }
+                            var prevUserCountForPrepend by remember { mutableIntStateOf(displayMessages.count { it.type == "user" }) }
                             LaunchedEffect(state.currentSession?.id, displayMessages.firstOrNull()?.id, chatRows.size) {
                                 val curSid = state.currentSession?.id
                                 val curFirstId = displayMessages.firstOrNull()?.id
                                 val curCount = chatRows.size
+                                val curUserCount = displayMessages.count { it.type == "user" }
                                 if (
                                     curSid != null &&
                                     curSid == prevSessionIdForPrepend &&
@@ -1235,14 +1241,26 @@ fun ChatScreen(
                                     curCount > prevRowCountForPrepend
                                 ) {
                                     val addedRows = curCount - prevRowCountForPrepend
-                                    listState.scrollToItem(
-                                        (listState.firstVisibleItemIndex + addedRows).coerceAtMost(curCount),
-                                        listState.firstVisibleItemScrollOffset,
-                                    )
+                                    val addedUsers = (curUserCount - prevUserCountForPrepend).coerceAtLeast(0)
+                                    if (activeTurnUserOrdinal >= 0 && addedUsers > 0) {
+                                        activeTurnUserOrdinal += addedUsers
+                                    }
+                                    // With stable item keys and no index-0 spinner item, LazyListState natively
+                                    // anchors the first visible item synchronously during measure whenever
+                                    // index > 0 || scrollOffset > 0. Only fall back to scrollToItem when the
+                                    // user was pinned at literal index 0 / offset 0 (where Compose skips anchoring),
+                                    // avoiding double-shifts and preserving smooth fling momentum.
+                                    if (listState.firstVisibleItemIndex < addedRows) {
+                                        listState.scrollToItem(
+                                            (listState.firstVisibleItemIndex + addedRows).coerceAtMost((curCount - 1).coerceAtLeast(0)),
+                                            listState.firstVisibleItemScrollOffset,
+                                        )
+                                    }
                                 }
                                 prevSessionIdForPrepend = curSid
                                 prevFirstMsgIdForPrepend = curFirstId
                                 prevRowCountForPrepend = curCount
+                                prevUserCountForPrepend = curUserCount
                             }
                             LaunchedEffect(
                                 listState,
@@ -1253,8 +1271,9 @@ fun ChatScreen(
                             ) {
                                 if (state.hasMoreMessages && !state.isLoadingOlderMessages && !state.isLoadingMessages) {
                                     snapshotFlow { listState.firstVisibleItemIndex }
+                                        .distinctUntilChanged()
                                         .collect { firstIdx ->
-                                            if (firstIdx <= 2 && displayMessages.isNotEmpty()) {
+                                            if (firstIdx <= 12 && displayMessages.isNotEmpty()) {
                                                 vm.loadOlderMessages()
                                             }
                                         }
@@ -1272,22 +1291,6 @@ fun ChatScreen(
                                 verticalArrangement = Arrangement.Top,
                                 modifier = Modifier.fillMaxSize(),
                             ) {
-                                if (state.isLoadingOlderMessages) {
-                                    item(key = "load_older_messages_spinner") {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 10.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(18.dp),
-                                                strokeWidth = 2.dp,
-                                                color = colors.primary,
-                                            )
-                                        }
-                                    }
-                                }
                                 items(
                                     count = chatRows.size,
                                     key = { chatRows[it].key },
@@ -1502,6 +1505,40 @@ fun ChatScreen(
                                 }
                             }
                             } // end BoxWithConstraints
+
+                            // Floating translucent older-messages loading pill (keeps LazyColumn index 0 untouched)
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = state.isLoadingOlderMessages,
+                                enter = fadeIn(tween(150)),
+                                exit = fadeOut(tween(180)),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = CHAT_LIST_TOP_PADDING + 6.dp),
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = colors.surfaceVariant.copy(alpha = 0.92f),
+                                    tonalElevation = 2.dp,
+                                    shadowElevation = 3.dp,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.primary,
+                                        )
+                                        Text(
+                                            text = "Loading earlier...",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
 
                             // Claude-style Floating Scroll-to-Bottom Button (↓)
                             val showSlashCheck = inputText.startsWith("/") && !inputText.contains(" ")
@@ -4964,6 +5001,7 @@ private sealed interface ChatListRow {
 private fun buildChatListRows(
     displayMessages: List<ChatMessage>,
     showReasoning: Boolean,
+    assistantRowCache: MutableMap<String, Pair<List<ChatPart>, List<ChatListRow>>>? = null,
 ): List<ChatListRow> {
     val out = ArrayList<ChatListRow>(displayMessages.size * 3)
     var userOrd = 0
@@ -4971,7 +5009,7 @@ private fun buildChatListRows(
         val topPad = if (msgIdx == 0) 0.dp else CHAT_LIST_ITEM_SPACING
         if (msg.type != "assistant") {
             val ord = if (msg.type == "user") userOrd++ else -1
-            val key = if (msg.type == "user") "user_turn_$ord" else msg.id
+            val key = if (msg.type == "user") "user_${msg.id}" else msg.id
             out.add(
                 ChatListRow.FullMessage(
                     key = key,
@@ -4983,84 +5021,106 @@ private fun buildChatListRows(
                 )
             )
         } else {
-            val segments = buildTurnSegments(msg.parts, showReasoning)
-            var seenText = false
-            var stepGroups = 0
-            var stepsAfterText = false
-            for (seg in segments) {
-                when (seg) {
-                    is TurnSegment.Steps -> {
-                        stepGroups++
-                        if (seenText) stepsAfterText = true
-                    }
-                    is TurnSegment.Text -> seenText = true
-                }
-            }
-            val isDeepInterleaved = stepGroups >= 2 || stepsAfterText
-            val allSteps = msg.parts.filter { part ->
-                (part is ChatPart.Reasoning && showReasoning && part.text.isNotBlank()) ||
-                    part is ChatPart.ToolCall
-            }
             val textParts = msg.parts.filterIsInstance<ChatPart.Text>().filter { it.text.isNotBlank() }
-
-            out.add(
-                ChatListRow.AssistantHeader(
-                    key = "asst_hdr_${msg.id}",
-                    topSpacingDp = topPad,
-                    msg = msg,
-                    isDeepInterleaved = isDeepInterleaved,
-                    allSteps = allSteps,
-                    hasNormalTextReply = textParts.isNotEmpty(),
-                )
-            )
-
-            if (isDeepInterleaved) {
-                segments.forEachIndexed { segIdx, seg ->
-                    val segTop = if (segIdx == 0) 6.dp else 10.dp
+            val cached = if (!msg.isStreaming) assistantRowCache?.get(msg.id) else null
+            val bodyRows: List<ChatListRow> = if (cached != null && cached.first == msg.parts) {
+                cached.second
+            } else {
+                val built = ArrayList<ChatListRow>(8)
+                val segments = buildTurnSegments(msg.parts, showReasoning)
+                var seenText = false
+                var stepGroups = 0
+                var stepsAfterText = false
+                for (seg in segments) {
                     when (seg) {
                         is TurnSegment.Steps -> {
-                            out.add(
-                                ChatListRow.AssistantSteps(
-                                    key = "asst_step_${msg.id}_$segIdx",
-                                    topSpacingDp = segTop,
-                                    segKey = "${msg.id}_seg_$segIdx",
-                                    steps = seg.steps,
-                                )
-                            )
+                            stepGroups++
+                            if (seenText) stepsAfterText = true
                         }
-                        is TurnSegment.Text -> {
-                            val blocks = com.darkboyjyoti.opencode.ui.components.parseMarkdownBlocksCached(
-                                seg.text,
-                                cacheWhole = !msg.isStreaming,
-                            )
-                            blocks.forEachIndexed { bIdx, blk ->
-                                out.add(
-                                    ChatListRow.AssistantMdBlock(
-                                        key = "asst_blk_${msg.id}_${segIdx}_$bIdx",
-                                        topSpacingDp = if (bIdx == 0) segTop else 10.dp,
-                                        block = blk,
+                        is TurnSegment.Text -> seenText = true
+                    }
+                }
+                val isDeepInterleaved = stepGroups >= 2 || stepsAfterText
+                val allSteps = msg.parts.filter { part ->
+                    (part is ChatPart.Reasoning && showReasoning && part.text.isNotBlank()) ||
+                        part is ChatPart.ToolCall
+                }
+
+                built.add(
+                    ChatListRow.AssistantHeader(
+                        key = "asst_hdr_${msg.id}",
+                        topSpacingDp = CHAT_LIST_ITEM_SPACING,
+                        msg = msg,
+                        isDeepInterleaved = isDeepInterleaved,
+                        allSteps = allSteps,
+                        hasNormalTextReply = textParts.isNotEmpty(),
+                    )
+                )
+
+                if (isDeepInterleaved) {
+                    segments.forEachIndexed { segIdx, seg ->
+                        val segTop = if (segIdx == 0) 6.dp else 10.dp
+                        when (seg) {
+                            is TurnSegment.Steps -> {
+                                built.add(
+                                    ChatListRow.AssistantSteps(
+                                        key = "asst_step_${msg.id}_$segIdx",
+                                        topSpacingDp = segTop,
+                                        segKey = "${msg.id}_seg_$segIdx",
+                                        steps = seg.steps,
                                     )
                                 )
                             }
+                            is TurnSegment.Text -> {
+                                val blocks = com.darkboyjyoti.opencode.ui.components.parseMarkdownBlocksCached(
+                                    seg.text,
+                                    cacheWhole = !msg.isStreaming,
+                                )
+                                blocks.forEachIndexed { bIdx, blk ->
+                                    built.add(
+                                        ChatListRow.AssistantMdBlock(
+                                            key = "asst_blk_${msg.id}_${segIdx}_$bIdx",
+                                            topSpacingDp = if (bIdx == 0) segTop else 10.dp,
+                                            block = blk,
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    textParts.forEachIndexed { pIdx, part ->
+                        val blocks = com.darkboyjyoti.opencode.ui.components.parseMarkdownBlocksCached(
+                            part.text,
+                            cacheWhole = !msg.isStreaming,
+                        )
+                        blocks.forEachIndexed { bIdx, blk ->
+                            built.add(
+                                ChatListRow.AssistantMdBlock(
+                                    key = "asst_pblk_${msg.id}_${pIdx}_$bIdx",
+                                    topSpacingDp = if (bIdx == 0) 8.dp else 10.dp,
+                                    block = blk,
+                                )
+                            )
                         }
                     }
                 }
-            } else {
-                textParts.forEachIndexed { pIdx, part ->
-                    val blocks = com.darkboyjyoti.opencode.ui.components.parseMarkdownBlocksCached(
-                        part.text,
-                        cacheWhole = !msg.isStreaming,
-                    )
-                    blocks.forEachIndexed { bIdx, blk ->
-                        out.add(
-                            ChatListRow.AssistantMdBlock(
-                                key = "asst_pblk_${msg.id}_${pIdx}_$bIdx",
-                                topSpacingDp = if (bIdx == 0) 8.dp else 10.dp,
-                                block = blk,
-                            )
-                        )
-                    }
+                if (!msg.isStreaming && assistantRowCache != null) {
+                    assistantRowCache[msg.id] = msg.parts to built
                 }
+                built
+            }
+
+            if (msgIdx == 0 && bodyRows.isNotEmpty()) {
+                val first = bodyRows[0]
+                if (first is ChatListRow.AssistantHeader && first.topSpacingDp != 0.dp) {
+                    out.add(first.copy(topSpacingDp = 0.dp))
+                    for (i in 1 until bodyRows.size) out.add(bodyRows[i])
+                } else {
+                    out.addAll(bodyRows)
+                }
+            } else {
+                out.addAll(bodyRows)
             }
 
             val hasFooter = !msg.warningText.isNullOrBlank() ||

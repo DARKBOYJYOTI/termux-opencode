@@ -3444,6 +3444,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openFolder(folderPath: String) {
+        val clean = folderPath.trim()
+        if (clean.isBlank()) return
+        val normClean = clean.trimEnd('/', '\\')
+        val folderName = normClean.substringAfterLast('/').substringAfterLast('\\').ifBlank { clean }
+        val st = _state.value
+        val projectById = st.projects.associateBy { it.id }
+        fun matchesWorkspace(s: SessionInfo): Boolean {
+            val direct = s.location?.directory?.trim()?.trimEnd('/', '\\')
+            if (!direct.isNullOrBlank() && direct.equals(normClean, ignoreCase = true)) return true
+            val proj = s.projectID?.let { projectById[it] }
+            val base = (proj?.canonical?.takeIf { it.isNotBlank() } ?: proj?.worktree)
+                ?.trim()?.trimEnd('/', '\\')
+            if (!base.isNullOrBlank()) {
+                val sub = s.subpath?.trim('/', '\\')?.takeIf { it.isNotBlank() }
+                val resolved = if (sub != null) "$base/$sub" else base
+                if (resolved.equals(normClean, ignoreCase = true) || base.equals(normClean, ignoreCase = true)) {
+                    return true
+                }
+            }
+            return false
+        }
+        val matching = st.sessions.filter { matchesWorkspace(it) }
+        val latest = matching.filter { it.parentID.isNullOrBlank() }.maxByOrNull { it.time.updated }
+            ?: matching.maxByOrNull { it.time.updated }
+        if (latest != null) {
+            feedback.hapticTick(st.settings.hapticFeedback)
+            viewModelScope.launch { prefs.setWorkingDirectory(clean) }
+            selectSession(latest)
+            _state.update {
+                it.copy(
+                    activeWorkingDir = clean,
+                    folderBrowsePath = clean,
+                    showFolderPicker = false,
+                    toastMessage = "Workspace -> $folderName",
+                )
+            }
+            syncTerminalToWorkingDir(clean)
+        } else {
+            startNewChatInFolder(clean)
+        }
+    }
+
     fun startNewChatInFolder(folderPath: String) {
         val clean = folderPath.trim()
         if (clean.isBlank()) return
@@ -3467,7 +3510,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 streamingReasoning = "",
                 pendingAttachments = emptyList(),
                 screen = AppScreen.CHAT,
-                toastMessage = "Folder -> $folderName",
+                toastMessage = "Workspace -> $folderName",
             )
         }
         syncTerminalToWorkingDir(clean)
