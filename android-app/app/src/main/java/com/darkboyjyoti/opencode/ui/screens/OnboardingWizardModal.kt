@@ -68,6 +68,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -831,6 +833,12 @@ fun OnboardingWizardModal(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.onSurfaceVariant,
                                 )
+                                val passFocusRequester = remember { FocusRequester() }
+                                androidx.compose.runtime.LaunchedEffect(Unit) {
+                                    kotlinx.coroutines.delay(120)
+                                    runCatching { passFocusRequester.requestFocus() }
+                                    keyboard?.show()
+                                }
                                 OutlinedTextField(
                                     value = pass,
                                     onValueChange = { pass = it },
@@ -845,7 +853,9 @@ fun OnboardingWizardModal(
                                             vm.completeTermuxWizard(pass)
                                         }
                                     }),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(passFocusRequester),
                                 )
                             }
 
