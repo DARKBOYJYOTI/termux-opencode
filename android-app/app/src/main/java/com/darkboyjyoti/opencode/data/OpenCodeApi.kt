@@ -990,17 +990,24 @@ class OpenCodeApi(
     }
 
     suspend fun listDirectory(path: String? = null, directory: String? = null): List<FsEntry> {
+        return listDirectoryResolved(path = path, directory = directory).second
+    }
+
+    suspend fun listDirectoryResolved(path: String? = null, directory: String? = null): Pair<String?, List<FsEntry>> {
         val q = locQuery(directory).toMutableMap()
         if (!path.isNullOrBlank()) q["path"] = path
-        val el = executeJson(buildRequest("/api/fs/list", q).get().build()) ?: return emptyList()
-        val arr = el.jsonObject["data"]?.jsonArray ?: return emptyList()
-        return arr.mapNotNull { item ->
+        val el = executeJson(buildRequest("/api/fs/list", q).get().build()) ?: return null to emptyList()
+        val resolvedDir = el.jsonObject["location"]?.jsonObject?.get("directory")?.jsonPrimitive?.contentOrNull
+            ?.trim()?.takeIf { it.isNotBlank() }
+        val arr = el.jsonObject["data"]?.jsonArray ?: return resolvedDir to emptyList()
+        val entries = arr.mapNotNull { item ->
             runCatching {
                 val o = item.jsonObject
-                val rawPath = o["path"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val rawName = o["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val derivedName = rawName.ifBlank {
-                    rawPath.trimEnd('/').substringAfterLast('/').ifBlank { rawPath }
+                val rawPath = o["path"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val rawName = o["name"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val cleanName = rawName.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+                val derivedName = cleanName.ifBlank {
+                    rawPath.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { rawPath }
                 }
                 FsEntry(
                     name = derivedName,
@@ -1009,6 +1016,7 @@ class OpenCodeApi(
                 )
             }.getOrNull()
         }
+        return resolvedDir to entries
     }
 
     // ── OpenCode v2 Non-Interactive Shell API (reliable Termux fallback for PTY) ──
