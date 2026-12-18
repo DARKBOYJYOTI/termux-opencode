@@ -93,6 +93,8 @@ data class AppUiState(
     val settings: UserSettings = UserSettings(),
     val termuxInstalled: Boolean = false,
     val hasTermuxPermission: Boolean = false,
+    val isStartingServer: Boolean = false,
+    val isLoadingAgents: Boolean = false,
     val sessions: List<SessionInfo> = emptyList(),
     val activeSessionIds: Set<String> = emptySet(),
     val currentSession: SessionInfo? = null,
@@ -969,6 +971,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     settings = latestSettings,
                     connection = ConnectionState.CONNECTING,
+                    isStartingServer = false,
                     errorMessage = null,
                     serverStatuses = it.serverStatuses + (activeId to ConnectionState.CONNECTING),
                 )
@@ -983,6 +986,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _state.update {
                         it.copy(
                             connection = ConnectionState.DISCONNECTED,
+                            isStartingServer = false,
                             serverInfo = null,
                             serverStatuses = it.serverStatuses + (activeId to ConnectionState.DISCONNECTED),
                             passwordPromptServer = activeSrv,
@@ -997,6 +1001,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         com.darkboyjyoti.opencode.data.isLocalhostUrl(s.serverUrl)
                     val builtInReady = standaloneRuntime.isBootstrapped() && standaloneRuntime.isOpenCodeInstalled()
                     if (autoStartIfDown && isTermuxLocal && builtInReady && s.serverPassword.isNotBlank()) {
+                        _state.update { it.copy(isStartingServer = true) }
                         com.darkboyjyoti.opencode.data.StandaloneEngineService.start(
                             getApplication(),
                             s.serverPort,
@@ -1017,6 +1022,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     _state.update {
                                         it.copy(
                                             connection = ConnectionState.DISCONNECTED,
+                                            isStartingServer = false,
                                             serverInfo = null,
                                             serverStatuses = it.serverStatuses + (activeId to ConnectionState.DISCONNECTED),
                                             passwordPromptServer = activeSrv,
@@ -1033,6 +1039,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _state.update {
                             it.copy(
                                 connection = ConnectionState.DISCONNECTED,
+                                isStartingServer = false,
                                 serverInfo = null,
                                 serverStatuses = it.serverStatuses + (activeId to ConnectionState.DISCONNECTED),
                                 connectionErrorDialog = if (showErrors) {
@@ -1046,6 +1053,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _state.update {
                         it.copy(
                             connection = ConnectionState.DISCONNECTED,
+                            isStartingServer = false,
                             serverInfo = null,
                             serverStatuses = it.serverStatuses + (activeId to ConnectionState.DISCONNECTED),
                             connectionErrorDialog = if (showErrors) {
@@ -1434,6 +1442,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 errorMessage = null,
                 passwordPromptServer = null,
                 passwordPromptError = null,
+                isStartingServer = false,
+                isLoadingAgents = it.agents.isEmpty(),
                 connectionErrorDialog = null,
             )
         }
@@ -1483,6 +1493,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 activeSessionIds = active,
                 currentSession = current,
                 agents = agents,
+                isLoadingAgents = false,
                 models = models,
                 defaultModel = defaultModelObj ?: it.defaultModel,
                 defaultModelId = defaultModelObj?.id ?: defaultModel ?: it.defaultModelId,

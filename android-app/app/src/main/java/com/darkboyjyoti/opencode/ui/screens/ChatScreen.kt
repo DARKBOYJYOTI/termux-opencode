@@ -2354,7 +2354,7 @@ fun ChatScreen(
                                 )
                             }
                         }
-                        if (orderedAgents.isNotEmpty()) {
+                        if (orderedAgents.isNotEmpty() || state.isLoadingAgents) {
                             Spacer(Modifier.width(7.dp))
                             Box(
                                 modifier = Modifier
@@ -2363,6 +2363,34 @@ fun ChatScreen(
                                     .background(colors.outline.copy(alpha = 0.45f)),
                             )
                             Spacer(Modifier.width(7.dp))
+                            if (orderedAgents.isEmpty()) {
+                                Surface(
+                                    color = colors.surfaceVariant,
+                                    shape = quickPillShape,
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        width = 1.dp,
+                                        color = colors.outline.copy(alpha = 0.6f),
+                                    ),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(12.dp),
+                                            strokeWidth = 1.8.dp,
+                                            color = colors.primary,
+                                        )
+                                        Text(
+                                            text = "Loading agents...",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            } else {
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
@@ -2415,6 +2443,7 @@ fun ChatScreen(
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                     }
@@ -6088,6 +6117,8 @@ private fun DisconnectedOnboardingCard(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        val isLocalActive = state.settings.activeServer?.isTermuxLocal == true
+        val envReady = state.standaloneEnv.isBootstrapped && state.standaloneEnv.isOpenCodeInstalled
         Surface(
             color = colors.surfaceVariant,
             shape = RoundedCornerShape(22.dp),
@@ -6100,55 +6131,86 @@ private fun DisconnectedOnboardingCard(
                 modifier = Modifier.padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (state.connection == ConnectionState.CONNECTING) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.primary)
-                        Spacer(Modifier.width(10.dp))
-                        Text("Connecting to OpenCode...", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-                    } else {
+                when {
+                    state.connection == ConnectionState.CONNECTING -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.primary)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = if (state.isStartingServer) "Starting Built-in Server..." else "Connecting to OpenCode...",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.onSurface,
+                            )
+                        }
+                        Text(state.settings.serverUrl, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                        Text(
+                            text = if (state.isStartingServer) {
+                                "Starting the embedded OpenCode server..."
+                            } else {
+                                "Checking server connection..."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { vm.navigate(AppScreen.SETTINGS) }) {
+                                Text("Settings", color = colors.onSurfaceVariant)
+                            }
+                        }
+                    }
+
+                    isLocalActive && !envReady -> {
+                        Text("Built-in Environment Not Set Up", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                        Text(
+                            text = "Built-in Debian Linux & OpenCode runtime is not installed yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                        Button(
+                            onClick = { vm.startTermuxWizard() },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
+                        ) {
+                            Icon(Icons.Rounded.Download, null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Set Up Debian Environment")
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { vm.connectAndLoad(autoStartIfDown = false) }, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Retry")
+                            }
+                            OutlinedButton(onClick = { vm.navigate(AppScreen.SETTINGS) }, modifier = Modifier.weight(1f)) {
+                                Text("Settings")
+                            }
+                        }
+                    }
+
+                    else -> {
                         Text("OpenCode Server Offline", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-                    }
-                }
-                Text(state.settings.serverUrl, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-
-                val isLocalActive = state.settings.activeServer?.isTermuxLocal == true
-                val envReady = state.standaloneEnv.isBootstrapped && state.standaloneEnv.isOpenCodeInstalled
-
-                if (isLocalActive && !envReady) {
-                    Text(
-                        text = "Built-in Debian Linux environment is not installed yet.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                    Button(
-                        onClick = { vm.startTermuxWizard() },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
-                    ) {
-                        Icon(Icons.Rounded.Download, null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Set Up Debian Environment")
-                    }
-                } else if (isLocalActive) {
-                    Button(
-                        onClick = { vm.startTermuxServer() },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Start Built-in Server")
-                    }
-                }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { vm.connectAndLoad(autoStartIfDown = false) }, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Retry")
-                    }
-                    OutlinedButton(onClick = { vm.navigate(AppScreen.SETTINGS) }, modifier = Modifier.weight(1f)) {
-                        Text("Settings")
+                        Text(state.settings.serverUrl, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                        if (isLocalActive) {
+                            Button(
+                                onClick = { vm.startTermuxServer() },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Start Built-in Server")
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { vm.connectAndLoad(autoStartIfDown = false) }, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Retry")
+                            }
+                            OutlinedButton(onClick = { vm.navigate(AppScreen.SETTINGS) }, modifier = Modifier.weight(1f)) {
+                                Text("Settings")
+                            }
+                        }
                     }
                 }
             }
