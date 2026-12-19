@@ -369,9 +369,7 @@ fun AboutSubPage(
                         ),
                         AboutDocSection(
                             "Chat Shortcuts & File Browser",
-                            "• /files (or /fm) — browse, search, sort, create, or edit files in the current directory directly from chat.
-• @ — attach file paths or switch agents (@Build, @Plan, @General).
-• Tap the Context bar below the model pill to inspect token usage or run /compact.",
+                            "• /files (or /fm) — browse, search, sort, create, or edit files in the current directory directly from chat.\n• @ — attach file paths or switch agents (@Build, @Plan, @General).\n• Tap the Context bar below the model pill to inspect token usage or run /compact.",
                         ),
                         AboutDocSection(
                             "Permissions & Automation",
@@ -390,16 +388,11 @@ fun AboutSubPage(
                         ),
                         AboutDocSection(
                             "Termux Setup",
-                            "1. Install Termux from F-Droid or GitHub (not Play Store).
-2. Grant 'Run commands in Termux environment' permission.
-3. Enable allow-external-apps=true in ~/.termux/termux.properties.
-4. Use Settings → OpenCode Engine to install or upgrade OpenCode.",
+                            "1. Install Termux from F-Droid or GitHub (not Play Store).\n2. Grant \'Run commands in Termux environment\' permission.\n3. Enable allow-external-apps=true in ~/.termux/termux.properties.\n4. Use Settings → OpenCode Engine to install or upgrade OpenCode.",
                         ),
                         AboutDocSection(
                             "Chat Shortcuts & File Browser",
-                            "• /files (or /fm) — browse, search, sort, create, or edit files in the current directory directly from chat.
-• @ — attach file paths or pick an agent.
-• Tap the Context bar under the composer for token details or /compact.",
+                            "• /files (or /fm) — browse, search, sort, create, or edit files in the current directory directly from chat.\n• @ — attach file paths or pick an agent.\n• Tap the Context bar under the composer for token details or /compact.",
                         ),
                         AboutDocSection(
                             "Phantom Process Killer (Android 12+)",
@@ -414,7 +407,7 @@ fun AboutSubPage(
                 listOf(
                     AboutDocSection(
                         "1. Open-Source AS-IS Software",
-                        "${AppUpdateManager.appDisplayName} is provided "as is" without warranties of any kind. You use the software at your own discretion and risk.",
+                        "${AppUpdateManager.appDisplayName} is provided \"as is\" without warranties of any kind. You use the software at your own discretion and risk.",
                     ),
                     AboutDocSection(
                         "2. AI & Shell Execution",
@@ -454,8 +447,7 @@ fun AboutSubPage(
                     ),
                     AboutDocSection(
                         "Maintainer",
-                        "Maintained by DARKBOYJYOTI
-GitHub: ${AppUpdateManager.REPO_OWNER}/${AppUpdateManager.REPO_NAME}",
+                        "Maintained by DARKBOYJYOTI\nGitHub: ${AppUpdateManager.REPO_OWNER}/${AppUpdateManager.REPO_NAME}",
                     ),
                 ),
             )
