@@ -359,7 +359,7 @@ fun ChatScreen(
             delay(220)
             val sinceResume = android.os.SystemClock.elapsedRealtime() - lastResumeElapsedMs
             val isResumed = isAppResumed && lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
-            if (isResumed && windowInfo.isWindowFocused && !isKeyboardOpenState.value && sinceResume > 600L) {
+            if (isResumed && windowInfo.isWindowFocused && !isKeyboardOpenState.value && isComposerFocusedState.value && sinceResume > 600L) {
                 focusManager.clearFocus()
             }
         }
@@ -5124,17 +5124,10 @@ private fun MessageItem(
                         }
                     }
 
-                    val statsText = remember(msg, effectiveContextLimit) {
+                    val statsText = remember(msg) {
                         buildList {
                             msg.durationSec?.let { add(String.format("%.1fs", it)) }
                             msg.tokensPerSec?.let { add(String.format("%.1f tok/s", it)) }
-                            if (msg.totalTokens > 0) {
-                                val kStr = formatTokenCount(msg.totalTokens)
-                                val pct = if (effectiveContextLimit > 0) {
-                                    ((msg.totalTokens * 100.0) / effectiveContextLimit).toInt().coerceIn(0, 100)
-                                } else null
-                                add(if (pct != null) "$kStr ($pct%)" else kStr)
-                            }
                         }.joinToString(" · ")
                     }
 
@@ -5717,17 +5710,10 @@ private fun AssistantMessageFooter(
                 }
             }
 
-            val statsText = remember(msg, effectiveContextLimit) {
+            val statsText = remember(msg) {
                 buildList {
                     msg.durationSec?.let { add(String.format("%.1fs", it)) }
                     msg.tokensPerSec?.let { add(String.format("%.1f tok/s", it)) }
-                    if (msg.totalTokens > 0) {
-                        val kStr = formatTokenCount(msg.totalTokens)
-                        val pct = if (effectiveContextLimit > 0) {
-                            ((msg.totalTokens * 100.0) / effectiveContextLimit).toInt().coerceIn(0, 100)
-                        } else null
-                        add(if (pct != null) "$kStr ($pct%)" else kStr)
-                    }
                 }.joinToString(" · ")
             }
 
