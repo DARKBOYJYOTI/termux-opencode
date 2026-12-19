@@ -120,6 +120,7 @@ private enum class SettingsSubPage(val title: String) {
     PROVIDERS("Providers & Advanced"),
     APPEARANCE("Appearance & Feedback"),
     SYSTEM("System & Stability"),
+    ABOUT("About & Updates"),
 }
 
 @Composable
@@ -720,6 +721,16 @@ fun SettingsScreen(
                                     title = "System & Stability",
                                     subtitle = if (ppkHubOk) "Keep Alive · Screen On · PPK OK" else "Keep Alive · Screen On · PPK Action needed",
                                     onClick = { activeSubPage = SettingsSubPage.SYSTEM },
+                                )
+                                HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 16.dp))
+                                val aboutSub = when {
+                                    state.appUpdate.updateInfo != null -> "Update available: ${state.appUpdate.updateInfo.versionTag} · Tap to view"
+                                    else -> "${com.darkboyjyoti.opencode.data.AppUpdateManager.fullVersionLabel} · Help, ToS & Updates"
+                                }
+                                SettingsHubRow(
+                                    title = "About & Updates",
+                                    subtitle = aboutSub,
+                                    onClick = { activeSubPage = SettingsSubPage.ABOUT },
                                 )
                             }
                         }
@@ -2405,6 +2416,11 @@ fun SettingsScreen(
                         }
 
                         } // end SYSTEM
+
+                        // ── About, Help, ToS & In-App Updates ──────────────────
+                        if (page == SettingsSubPage.ABOUT) {
+                            AboutSubPage(state = state, vm = vm)
+                        } // end ABOUT
 
                         // ── Appearance & Feedback ──────────────────────────────
                         if (page == SettingsSubPage.APPEARANCE) {

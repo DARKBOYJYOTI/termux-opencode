@@ -619,6 +619,12 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 }
+                if (state.appUpdate.showModal && state.setupStep == com.darkboyjyoti.opencode.ui.SetupStep.NONE) {
+                    com.darkboyjyoti.opencode.ui.screens.AppUpdateModal(
+                        updateState = state.appUpdate,
+                        vm = vm,
+                    )
+                }
             }
         }
     }

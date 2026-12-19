@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="camera_captures" path="camera/" />
-    <files-path name="debian_rootfs" path="debian-rootfs/" />
-    <external-path name="sdcard" path="." />
     <cache-path name="file_previews" path="preview/" />
+    <cache-path name="app_updates" path="updates/" />
+    <external-path name="sdcard" path="." />
 </paths>
