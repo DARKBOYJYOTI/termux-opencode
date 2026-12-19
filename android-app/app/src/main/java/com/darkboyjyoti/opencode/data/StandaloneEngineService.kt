@@ -236,7 +236,7 @@ class StandaloneEngineService : Service() {
                 killOwnProotAndOpenCodeProcesses()
                 waitForPortFree(port, timeoutMs = 3500L)
 
-                runtime.ensureBridgeAndAgentsConfig()
+                runtime.ensureDebianConfig()
                 val bridge = StandaloneBridgeServer(applicationContext).also { it.start() }
                 bridgeServer = bridge
                 val extraEnv = mutableMapOf(

@@ -105,6 +105,8 @@ class StandaloneRuntime(private val context: Context) {
     val rootfsDir: File get() = File(context.filesDir, "debian-rootfs")
     val homeDir: File get() = File(rootfsDir, "root")
     val tmpDir: File get() = File(context.cacheDir, "proot-tmp")
+    val sysdataDir: File get() = File(context.filesDir, "proot-sysdata")
+    val l2sDir: File get() = File(rootfsDir, ".l2s")
 
     private val nativeLibDir: File get() = File(context.applicationInfo.nativeLibraryDir)
     val prootBin: File get() = File(nativeLibDir, "libproot.so")
@@ -146,6 +148,81 @@ class StandaloneRuntime(private val context: Context) {
         )
     }
 
+    private fun canReadHostProcFile(path: String): Boolean = runCatching {
+        FileInputStream(File(path)).use { it.read() >= 0 }
+    }.getOrDefault(false)
+
+    private fun buildFakeProcStat(): String {
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val btime = (System.currentTimeMillis() / 1000L - 124L).coerceAtLeast(1700000000L)
+        return buildString {
+            appendLine("cpu  10500 0 8500 500000 120 0 40 0 0 0")
+            for (i in 0 until cores) {
+                appendLine("cpu$i 1300 0 1050 62500 15 0 5 0 0 0")
+            }
+            appendLine("intr 0")
+            appendLine("ctxt 120000")
+            appendLine("btime $btime")
+            appendLine("processes 420")
+            appendLine("procs_running 1")
+            appendLine("procs_blocked 0")
+            appendLine("softirq 0 0 0 0 0 0 0 0 0 0 0")
+        }
+    }
+
+    private fun buildFakeProcVmstat(): String = buildString {
+        appendLine("nr_free_pages 524288")
+        appendLine("nr_zone_inactive_anon 65536")
+        appendLine("nr_zone_active_anon 131072")
+        appendLine("nr_zone_inactive_file 131072")
+        appendLine("nr_zone_active_file 65536")
+        appendLine("pgpgin 0")
+        appendLine("pgpgout 0")
+        appendLine("pswpin 0")
+        appendLine("pswpout 0")
+        appendLine("pgfault 1024")
+        appendLine("pgmajfault 0")
+    }
+
+    private fun appendFallbackSysdataBinds(args: MutableList<String>) {
+        sysdataDir.mkdirs()
+
+        // Mask Android's host /sys/fs/selinux so SELinux-aware Debian tools (ls, cp, dpkg)
+        // don't trip on Android SELinux labels inside the container.
+        if (File("/sys/fs/selinux").exists()) {
+            val sysEmpty = File(sysdataDir, "sys_empty").apply { mkdirs() }
+            args.addAll(listOf("-b", "${sysEmpty.absolutePath}:/sys/fs/selinux"))
+        }
+
+        // Only bind static fallback /proc stubs when Android SELinux blocks reading the real
+        // host /proc entry (Android 11+), matching proot-distro behavior.
+        val procStubs: List<Triple<String, String, () -> String>> = listOf(
+            Triple("/proc/loadavg", "loadavg") { "0.12 0.07 0.02 2/165 765\n" },
+            Triple("/proc/uptime", "uptime") { "124.08 932.80\n" },
+            Triple("/proc/stat", "stat") { buildFakeProcStat() },
+            Triple("/proc/vmstat", "vmstat") { buildFakeProcVmstat() },
+            Triple("/proc/version", "version") {
+                "Linux version 6.2.1-PRoot-Distro (proot@termux) (gcc (GCC) 13.3.0, GNU ld (GNU Binutils) 2.42) #1 SMP PREEMPT_DYNAMIC\n"
+            },
+            Triple("/proc/sys/kernel/cap_last_cap", "sysctl_cap_last_cap") { "40\n" },
+            Triple("/proc/sys/fs/inotify/max_user_watches", "sysctl_inotify_max_user_watches") { "4096\n" },
+            Triple("/proc/sys/kernel/overflowuid", "sysctl_kernel_overflowuid") { "65534\n" },
+            Triple("/proc/sys/kernel/overflowgid", "sysctl_kernel_overflowgid") { "65534\n" },
+        )
+
+        for ((targetPath, stubName, contentProvider) in procStubs) {
+            if (!canReadHostProcFile(targetPath)) {
+                val stubFile = File(sysdataDir, stubName)
+                runCatching {
+                    if (!stubFile.exists() || stubFile.length() == 0L) {
+                        stubFile.writeText(contentProvider())
+                    }
+                    args.addAll(listOf("-b", "${stubFile.absolutePath}:$targetPath"))
+                }
+            }
+        }
+    }
+
     fun buildProotProcess(
         command: List<String>,
         extraEnv: Map<String, String> = emptyMap(),
@@ -154,11 +231,16 @@ class StandaloneRuntime(private val context: Context) {
         rootfsDir.mkdirs()
         homeDir.mkdirs()
         tmpDir.mkdirs()
+        l2sDir.mkdirs()
+        runCatching { Os.chmod(tmpDir.absolutePath, 0b111_111_111) }
         File(rootfsDir, "tmp").mkdirs()
 
         val args = mutableListOf(
             prootBin.absolutePath,
+            "--kill-on-exit",
             "--link2symlink",
+            "-L",
+            "--sysvipc",
             "-0",
             "-r", rootfsDir.absolutePath,
             "-b", "/dev",
@@ -166,6 +248,18 @@ class StandaloneRuntime(private val context: Context) {
             "-b", "/sys",
             "-b", "${tmpDir.absolutePath}:/dev/shm",
         )
+        if (File("/dev/urandom").exists()) {
+            args.addAll(listOf("-b", "/dev/urandom:/dev/random"))
+        }
+        if (File("/proc/self/fd").exists()) {
+            args.addAll(listOf("-b", "/proc/self/fd:/dev/fd"))
+        }
+        listOf(0 to "stdin", 1 to "stdout", 2 to "stderr").forEach { (fd, name) ->
+            if (File("/proc/self/fd/$fd").exists()) {
+                args.addAll(listOf("-b", "/proc/self/fd/$fd:/dev/$name"))
+            }
+        }
+        appendFallbackSysdataBinds(args)
         if (AiPermissionManager.isSdcardEnabled(context)) {
             val sdcard = File("/sdcard")
             if (sdcard.exists()) {
@@ -197,8 +291,13 @@ class StandaloneRuntime(private val context: Context) {
 
         val pb = ProcessBuilder(args)
         pb.environment().apply {
+            // Never inherit host LD_PRELOAD (crashes glibc binaries) or PROOT_NO_SECCOMP
+            // (disables kernel seccomp mode 2 BPF acceleration).
+            remove("LD_PRELOAD")
+            remove("PROOT_NO_SECCOMP")
             put("PROOT_LOADER", prootLoader.absolutePath)
             put("PROOT_TMP_DIR", tmpDir.absolutePath)
+            put("PROOT_L2S_DIR", l2sDir.absolutePath)
             put("LD_LIBRARY_PATH", nativeLibDir.absolutePath)
         }
         pb.redirectErrorStream(true)
@@ -414,25 +513,38 @@ class StandaloneRuntime(private val context: Context) {
     suspend fun removeEnvironment(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             if (rootfsDir.exists()) rootfsDir.deleteRecursively()
+            if (sysdataDir.exists()) sysdataDir.deleteRecursively()
             val legacy = File(context.filesDir, "rootfs")
             if (legacy.exists()) legacy.deleteRecursively()
         }
     }
 
-    private fun ensureDebianConfig() {
+    fun ensureDebianConfig() {
         val etcDir = File(rootfsDir, "etc")
         etcDir.mkdirs()
-        File(etcDir, "resolv.conf").writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
+        val resolv = File(etcDir, "resolv.conf")
+        if (!resolv.exists() || resolv.readText().isBlank()) {
+            resolv.writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
+        }
+        val hosts = File(etcDir, "hosts")
+        if (!hosts.exists() || !hosts.readText().contains("127.0.0.1")) {
+            hosts.writeText("127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n")
+        }
         File(rootfsDir, "tmp").apply {
             mkdirs()
             runCatching { Os.chmod(absolutePath, 0b111_111_111) }
         }
         // Ensure /usr/local/bin exists
         File(rootfsDir, "usr/local/bin").mkdirs()
-        // Prevent apt sandbox user (_apt) permission issues inside proot
+        // Prevent apt sandbox user (_apt) permission issues inside proot & speed up apt/dpkg
+        // without stripping docs/manpages so full Debian CLI remains intact.
         val aptConfD = File(etcDir, "apt/apt.conf.d")
         aptConfD.mkdirs()
         File(aptConfD, "99proot-sandbox").writeText("APT::Sandbox::User \"root\";\n")
+        File(aptConfD, "99proot-speed").writeText("Acquire::Languages \"none\";\n")
+        val dpkgConfD = File(etcDir, "dpkg/dpkg.cfg.d")
+        dpkgConfD.mkdirs()
+        File(dpkgConfD, "99proot-speed").writeText("force-unsafe-io\n")
         ensureBridgeAndAgentsConfig()
     }
 
