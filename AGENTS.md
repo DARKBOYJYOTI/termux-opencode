@@ -51,7 +51,7 @@ and stays up, no `libm.so.6` / SIGSYS errors.
 
 ## 4. Release flow
 
-- Release tags: `opencode-<ver>` (e.g. `opencode-2.6.1`). Never reuse an
+- Release tags: `opencode-<ver>` (e.g. `opencode-2.6.4`). Never reuse an
   upstream-only tag form — the launcher's update check matches `opencode-*`.
 - Attach `opencode_<ver>_aarch64.deb` **and** `opencode_<ver>_aarch64.deb.sha256`
   (format: `<hash>  <path>`; the installer compares field 1).

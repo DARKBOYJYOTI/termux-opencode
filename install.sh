@@ -4,7 +4,7 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/install.sh | bash
-#   curl -fsSL .../install.sh | bash -s -- -v 2.6.1
+#   curl -fsSL .../install.sh | bash -s -- -v 2.6.4
 #
 # Upgrade-only policy: downgrading to an older version than what is currently
 # installed is not supported. `--reinstall` forces a reinstall of the same
@@ -181,7 +181,7 @@ usage() {
 	echo "Usage: install.sh [-v <version>] [-r|--reinstall]   (default: latest release)"
 	echo "  -v: install a specific v2 version (upgrade-only; downgrades are blocked)"
 	echo "  -r: reinstall even when already on the same version"
-	echo "Example: install.sh -v 2.6.1"
+	echo "Example: install.sh -v 2.6.4"
 }
 
 VERSION=""
@@ -242,7 +242,7 @@ ok "Target version: $VERSION"
 # Upgrade-only check:
 # - Same version: skip unless --reinstall is passed.
 # - Older than installed: always block (downgrades are not supported).
-INSTALLED="$(dpkg-query -W -f='${Version}' opencode 2>/dev/null || true)"
+INSTALLED="$(dpkg-query -W -f='${Version}' termux-opencode 2>/dev/null || true)"
 if [[ -n "$INSTALLED" && "$INSTALLED" == "$VERSION" && "$REINSTALL" != "1" ]]; then
 	ok "Already on opencode $INSTALLED — nothing to do"
 	info "Run with --reinstall to force a reinstall of the same version"
@@ -259,7 +259,7 @@ if [[ -n "$INSTALLED" && "$INSTALLED" != "$VERSION" ]]; then
 	fi
 fi
 
-DEB="opencode_${VERSION}_aarch64.deb"
+DEB="termux-opencode_${VERSION}_aarch64.deb"
 BASE_URL="https://github.com/$REPO/releases/download/opencode-$VERSION"
 WORKDIR="$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/termux-opencode-install.XXXXXX")"
 trap 'rm -rf "$WORKDIR"' EXIT
@@ -280,6 +280,15 @@ ok "Checksum verified"
 
 if dpkg-query -W -f='${Status}' opencode1 2>/dev/null | grep -q "ok installed"; then
 	run_step "Removing legacy opencode1 package (data kept)" dpkg -r opencode1
+fi
+
+# Name migration: an installed package literally named `opencode` is either
+# Termux repository's opencode or our pre-rename package. Remove it so the
+# new `termux-opencode` package takes over cleanly (its Conflicts/Replaces
+# would force the same swap; doing it here keeps the step visible). User
+# data under ~/.config|~/.local/share/opencode is never touched.
+if [[ -z "$INSTALLED" ]] && dpkg-query -W -f='${Status}' opencode 2>/dev/null | grep -q "ok installed"; then
+	run_step "Replacing existing opencode package with termux-opencode" dpkg -r opencode
 fi
 
 run_step "Installing $DEB" dpkg -i "$DEB"

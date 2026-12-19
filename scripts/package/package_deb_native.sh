@@ -5,8 +5,11 @@ set -euo pipefail
 #
 # Built from artifacts/transplant/<ver>/opencode-native-tui (revived v2 Bun
 # standalone with the bionic libopentui.so grafted in, official update channel
-# stripped). This package IS the plain `opencode` name and upgrades over the
-# old v1 packages of the same name.
+# stripped). The package is named `termux-opencode` (the command it provides
+# is still plain `opencode`): Termux's own repository ships a package named
+# `opencode`, and sharing that name would let `pkg upgrade` silently replace
+# this build. Conflicts/Replaces/Provides on `opencode` make installs and
+# `opencode upgrade` migrate automatically — no manual removal needed.
 #
 # Layout:
 #   bin/opencode                       launcher (update notice, upgrade/uninstall)
@@ -56,11 +59,16 @@ NATIVE_BIN="$TRANSPLANT_ROOT/$VERSION/opencode-native-tui"
 	exit 1
 }
 
-# This repository ships v2 as the plain `opencode` command; the old v1
-# packages (`opencode` 1.x, legacy `opencode1*`) are replaced on install.
-PKG_NAME="opencode"
-PKG_CONFLICTS="opencode1, opencode1-wrapper, opencode1-compressed, opencode1-wrapper-standalone, opencode-wrapper"
-PKG_REPLACES="opencode1, opencode1-wrapper-standalone"
+# Package name is `termux-opencode`, NOT `opencode`: Termux's repository has
+# its own `opencode` package, and a name collision lets `pkg upgrade` replace
+# this build. The binary installed is still /usr/bin/opencode. Conflicts +
+# Replaces on `opencode` (Termux's package AND our pre-rename package of the
+# same name) plus Provides make dpkg swap them out automatically on install;
+# legacy v1 packages (`opencode1*`) are replaced the same way.
+PKG_NAME="termux-opencode"
+PKG_PROVIDES="opencode"
+PKG_CONFLICTS="opencode, opencode1, opencode1-wrapper, opencode1-compressed, opencode1-wrapper-standalone, opencode-wrapper"
+PKG_REPLACES="opencode, opencode1, opencode1-wrapper-standalone"
 
 # Update-channel guards: this repository's releases are the only supported
 # upgrade path (AGENTS.md section 5). The launcher must disable the official
@@ -132,6 +140,7 @@ Priority: optional
 Depends: curl, ca-certificates
 Conflicts: $PKG_CONFLICTS
 Replaces: ${PKG_REPLACES:-opencode1-wrapper-standalone}
+Provides: $PKG_PROVIDES
 Description: $DESCRIPTION
 EOF
 
@@ -157,7 +166,7 @@ if hook_enabled stale-serve-kill "2.0.[0-3]"; then
 P_PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 P="$(printf '%s' "${DPKG_MAINTSCRIPT_PACKAGE:-}")"
 case "$P" in
-  opencode)  SRV="$P_PREFIX/lib/opencode2/runtime/opencode" ;;
+  termux-opencode|opencode)  SRV="$P_PREFIX/lib/opencode2/runtime/opencode" ;;
   *)         SRV="" ;;
 esac
 if [ -n "$SRV" ] && pgrep -f "^$SRV( |$)" >/dev/null 2>&1; then

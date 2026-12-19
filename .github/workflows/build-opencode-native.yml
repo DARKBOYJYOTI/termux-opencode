@@ -11,10 +11,10 @@ on:
       version:
         description: "Upstream v2 OpenCode version"
         required: true
-        default: "2.6.1"
+        default: "2.6.4"
         type: string
       pkg_sha1:
-        description: "Optional SHA-1 for @opencode/cli-linux-arm64 tarball (auto-pinned for 2.6.1)"
+        description: "Optional SHA-1 for @opencode/cli-linux-arm64 tarball (auto-pinned for 2.6.4)"
         required: false
         default: ""
         type: string
@@ -33,7 +33,7 @@ jobs:
       NDK_VERSION: "r30"
       BUN_VERSION: "1.4.4"
       BUN_ARCHIVE_SHA256: "d72e42c60e895ccbc16144bb1e0e0ad7ee384841c35b5501a7ec28b4d6d759c9"
-      PINNED_PKG_SHA1: "0a7a8a800bfc7e1c2d213c8441d1138475d6e958"
+      PINNED_PKG_SHA1: "27fb787fa58bc20163ed8ffb2ddbe1caafd4e8a3"
       CACHE_ROOT: ${{ github.workspace }}/.cache/opencode-v2
       WORK: ${{ github.workspace }}/work
 
@@ -44,7 +44,7 @@ jobs:
       - name: Validate v2 version input
         run: |
           [[ "$VERSION" =~ ^2\.[0-9]+\.[0-9]+$ ]] || {
-            echo "Only stable v2 versions (for example 2.6.1) are accepted: $VERSION" >&2
+            echo "Only stable v2 versions (for example 2.6.4) are accepted: $VERSION" >&2
             exit 1
           }
 
@@ -111,7 +111,7 @@ jobs:
           ACTUAL_SHA1="$(sha1sum "$TGZ" | cut -d' ' -f1)"
           echo "tgz sha1: $ACTUAL_SHA1"
           EXPECTED_SHA1="$PKG_SHA1_INPUT"
-          if [[ -z "$EXPECTED_SHA1" && "$VERSION" == "2.6.1" ]]; then
+          if [[ -z "$EXPECTED_SHA1" && "$VERSION" == "2.6.4" ]]; then
             EXPECTED_SHA1="$PINNED_PKG_SHA1"
           fi
           if [[ -n "$EXPECTED_SHA1" ]]; then
@@ -147,8 +147,12 @@ jobs:
           VERSION="$VERSION" \
           TRANSPLANT_ROOT="$GITHUB_WORKSPACE/artifacts/transplant" \
             bash ./scripts/package/package_deb_native.sh
-          DEB="packing/dpkg-native/opencode_${VERSION}_aarch64.deb"
+          DEB="packing/dpkg-native/termux-opencode_${VERSION}_aarch64.deb"
           dpkg-deb --field "$DEB" Package Version Architecture
+          [[ "$(dpkg-deb --field "$DEB" Package)" == "termux-opencode" ]] || {
+            echo "package must be named termux-opencode (avoid collision with Termux repo opencode)" >&2
+            exit 1
+          }
           dpkg-deb --contents "$DEB" | grep 'bin/opencode$'
           dpkg-deb --contents "$DEB" | grep 'lib/opencode2/runtime/opencode$'
           dpkg-deb --contents "$DEB" | grep 'lib/opencode2/install.sh$'
@@ -167,8 +171,8 @@ jobs:
         with:
           name: opencode-${{ env.VERSION }}-android-aarch64
           path: |
-            packing/dpkg-native/opencode_${{ env.VERSION }}_aarch64.deb
-            packing/dpkg-native/opencode_${{ env.VERSION }}_aarch64.deb.sha256
+            packing/dpkg-native/termux-opencode_${{ env.VERSION }}_aarch64.deb
+            packing/dpkg-native/termux-opencode_${{ env.VERSION }}_aarch64.deb.sha256
             artifacts/transplant/${{ env.VERSION }}/report.json
             artifacts/transplant/opentui-0.9.18/libopentui.so.sha256
           if-no-files-found: error

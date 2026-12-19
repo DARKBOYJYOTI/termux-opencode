@@ -19,7 +19,7 @@
 Run **[OpenCode](https://opencode.ai) v2** natively on **Termux / Android (arm64 / AArch64)** with a single command.
 The runtime links directly against Android's Bionic `libc.so` and ships a CI-rebuilt Bionic `libopentui.so` (**0.9.18**) for the full terminal UI.
 
-**Latest release:** [opencode 2.6.1](https://github.com/DARKBOYJYOTI/termux-opencode/releases/latest) · Tested on Android 12 through Android 16 (Termux, AArch64).
+**Latest release:** [opencode 2.6.4](https://github.com/DARKBOYJYOTI/termux-opencode/releases/latest) · Tested on Android 12 through Android 16 (Termux, AArch64).
 
 ## Install OpenCode on Termux
 
@@ -35,6 +35,12 @@ opencode
 ```
 
 The installer features a responsive Termux CLI with live progress indicators, verifies the `.deb` SHA-256 checksum before installing, and never modifies your shell profile or aliases. For manual `.deb` installs or pinned versions, see [wiki.md](./wiki.md#install).
+
+> Already have Termux's `opencode` package (from `pkg install opencode`)?
+> This installer replaces it automatically. The package is named
+> `termux-opencode` (the command is still `opencode`), so `pkg upgrade`
+> will never overwrite this build again. Your data in
+> `~/.config/opencode` / `~/.local/share/opencode` is untouched.
 
 ## Why this build instead of `proot` or the official binary
 

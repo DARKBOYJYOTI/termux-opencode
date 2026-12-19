@@ -87,7 +87,8 @@ _termux_opencode_update_notice() {
 	[ "${TERMUX_OPENCODE_UPDATE_CHECK:-1}" = "1" ] || return 0
 	[ -t 1 ] || return 0
 	command -v curl >/dev/null 2>&1 || return 0
-	_installed="$(dpkg-query -W -f='${Version}' opencode 2>/dev/null || true)"
+	_installed="$(dpkg-query -W -f='${Version}' termux-opencode 2>/dev/null || true)"
+	[ -n "$_installed" ] || _installed="$(dpkg-query -W -f='${Version}' opencode 2>/dev/null || true)"
 	[ -n "$_installed" ] || return 0
 	_cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/opencode"
 	_cache_file="$_cache_dir/update-check.json"
@@ -218,7 +219,7 @@ if [ "$_cmd" = "uninstall" ]; then
 			--dry-run) _dry=1 ;;
 			-h|--help)
 				echo "Usage: opencode uninstall [--purge-data] [--force] [--dry-run]"
-				echo "  default: remove the opencode package, keep all user data"
+				echo "  default: remove the termux-opencode package, keep all user data"
 				echo "  --purge-data: also remove ~/.config/opencode, ~/.local/share/opencode,"
 				echo "                ~/.cache/opencode, ~/.local/state/opencode"
 				echo "  --force: skip the confirmation prompt   --dry-run: print only"
@@ -241,7 +242,7 @@ if [ "$_cmd" = "uninstall" ]; then
 		esac
 	done
 	echo "The following will be removed:"
-	echo "  ✓ Package: opencode (dpkg -r)"
+	echo "  ✓ Package: termux-opencode (dpkg -r)"
 	if [ "$_purge" = "1" ]; then
 		for _root in "${_roots[@]}"; do
 			[ -e "$_root" ] && echo "  ✓ Data: $_root" || echo "  ○ Data: $_root (absent)"
@@ -273,7 +274,11 @@ if [ "$_cmd" = "uninstall" ]; then
 			echo "They keep using the removed files until they exit — stop them yourself if needed." >&2
 		fi
 	fi
-	dpkg -r opencode < /dev/null
+	if dpkg-query -W -f='${Status}' termux-opencode < /dev/null 2>/dev/null | grep -q "ok installed"; then
+		dpkg -r termux-opencode < /dev/null
+	else
+		dpkg -r opencode < /dev/null
+	fi
 	if [ "$_purge" = "1" ]; then
 		for _root in "${_roots[@]}"; do
 			[ -e "$_root" ] || continue

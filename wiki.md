@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/i
 Install a specific v2 version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/install.sh | bash -s -- -v 2.6.1
+curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/install.sh | bash -s -- -v 2.6.4
 ```
 
 Force reinstall of the same version:
@@ -52,6 +52,15 @@ curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/i
 ```
 
 The installer never touches your shell config, never adds aliases, and never contacts the official OpenCode update channel.
+
+**Package name `termux-opencode`:** the Debian package is deliberately *not*
+named `opencode`, because Termux's own repository ships a package with that
+name — a shared name would let `pkg upgrade` silently replace this build.
+The installed command is still `opencode`. If Termux's `opencode` (or a
+pre-rename build of this package) is present, the installer and
+`opencode upgrade` remove it automatically before installing; the `.deb`
+also declares `Conflicts`/`Replaces`/`Provides: opencode` so a manual
+`dpkg -i` swaps it out the same way. User data is never touched.
 
 **Manual alternative:** download `opencode_<ver>_aarch64.deb` and `opencode_<ver>_aarch64.deb.sha256` from [Releases](https://github.com/DARKBOYJYOTI/termux-opencode/releases), verify the checksum with `sha256sum -c`, and run `dpkg -i opencode_<ver>_aarch64.deb`.
 
