@@ -2,6 +2,7 @@ package com.darkboyjyoti.opencode.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -20,6 +21,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
@@ -123,6 +125,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalFocusManager
@@ -2051,6 +2054,9 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
     var sortAscending by remember { mutableStateOf(true) }
     var showSortModal by remember { mutableStateOf(false) }
     var sortDropdownExpanded by remember { mutableStateOf(false) }
+    var showBrowseSearch by remember { mutableStateOf(false) }
+    var browseSearchQuery by remember { mutableStateOf("") }
+    val browseSearchFocus = remember { FocusRequester() }
 
     fun formatFileSize(bytes: Long): String = when {
         bytes < 1024L -> "$bytes B"
@@ -2118,15 +2124,47 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
         allSubdirs.count { cleanEntryLabel(it).startsWith(".") } +
             allFiles.count { cleanEntryLabel(it).startsWith(".") }
     }
-    val visibleSubdirs = remember(allSubdirs, showHidden) {
-        if (showHidden) allSubdirs
+    val trimmedBrowseQuery = browseSearchQuery.trim()
+    val includeHiddenForSearch = showHidden || trimmedBrowseQuery.startsWith(".")
+    val baseSubdirs = remember(allSubdirs, includeHiddenForSearch) {
+        if (includeHiddenForSearch) allSubdirs
         else allSubdirs.filter { !cleanEntryLabel(it).startsWith(".") }
     }
-    val visibleFiles = remember(allFiles, showHidden) {
-        if (showHidden) allFiles
+    val baseFiles = remember(allFiles, includeHiddenForSearch) {
+        if (includeHiddenForSearch) allFiles
         else allFiles.filter { !cleanEntryLabel(it).startsWith(".") }
     }
+    val visibleSubdirs = remember(baseSubdirs, trimmedBrowseQuery) {
+        if (trimmedBrowseQuery.isEmpty()) baseSubdirs
+        else baseSubdirs.filter { cleanEntryLabel(it).contains(trimmedBrowseQuery, ignoreCase = true) }
+    }
+    val visibleFiles = remember(baseFiles, trimmedBrowseQuery) {
+        if (trimmedBrowseQuery.isEmpty()) baseFiles
+        else baseFiles.filter { cleanEntryLabel(it).contains(trimmedBrowseQuery, ignoreCase = true) }
+    }
+    val hiddenSearchMatchCount = remember(allSubdirs, allFiles, includeHiddenForSearch, trimmedBrowseQuery) {
+        if (includeHiddenForSearch || trimmedBrowseQuery.isEmpty()) 0
+        else {
+            allSubdirs.count { val lbl = cleanEntryLabel(it); lbl.startsWith(".") && lbl.contains(trimmedBrowseQuery, ignoreCase = true) } +
+                allFiles.count { val lbl = cleanEntryLabel(it); lbl.startsWith(".") && lbl.contains(trimmedBrowseQuery, ignoreCase = true) }
+        }
+    }
     val currentPath = state.folderBrowsePath.trim()
+    LaunchedEffect(currentPath) {
+        if (browseSearchQuery.isNotEmpty()) {
+            browseSearchQuery = ""
+        }
+    }
+    LaunchedEffect(showBrowseSearch) {
+        if (showBrowseSearch) {
+            delay(80)
+            runCatching { browseSearchFocus.requestFocus() }
+            parentKeyboard?.show()
+        } else {
+            parentKeyboard?.hide()
+            focusManager.clearFocus()
+        }
+    }
     val currentFolderName = remember(currentPath) {
         currentPath.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { currentPath.ifBlank { "/" } }
     }
@@ -2930,6 +2968,32 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                             color = colors.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                         )
+                        // Inline Search toggle button (filters current folder by name or .ext)
+                        val searchActive = showBrowseSearch || trimmedBrowseQuery.isNotEmpty()
+                        Surface(
+                            onClick = {
+                                if (showBrowseSearch) {
+                                    browseSearchQuery = ""
+                                    showBrowseSearch = false
+                                } else {
+                                    showBrowseSearch = true
+                                }
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (searchActive) colors.primaryContainer else colors.surfaceVariant,
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = if (showBrowseSearch) "Close folder search" else "Filter current folder",
+                                    tint = if (searchActive) colors.primary else colors.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
                         // Refresh directory button (with "Refreshed" toast)
                         Surface(
                             onClick = { vm.browseFolder(currentPath, showRefreshedToast = true) },
@@ -2990,6 +3054,93 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                     tint = if (sortField != "name" || !sortAscending) colors.primary else colors.onSurfaceVariant,
                                     modifier = Modifier.size(12.dp),
                                 )
+                            }
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = showBrowseSearch,
+                        enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                        exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
+                    ) {
+                        val totalCandidates = baseSubdirs.size + baseFiles.size
+                        val matchedCount = visibleSubdirs.size + visibleFiles.size
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.surfaceVariant,
+                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                BasicTextField(
+                                    value = browseSearchQuery,
+                                    onValueChange = { browseSearchQuery = it },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.onSurface),
+                                    cursorBrush = SolidColor(colors.primary),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(
+                                        onSearch = {
+                                            parentKeyboard?.hide()
+                                            focusManager.clearFocus()
+                                        },
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(browseSearchFocus),
+                                    decorationBox = { innerTextField ->
+                                        Box(contentAlignment = Alignment.CenterStart) {
+                                            if (browseSearchQuery.isEmpty()) {
+                                                Text(
+                                                    text = "Filter files, folders, or .ext...",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            innerTextField()
+                                        }
+                                    },
+                                )
+                                if (trimmedBrowseQuery.isNotEmpty()) {
+                                    Text(
+                                        text = "$matchedCount/$totalCandidates",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (matchedCount == 0) colors.error else colors.onSurfaceVariant,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            if (browseSearchQuery.isNotEmpty()) {
+                                                browseSearchQuery = ""
+                                            } else {
+                                                showBrowseSearch = false
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = if (browseSearchQuery.isNotEmpty()) "Clear filter" else "Close filter",
+                                        tint = colors.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -3085,16 +3236,43 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = if (hiddenCount > 0 && !showHidden) {
-                                        "No visible items ($hiddenCount hidden)"
-                                    } else {
-                                        "Empty folder"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant,
-                                    modifier = Modifier.padding(14.dp),
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = when {
+                                            trimmedBrowseQuery.isNotEmpty() && hiddenSearchMatchCount > 0 ->
+                                                "No matches for "$trimmedBrowseQuery" ($hiddenSearchMatchCount in hidden)"
+                                            trimmedBrowseQuery.isNotEmpty() ->
+                                                "No matches for "$trimmedBrowseQuery""
+                                            hiddenCount > 0 && !showHidden ->
+                                                "No visible items ($hiddenCount hidden)"
+                                            else -> "Empty folder"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (trimmedBrowseQuery.isNotEmpty() && hiddenSearchMatchCount > 0 && !showHidden) {
+                                        Surface(
+                                            onClick = { showHidden = true },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.primaryContainer,
+                                        ) {
+                                            Text(
+                                                text = "Show hidden",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = colors.primary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     } else {
