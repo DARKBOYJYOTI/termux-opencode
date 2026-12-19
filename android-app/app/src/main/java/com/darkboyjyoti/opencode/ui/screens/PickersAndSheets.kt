@@ -143,6 +143,7 @@ import com.darkboyjyoti.opencode.ui.theme.agentAccentColor
 import com.darkboyjyoti.opencode.ui.theme.CoralError
 import com.darkboyjyoti.opencode.ui.theme.EmeraldOk
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
+import com.darkboyjyoti.opencode.ui.theme.claudeSwitchColors
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -343,6 +344,7 @@ fun SessionDrawerContent(
                         com.darkboyjyoti.opencode.ui.ConnectionState.DISCONNECTED -> CoralError to "Disconnected"
                     }
                     Row(
+                        modifier = Modifier.padding(start = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -3497,6 +3499,7 @@ fun UndoPickerSheet(state: AppUiState, vm: MainViewModel) {
                 androidx.compose.material3.Switch(
                     checked = revertFiles,
                     onCheckedChange = { revertFiles = it },
+                    colors = claudeSwitchColors(),
                 )
             }
 

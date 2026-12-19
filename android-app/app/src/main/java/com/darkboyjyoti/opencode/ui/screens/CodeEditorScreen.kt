@@ -64,6 +64,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
@@ -1176,12 +1180,88 @@ private fun renderMarkdownToHtml(
     margin: 10px 0;
   }
   summary { cursor: pointer; font-weight: 600; }
+  mark.md-hit {
+    background: rgba(250, 204, 21, 0.38);
+    color: inherit;
+    border-radius: 3px;
+    padding: 0 2px;
+  }
+  mark.md-hit.active {
+    background: #F59E0B;
+    color: #111827;
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.45);
+  }
 </style>
 </head>
 <body>
 <div class="md-container">
 $body
 </div>
+<script>
+(function() {
+  var hits = [];
+  var idx = -1;
+  function clearHits() {
+    for (var i = 0; i < hits.length; i++) {
+      var m = hits[i];
+      var p = m.parentNode;
+      if (p) {
+        p.replaceChild(document.createTextNode(m.textContent), m);
+        p.normalize();
+      }
+    }
+    hits = [];
+    idx = -1;
+  }
+  function activate(newIdx) {
+    if (!hits.length) return '0/0';
+    if (idx >= 0 && idx < hits.length) hits[idx].classList.remove('active');
+    idx = ((newIdx % hits.length) + hits.length) % hits.length;
+    var el = hits[idx];
+    el.classList.add('active');
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return (idx + 1) + '/' + hits.length;
+  }
+  window.__mdFind = function(q) {
+    clearHits();
+    if (!q) return '0/0';
+    var qLow = q.toLowerCase();
+    var qLen = q.length;
+    var root = document.querySelector('.md-container') || document.body;
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null, false);
+    var nodes = [];
+    var n;
+    while ((n = walker.nextNode())) {
+      var tag = n.parentNode && n.parentNode.nodeName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'MARK') continue;
+      if (n.nodeValue && n.nodeValue.toLowerCase().indexOf(qLow) !== -1) nodes.push(n);
+    }
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      var text = node.nodeValue;
+      var low = text.toLowerCase();
+      var pos = 0, matchAt;
+      var frag = document.createDocumentFragment();
+      while ((matchAt = low.indexOf(qLow, pos)) !== -1) {
+        if (matchAt > pos) frag.appendChild(document.createTextNode(text.slice(pos, matchAt)));
+        var mark = document.createElement('mark');
+        mark.className = 'md-hit';
+        mark.textContent = text.slice(matchAt, matchAt + qLen);
+        frag.appendChild(mark);
+        hits.push(mark);
+        pos = matchAt + qLen;
+      }
+      if (pos < text.length) frag.appendChild(document.createTextNode(text.slice(pos)));
+      if (node.parentNode) node.parentNode.replaceChild(frag, node);
+    }
+    return hits.length ? activate(0) : '0/0';
+  };
+  window.__mdStep = function(delta) {
+    if (!hits.length) return '0/0';
+    return activate(idx + delta);
+  };
+})();
+</script>
 </body>
 </html>"""
 }
@@ -1234,10 +1314,46 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
     SideEffect { ctrlActiveRef.set(ctrlActive) }
 
     val repeatScope = rememberCoroutineScope()
+    val searchFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     var showSearchBar by remember { mutableStateOf(false) }
+    var searchBarWasOpened by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
     var matchCount by remember { mutableIntStateOf(0) }
+    var activeMatchIndex by remember { mutableIntStateOf(0) }
+
+    fun parseMdSearchResult(raw: String?) {
+        val clean = raw?.trim()?.trim('"').orEmpty()
+        val parts = clean.split('/')
+        if (parts.size == 2) {
+            activeMatchIndex = parts[0].toIntOrNull() ?: 0
+            matchCount = parts[1].toIntOrNull() ?: 0
+        } else {
+            activeMatchIndex = 0
+            matchCount = 0
+        }
+    }
+
+    fun runMdFind(wv: WebView?, query: String) {
+        if (wv == null) return
+        val quoted = org.json.JSONObject.quote(query)
+        runCatching {
+            wv.evaluateJavascript("window.__mdFind ? window.__mdFind($quoted) : '0/0'") { res ->
+                parseMdSearchResult(res)
+            }
+        }
+    }
+
+    fun stepMdFind(wv: WebView?, delta: Int) {
+        if (wv == null) return
+        runCatching {
+            wv.evaluateJavascript("window.__mdStep ? window.__mdStep($delta) : '0/0'") { res ->
+                parseMdSearchResult(res)
+            }
+        }
+    }
     var showUnsavedDialog by remember { mutableStateOf(false) }
     var syntaxIssues by remember(editorState.path, editorState.version) { mutableStateOf<List<SyntaxIssue>>(emptyList()) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
@@ -1362,13 +1478,26 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
         }
     }
 
+    LaunchedEffect(showSearchBar) {
+        if (showSearchBar) {
+            searchBarWasOpened = true
+            delay(80L)
+            runCatching { searchFocusRequester.requestFocus() }
+            keyboardController?.show()
+        } else if (searchBarWasOpened) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
+
     LaunchedEffect(searchQuery, showSearchBar, isMarkdownPreview, editorRef, webViewRef) {
         if (!showSearchBar || searchQuery.isEmpty()) {
             runCatching { editorRef?.searcher?.stopSearch() }
-            runCatching { webViewRef?.clearMatches() }
+            runMdFind(webViewRef, "")
             matchCount = 0
+            activeMatchIndex = 0
         } else if (isMarkdownPreview) {
-            runCatching { webViewRef?.findAllAsync(searchQuery) }
+            runMdFind(webViewRef, searchQuery)
         } else {
             val ed = editorRef ?: return@LaunchedEffect
             runCatching {
@@ -1377,6 +1506,7 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                     EditorSearcher.SearchOptions(true, false),
                 )
                 matchCount = ed.searcher.matchedPositionCount
+                activeMatchIndex = if (matchCount > 0) 1 else 0
             }
         }
     }
@@ -1753,17 +1883,21 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                         shape = RoundedCornerShape(10.dp),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = {
-                            if (isMarkdownPreview) {
-                                runCatching { webViewRef?.findNext(true) }
-                            } else {
-                                runCatching { editorRef?.searcher?.gotoNext() }
+                            if (searchQuery.isNotEmpty()) {
+                                if (isMarkdownPreview) {
+                                    stepMdFind(webViewRef, 1)
+                                } else {
+                                    runCatching { editorRef?.searcher?.gotoNext() }
+                                }
                             }
                         }),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(searchFocusRequester),
                     )
                     if (searchQuery.isNotEmpty()) {
                         Text(
-                            text = "$matchCount",
+                            text = if (isMarkdownPreview) "$activeMatchIndex/$matchCount" else "$matchCount",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.primary,
                             fontWeight = FontWeight.SemiBold,
@@ -1772,7 +1906,7 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                     IconButton(
                         onClick = {
                             if (isMarkdownPreview) {
-                                runCatching { webViewRef?.findNext(false) }
+                                stepMdFind(webViewRef, -1)
                             } else {
                                 runCatching { editorRef?.searcher?.gotoPrevious() }
                             }
@@ -1784,7 +1918,7 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                     IconButton(
                         onClick = {
                             if (isMarkdownPreview) {
-                                runCatching { webViewRef?.findNext(true) }
+                                stepMdFind(webViewRef, 1)
                             } else {
                                 runCatching { editorRef?.searcher?.gotoNext() }
                             }
@@ -1798,6 +1932,8 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                             showSearchBar = false
                             searchQuery = ""
                             replaceQuery = ""
+                            matchCount = 0
+                            activeMatchIndex = 0
                         },
                         modifier = Modifier.size(34.dp),
                     ) {
@@ -1899,17 +2035,21 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                 )
                                 setBackgroundColor(colors.background.toArgb())
-                                settings.javaScriptEnabled = false
+                                @Suppress("SetJavaScriptEnabled")
+                                settings.javaScriptEnabled = true
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
                                 settings.loadsImagesAutomatically = true
                                 settings.blockNetworkImage = false
                                 settings.builtInZoomControls = false
                                 settings.displayZoomControls = false
-                                setFindListener { _, numberOfMatches, _ ->
-                                    matchCount = numberOfMatches
-                                }
                                 webViewClient = object : WebViewClient() {
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        if (showSearchBar && searchQuery.isNotEmpty()) {
+                                            runMdFind(view, searchQuery)
+                                        }
+                                    }
                                     override fun shouldInterceptRequest(
                                         view: WebView?,
                                         request: WebResourceRequest?,

@@ -2113,6 +2113,7 @@ fun SettingsScreen(
                                 Switch(
                                     checked = state.settings.wakeLockEnabled,
                                     onCheckedChange = { vm.setWakeLockEnabled(it) },
+                                    colors = claudeSwitchColors(),
                                 )
                             }
                             HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
@@ -2190,6 +2191,7 @@ fun SettingsScreen(
                                     checked = state.settings.keepScreenOnTerminal || state.settings.keepScreenOnWholeApp,
                                     enabled = !state.settings.keepScreenOnWholeApp,
                                     onCheckedChange = { vm.setKeepScreenOnTerminal(it) },
+                                    colors = claudeSwitchColors(),
                                 )
                             }
                             HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
@@ -2213,6 +2215,7 @@ fun SettingsScreen(
                                 Switch(
                                     checked = state.settings.keepScreenOnWholeApp,
                                     onCheckedChange = { vm.setKeepScreenOnWholeApp(it) },
+                                    colors = claudeSwitchColors(),
                                 )
                             }
                         }
@@ -2520,6 +2523,7 @@ fun SettingsScreen(
                                             }
                                         }
                                     },
+                                    colors = claudeSwitchColors(),
                                 )
                             }
                         }
