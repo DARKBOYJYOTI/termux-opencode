@@ -3588,6 +3588,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun guessMimeType(fileName: String, fallbackBinary: Boolean = true): String {
         val ext = fileName.substringAfterLast('.', "").lowercase()
+        val knownWebMime = when (ext) {
+            "html", "htm" -> "text/html"
+            "xhtml", "xht" -> "application/xhtml+xml"
+            "mht", "mhtml" -> "multipart/related"
+            "css" -> "text/css"
+            "js", "mjs", "cjs" -> "application/javascript"
+            "json" -> "application/json"
+            "svg" -> "image/svg+xml"
+            "webp" -> "image/webp"
+            "woff" -> "font/woff"
+            "woff2" -> "font/woff2"
+            "ttf" -> "font/ttf"
+            "otf" -> "font/otf"
+            else -> null
+        }
+        if (knownWebMime != null) return knownWebMime
         val detected = if (ext.isNotBlank()) {
             MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
         } else null

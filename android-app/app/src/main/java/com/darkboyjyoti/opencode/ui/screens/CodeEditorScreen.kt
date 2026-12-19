@@ -499,6 +499,150 @@ private fun isMarkdownFileName(fileName: String): Boolean {
     return ext in setOf("md", "markdown", "mdx", "mkd")
 }
 
+private fun isHtmlFileName(fileName: String): Boolean {
+    val ext = fileName.lowercase().substringAfterLast('.', "")
+    return ext in setOf("html", "htm", "xhtml", "xht")
+}
+
+private fun isMhtmlFileName(fileName: String): Boolean {
+    val ext = fileName.lowercase().substringAfterLast('.', "")
+    return ext in setOf("mht", "mhtml")
+}
+
+private fun isWebPreviewFileName(fileName: String): Boolean =
+    isHtmlFileName(fileName) || isMhtmlFileName(fileName)
+
+private data class MhtmlResource(
+    val bytes: ByteArray,
+    val mimeType: String,
+    val charset: String?,
+)
+
+private data class MhtmlDocument(
+    val html: String,
+    val baseUrl: String,
+    val resources: Map<String, MhtmlResource>,
+)
+
+private fun decodeQuotedPrintableBytes(input: String): ByteArray {
+    val cleaned = input.replace(Regex("=\r?\n"), "")
+    val out = java.io.ByteArrayOutputStream(cleaned.length)
+    var i = 0
+    while (i < cleaned.length) {
+        val ch = cleaned[i]
+        if (ch == '=' && i + 2 < cleaned.length) {
+            val hex = cleaned.substring(i + 1, i + 3)
+            val b = hex.toIntOrNull(16)
+            if (b != null) {
+                out.write(b)
+                i += 3
+                continue
+            }
+        }
+        out.write(ch.code and 0xFF)
+        i++
+    }
+    return out.toByteArray()
+}
+
+private fun parseMimeHeaders(headerBlock: String): Map<String, String> {
+    val unfolded = headerBlock.replace(Regex("\r?\n[ \t]+"), " ")
+    val map = LinkedHashMap<String, String>()
+    for (line in unfolded.split(Regex("\r?\n"))) {
+        val idx = line.indexOf(':')
+        if (idx > 0) {
+            val k = line.substring(0, idx).trim().lowercase()
+            val v = line.substring(idx + 1).trim()
+            map[k] = v
+        }
+    }
+    return map
+}
+
+private fun parseMhtmlArchive(raw: String, fallbackBaseUrl: String): MhtmlDocument {
+    val headerSplit = Regex("\r?\n\r?\n").find(raw)
+        ?: return MhtmlDocument(html = raw, baseUrl = fallbackBaseUrl, resources = emptyMap())
+    val topHeaders = parseMimeHeaders(raw.substring(0, headerSplit.range.first))
+    val topCt = topHeaders["content-type"].orEmpty()
+    val boundary = Regex("""boundary\s*=\s*"?([^";\s]+)"?""", RegexOption.IGNORE_CASE)
+        .find(topCt)?.groupValues?.getOrNull(1)
+        ?: return MhtmlDocument(html = raw, baseUrl = fallbackBaseUrl, resources = emptyMap())
+
+    val delim = "--$boundary"
+    val bodyAll = raw.substring(headerSplit.range.last + 1)
+    val rawParts = bodyAll.split(delim)
+
+    var rootHtml: String? = null
+    var rootBaseUrl: String? = null
+    val resources = LinkedHashMap<String, MhtmlResource>()
+
+    for (part in rawParts) {
+        val trimmed = part.trimStart('\r', '\n')
+        if (trimmed.isBlank() || trimmed.startsWith("--")) continue
+        val split = Regex("\r?\n\r?\n").find(trimmed) ?: continue
+        val headers = parseMimeHeaders(trimmed.substring(0, split.range.first))
+        val partBody = trimmed.substring(split.range.last + 1).trimEnd('\r', '\n')
+
+        val ctRaw = headers["content-type"] ?: "application/octet-stream"
+        val mime = ctRaw.substringBefore(';').trim().lowercase()
+        val charset = Regex("""charset\s*=\s*"?([^";\s]+)"?""", RegexOption.IGNORE_CASE)
+            .find(ctRaw)?.groupValues?.getOrNull(1)
+        val encoding = headers["content-transfer-encoding"]?.trim()?.lowercase().orEmpty()
+        val location = headers["content-location"]?.trim().orEmpty()
+        val contentId = headers["content-id"]?.trim()?.trim('<', '>').orEmpty()
+
+        val bytes: ByteArray = when (encoding) {
+            "base64" -> runCatching {
+                android.util.Base64.decode(partBody.replace(Regex("\\s+"), ""), android.util.Base64.DEFAULT)
+            }.getOrElse { ByteArray(0) }
+            "quoted-printable" -> decodeQuotedPrintableBytes(partBody)
+            else -> partBody.toByteArray(Charsets.UTF_8)
+        }
+
+        if (rootHtml == null && (mime == "text/html" || mime == "application/xhtml+xml")) {
+            val cs = runCatching { java.nio.charset.Charset.forName(charset ?: "UTF-8") }.getOrElse { Charsets.UTF_8 }
+            rootHtml = String(bytes, cs)
+            if (location.startsWith("http://", ignoreCase = true) || location.startsWith("https://", ignoreCase = true)) {
+                rootBaseUrl = location
+            }
+        } else {
+            val res = MhtmlResource(bytes = bytes, mimeType = mime, charset = charset)
+            if (location.isNotBlank()) {
+                resources[location] = res
+                resources[location.substringBefore('?').substringBefore('#')] = res
+                val pathOnly = runCatching { Uri.parse(location).path?.trimStart('/').orEmpty() }.getOrDefault("")
+                if (pathOnly.isNotBlank()) resources[pathOnly] = res
+            }
+            if (contentId.isNotBlank()) {
+                resources["cid:$contentId"] = res
+            }
+        }
+    }
+
+    return MhtmlDocument(
+        html = rootHtml ?: raw,
+        baseUrl = rootBaseUrl ?: fallbackBaseUrl,
+        resources = resources,
+    )
+}
+
+private fun prepareHtmlForWebView(
+    rawHtml: String,
+    isXhtml: Boolean,
+    bgHex: String,
+    textHex: String,
+): String {
+    if (rawHtml.isBlank()) {
+        return """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head><body style="background:$bgHex;color:$textHex;font-family:sans-serif;padding:24px;opacity:0.65;"><em>Empty HTML file</em></body></html>"""
+    }
+    var html = rawHtml
+    // Strip leading <?xml ...?> prolog so Android WebView renders XHTML cleanly with HTML5 parser
+    if (isXhtml) {
+        html = html.replaceFirst(Regex("""^\uFEFF?\s*<\?xml[^>]*\?>\s*""", RegexOption.IGNORE_CASE), "")
+    }
+    return html
+}
+
 private fun smartSymbolsFor(fileName: String): List<String> {
     val ext = fileName.lowercase().substringAfterLast('.', "")
     return when {
@@ -508,7 +652,7 @@ private fun smartSymbolsFor(fileName: String): List<String> {
         ext in setOf("json", "jsonc", "json5") -> listOf(
             "{", "}", "[", "]", "\"", ":", ",", "/", "\\", "-", "_", ".",
         )
-        ext in setOf("html", "htm", "xml", "svg", "xhtml", "vue", "svelte") -> listOf(
+        ext in setOf("html", "htm", "xml", "svg", "xhtml", "xht", "mht", "mhtml", "vue", "svelte") -> listOf(
             "<", ">", "/", "=", "\"", "'", "{", "}", "(", ")", "-", "_", ":", ";", "!", "#", ".",
         )
         ext in setOf("py", "sh", "bash", "zsh", "yml", "yaml", "toml", "rb", "ini", "env", "conf") -> listOf(
@@ -1296,13 +1440,20 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
     val isDarkTheme = colors.background.luminance() < 0.5f
     val editorState = state.editorFile
     val isMarkdown = remember(editorState.fileName) { isMarkdownFileName(editorState.fileName) }
+    val isWebPreview = remember(editorState.fileName) { isWebPreviewFileName(editorState.fileName) }
+    val isMhtml = remember(editorState.fileName) { isMhtmlFileName(editorState.fileName) }
+    val isXhtml = remember(editorState.fileName) {
+        val ext = editorState.fileName.lowercase().substringAfterLast('.', "")
+        ext == "xhtml" || ext == "xht"
+    }
+    val supportsPreview = isMarkdown || isWebPreview
 
     var editorRef by remember { mutableStateOf<CodeEditor?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var savedContent by remember(editorState.path, editorState.version) { mutableStateOf(editorState.content) }
     var liveContent by remember(editorState.path, editorState.version) { mutableStateOf(editorState.content) }
     val isDirty = liveContent != savedContent
-    var isMarkdownPreview by remember(editorState.path, editorState.version) { mutableStateOf(isMarkdown) }
+    var isMarkdownPreview by remember(editorState.path, editorState.version) { mutableStateOf(supportsPreview) }
 
     var canUndo by remember { mutableStateOf(false) }
     var canRedo by remember { mutableStateOf(false) }
@@ -1614,17 +1765,34 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
         if (fullParentDir.isNotBlank()) shortenHomePath(fullParentDir) else ""
     }
 
-    val renderedMdHtml = remember(liveContent, isDarkTheme, isMarkdownPreview) {
+    val parsedMhtml = remember(liveContent, isMhtml, isMarkdownPreview) {
+        if (isMarkdownPreview && isMhtml) {
+            parseMhtmlArchive(liveContent, fallbackBaseUrl = "https://local-md.opencode/")
+        } else null
+    }
+    val latestParsedMhtmlState = rememberUpdatedState(parsedMhtml)
+    val latestFullParentDirState = rememberUpdatedState(fullParentDir)
+    val previewBaseUrl = parsedMhtml?.baseUrl ?: "https://local-md.opencode/"
+    val renderedMdHtml = remember(liveContent, isDarkTheme, isMarkdownPreview, isMarkdown, isMhtml, isXhtml, parsedMhtml) {
         if (!isMarkdownPreview) ""
-        else renderMarkdownToHtml(
-            markdown = liveContent.ifBlank { "_Empty Markdown file_" },
-            bgHex = colorToHex(colors.background.toArgb()),
-            surfaceHex = colorToHex(colors.surfaceVariant.toArgb()),
-            textHex = colorToHex(colors.onBackground.toArgb()),
-            mutedHex = colorToHex(colors.onSurfaceVariant.toArgb()),
-            primaryHex = colorToHex(colors.primary.toArgb()),
-            borderHex = colorToHex(colors.outline.toArgb()),
-        )
+        else if (isMarkdown) {
+            renderMarkdownToHtml(
+                markdown = liveContent.ifBlank { "_Empty Markdown file_" },
+                bgHex = colorToHex(colors.background.toArgb()),
+                surfaceHex = colorToHex(colors.surfaceVariant.toArgb()),
+                textHex = colorToHex(colors.onBackground.toArgb()),
+                mutedHex = colorToHex(colors.onSurfaceVariant.toArgb()),
+                primaryHex = colorToHex(colors.primary.toArgb()),
+                borderHex = colorToHex(colors.outline.toArgb()),
+            )
+        } else {
+            prepareHtmlForWebView(
+                rawHtml = parsedMhtml?.html ?: liveContent,
+                isXhtml = isXhtml,
+                bgHex = colorToHex(colors.background.toArgb()),
+                textHex = colorToHex(colors.onBackground.toArgb()),
+            )
+        }
     }
 
     Column(
@@ -1747,7 +1915,7 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                         }
                     }
                 }
-                if (isMarkdown) {
+                if (supportsPreview) {
                     IconButton(
                         onClick = {
                             liveContent = editorRef?.text?.toString() ?: liveContent
@@ -1757,7 +1925,7 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Visibility,
-                            contentDescription = "Preview Markdown",
+                            contentDescription = if (isMarkdown) "Preview Markdown" else "Preview HTML",
                             tint = colors.primary,
                             modifier = Modifier.size(18.dp),
                         )
@@ -2037,11 +2205,18 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                                 setBackgroundColor(colors.background.toArgb())
                                 @Suppress("SetJavaScriptEnabled")
                                 settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = isWebPreview
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
+                                @Suppress("DEPRECATION")
+                                settings.allowFileAccessFromFileURLs = false
+                                @Suppress("DEPRECATION")
+                                settings.allowUniversalAccessFromFileURLs = false
                                 settings.loadsImagesAutomatically = true
                                 settings.blockNetworkImage = false
-                                settings.builtInZoomControls = false
+                                settings.useWideViewPort = isWebPreview
+                                settings.loadWithOverviewMode = isWebPreview
+                                settings.builtInZoomControls = isWebPreview
                                 settings.displayZoomControls = false
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageFinished(view: WebView?, url: String?) {
@@ -2055,10 +2230,23 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                                         request: WebResourceRequest?,
                                     ): WebResourceResponse? {
                                         val url = request?.url ?: return null
+                                        val urlStr = url.toString()
+                                        val mhtmlRes = latestParsedMhtmlState.value?.resources?.let { map ->
+                                            map[urlStr]
+                                                ?: map[urlStr.substringBefore('?').substringBefore('#')]
+                                                ?: url.path?.trimStart('/')?.takeIf { it.isNotBlank() }?.let { map[it] }
+                                        }
+                                        if (mhtmlRes != null) {
+                                            return WebResourceResponse(
+                                                mhtmlRes.mimeType,
+                                                mhtmlRes.charset,
+                                                ByteArrayInputStream(mhtmlRes.bytes),
+                                            )
+                                        }
                                         if (url.host == "local-md.opencode") {
                                             val relPath = url.encodedPath?.trimStart('/').orEmpty()
                                             if (relPath.isBlank()) return null
-                                            val resolvedPath = resolveRelativeFilePath(fullParentDir, relPath)
+                                            val resolvedPath = resolveRelativeFilePath(latestFullParentDirState.value, relPath)
                                             val cached = mdAssetCache[resolvedPath] ?: runBlocking {
                                                 vm.readLocalAssetBytes(resolvedPath)
                                             }?.also { mdAssetCache[resolvedPath] = it }
@@ -2082,11 +2270,13 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                                         val urlStr = uri.toString()
                                         if (uri.host == "local-md.opencode") {
                                             val relPath = uri.encodedPath?.trimStart('/').orEmpty()
-                                            if (relPath.isNotBlank()) {
-                                                val target = resolveRelativeFilePath(fullParentDir, relPath)
-                                                val name = target.substringAfterLast('/').substringAfterLast('\\')
-                                                vm.openFileInBrowser(target, name, forceExternal = false, share = false)
+                                            if (relPath.isBlank()) {
+                                                // Allow in-page #anchor links to scroll normally
+                                                return false
                                             }
+                                            val target = resolveRelativeFilePath(latestFullParentDirState.value, relPath)
+                                            val name = target.substringAfterLast('/').substringAfterLast('\\')
+                                            vm.openFileInBrowser(target, name, forceExternal = false, share = false)
                                             return true
                                         }
                                         if (urlStr.startsWith("http://", ignoreCase = true) || urlStr.startsWith("https://", ignoreCase = true)) {
@@ -2101,17 +2291,22 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                                         return true
                                     }
                                 }
-                                tag = renderedMdHtml.hashCode()
-                                loadDataWithBaseURL("https://local-md.opencode/", renderedMdHtml, "text/html", "UTF-8", null)
+                                val loadSig = (previewBaseUrl to renderedMdHtml).hashCode()
+                                tag = loadSig
+                                loadDataWithBaseURL(previewBaseUrl, renderedMdHtml, "text/html", "UTF-8", null)
                                 webViewRef = this
                             }
                         },
                         update = { wv ->
                             wv.setBackgroundColor(colors.background.toArgb())
-                            val h = renderedMdHtml.hashCode()
-                            if (wv.tag != h) {
-                                wv.tag = h
-                                wv.loadDataWithBaseURL("https://local-md.opencode/", renderedMdHtml, "text/html", "UTF-8", null)
+                            wv.settings.domStorageEnabled = isWebPreview
+                            wv.settings.useWideViewPort = isWebPreview
+                            wv.settings.loadWithOverviewMode = isWebPreview
+                            wv.settings.builtInZoomControls = isWebPreview
+                            val loadSig = (previewBaseUrl to renderedMdHtml).hashCode()
+                            if (wv.tag != loadSig) {
+                                wv.tag = loadSig
+                                wv.loadDataWithBaseURL(previewBaseUrl, renderedMdHtml, "text/html", "UTF-8", null)
                             }
                         },
                     )
