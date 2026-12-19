@@ -270,6 +270,7 @@ fun ChatScreen(
     var cameraDeniedPermanently by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var showFileDialog by remember { mutableStateOf(false) }
+    var showContextInfoDialog by remember { mutableStateOf(false) }
     var isVoiceListening by remember { mutableStateOf(false) }
     var voiceBaseText by remember { mutableStateOf("") }
     var lastVoiceInjectedText by remember { mutableStateOf<String?>(null) }
@@ -3107,11 +3108,173 @@ fun ChatScreen(
                                 }
                             }
                         }
+
+                        // Compact Session Context & Percentage strip right below the Model row
+                        val latestContextMsg = remember(state.messages) {
+                            state.messages.lastOrNull { it.type == "assistant" && it.totalTokens > 0 }
+                        }
+                        val usedContextTokens = latestContextMsg?.totalTokens ?: 0
+                        val contextLimit = state.activeContextLimit.coerceAtLeast(1)
+                        val contextPctFloat = if (usedContextTokens > 0) {
+                            (usedContextTokens.toFloat() / contextLimit.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        val contextPctInt = (contextPctFloat * 100f).toInt()
+                        val animatedContextFraction by animateFloatAsState(
+                            targetValue = contextPctFloat.coerceAtLeast(0.02f),
+                            animationSpec = tween(250),
+                            label = "composerContextBar",
+                        )
+                        val contextBarColor = when {
+                            contextPctInt >= 85 -> CoralError
+                            contextPctInt >= 70 -> AmberWarn
+                            else -> colors.primary
+                        }
+                        AnimatedVisibility(
+                            visible = state.connection == ConnectionState.CONNECTED && usedContextTokens > 0,
+                            enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                            exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showContextInfoDialog = true }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Context",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant.copy(alpha = 0.78f),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(3.5.dp)
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(colors.outline.copy(alpha = 0.28f)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(animatedContextFraction)
+                                            .height(3.5.dp)
+                                            .clip(RoundedCornerShape(99.dp))
+                                            .background(contextBarColor),
+                                    )
+                                }
+                                Text(
+                                    text = "${formatTokenCount(usedContextTokens)} / ${formatTokenCount(contextLimit)} · $contextPctInt%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (contextPctInt >= 70) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (contextPctInt >= 70) contextBarColor else colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
                 }
                 }
             }
         }
+    }
+
+    if (showContextInfoDialog) {
+        val latestContextMsg = state.messages.lastOrNull { it.type == "assistant" && it.totalTokens > 0 }
+        val usedTokens = latestContextMsg?.totalTokens ?: 0
+        val ctxLimit = state.activeContextLimit.coerceAtLeast(1)
+        val pctFloat = if (usedTokens > 0) (usedTokens.toFloat() / ctxLimit.toFloat()).coerceIn(0f, 1f) else 0f
+        val pctInt = (pctFloat * 100f).toInt()
+        val remainingTokens = (ctxLimit - usedTokens).coerceAtLeast(0)
+        val barColor = when {
+            pctInt >= 85 -> CoralError
+            pctInt >= 70 -> AmberWarn
+            else -> colors.primary
+        }
+        val canCompact = state.currentSession != null && !state.isBusy
+        AlertDialog(
+            modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(22.dp)),
+            onDismissRequest = { showContextInfoDialog = false },
+            containerColor = colors.surfaceVariant,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = "Session Context",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurface,
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    InfoMetricRow("Model", state.resolvedModelLabel)
+                    InfoMetricRow("Used", "${formatTokenCount(usedTokens)} tokens")
+                    InfoMetricRow("Limit", "${formatTokenCount(ctxLimit)} tokens")
+                    InfoMetricRow("Remaining", "${formatTokenCount(remainingTokens)} tokens")
+                    Spacer(Modifier.height(2.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Usage", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                            Text(
+                                text = "$pctInt%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = barColor,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(colors.background),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(pctFloat.coerceAtLeast(0.02f))
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(barColor),
+                            )
+                        }
+                    }
+                    if (pctInt >= 70) {
+                        Text(
+                            text = "Context is getting full. Compacting summarizes earlier turns to free up space.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = barColor,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (canCompact) {
+                    Button(
+                        onClick = {
+                            showContextInfoDialog = false
+                            vm.submitInput("/compact")
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary,
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Compact")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showContextInfoDialog = false }) {
+                    Text("Close")
+                }
+            },
+        )
     }
 
     // Smart First-Launch Onboarding Wizard (Local Termux vs Remote Server)
