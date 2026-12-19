@@ -3246,9 +3246,9 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                     Text(
                                         text = when {
                                             trimmedBrowseQuery.isNotEmpty() && hiddenSearchMatchCount > 0 ->
-                                                "No matches for "$trimmedBrowseQuery" ($hiddenSearchMatchCount in hidden)"
+                                                "No matches for \"$trimmedBrowseQuery\" ($hiddenSearchMatchCount in hidden)"
                                             trimmedBrowseQuery.isNotEmpty() ->
-                                                "No matches for "$trimmedBrowseQuery""
+                                                "No matches for \"$trimmedBrowseQuery\""
                                             hiddenCount > 0 && !showHidden ->
                                                 "No visible items ($hiddenCount hidden)"
                                             else -> "Empty folder"
