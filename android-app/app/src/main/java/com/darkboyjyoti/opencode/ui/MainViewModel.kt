@@ -2051,7 +2051,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // Coalesce bursty end-of-turn SSE events into ONE single fetch + ONE atomic state swap
             // so the UI never flickers across 2-3 intermediate frames!
             delay(220)
-            val msgs = runCatching { api.getSessionMessages(sessionId) }.getOrNull()
+            // Fetch only the latest page (limit = 25) and merge with any already-loaded older
+            // messages so completing a turn NEVER dumps 175+ older messages into the top of the
+            // LazyColumn (which caused a 1-frame jump/blink to older messages before snap-back).
+            val page = runCatching { api.getSessionMessagesPage(sessionId, limit = 25, cursor = null) }.getOrNull()
+            val msgs = page?.messages
             val sessionForms = runCatching { api.listPendingForms(sessionId) }.getOrNull()
             val isSameSession = _state.value.currentSession?.id == sessionId
             val shouldMarkIdle = pendingMarkIdleSessionId == sessionId
@@ -2062,9 +2066,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             if (shouldClearStream) {
                 pendingStreamClear = false
-                _liveStream.value = "" to ""
             }
-            if (isSameSession && (msgs != null || shouldClearStream || shouldMarkIdle)) {
+            if (isSameSession && (page != null || shouldClearStream || shouldMarkIdle)) {
+                var cachedPair: Pair<List<ChatMessage>, String?>? = null
                 _state.update { st ->
                     val updatedForms = if (sessionForms != null) {
                         st.pendingForms.filterNot { it.sessionID == sessionId } + sessionForms
@@ -2072,10 +2076,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         st.pendingForms
                     }
                     val nextActive = if (shouldMarkIdle) st.activeSessionIds - sessionId else st.activeSessionIds
-                    val nextMsgs = if (msgs != null) {
-                        mergeOptimisticUserMessage(msgs, st.messages, sessionId in nextActive)
+                    val nextMsgs = if (page != null) {
+                        val latestIds = page.messages.map { it.id }.toSet()
+                        val firstLatestIdx = st.messages.indexOfFirst { it.id in latestIds }
+                        val olderKept = if (firstLatestIdx > 0) {
+                            st.messages.subList(0, firstLatestIdx)
+                                .filter { !it.id.startsWith("local_") && it.id !in latestIds }
+                        } else {
+                            emptyList()
+                        }
+                        val mergedBase = if (olderKept.isEmpty()) {
+                            currentMessagesNextCursor = page.nextCursor
+                            page.messages
+                        } else {
+                            olderKept + page.messages
+                        }
+                        mergeOptimisticUserMessage(mergedBase, st.messages, sessionId in nextActive)
                     } else {
                         st.messages
+                    }
+                    val hasMore = currentMessagesNextCursor != null && nextMsgs.isNotEmpty()
+                    if (page != null) {
+                        cachedPair = nextMsgs to currentMessagesNextCursor
                     }
                     val nextStreamText = if (shouldClearStream) "" else st.streamingText
                     val nextStreamReas = if (shouldClearStream) "" else st.streamingReasoning
@@ -2083,6 +2105,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         st.messages == nextMsgs &&
                         st.pendingForms == updatedForms &&
                         st.activeSessionIds == nextActive &&
+                        st.hasMoreMessages == hasMore &&
                         st.streamingText == nextStreamText &&
                         st.streamingReasoning == nextStreamReas
                     ) {
@@ -2092,9 +2115,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             messages = nextMsgs,
                             pendingForms = updatedForms,
                             activeSessionIds = nextActive,
+                            hasMoreMessages = hasMore,
                             streamingText = nextStreamText,
                             streamingReasoning = nextStreamReas,
                         )
+                    }
+                }
+                // Clear liveStream AFTER _state already contains the persisted assistant message
+                // so Compose never renders a 1-frame gap with empty text.
+                if (shouldClearStream) {
+                    _liveStream.value = "" to ""
+                }
+                cachedPair?.let { pair ->
+                    synchronized(sessionMessagesCache) {
+                        sessionMessagesCache[sessionId] = pair
                     }
                 }
             }
@@ -2592,9 +2626,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     currentMessagesNextCursor = page.nextCursor
                     page.messages
                 } else {
-                    // Keep any older paginated messages the user already scrolled up to load,
-                    // while refreshing/appending the latest page cleanly.
-                    val olderKept = st.messages.filter { !it.id.startsWith("local_") && it.id !in latestIds }
+                    // Keep only older paginated messages strictly preceding the latest page so
+                    // transient local error/system rows at the tail are never hoisted to the top.
+                    val firstLatestIdx = st.messages.indexOfFirst { it.id in latestIds }
+                    val olderKept = if (firstLatestIdx > 0) {
+                        st.messages.subList(0, firstLatestIdx)
+                            .filter { !it.id.startsWith("local_") && it.id !in latestIds }
+                    } else {
+                        emptyList()
+                    }
                     if (olderKept.isEmpty()) {
                         currentMessagesNextCursor = page.nextCursor
                         page.messages
