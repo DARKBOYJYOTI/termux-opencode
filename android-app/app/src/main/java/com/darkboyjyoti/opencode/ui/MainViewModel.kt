@@ -174,6 +174,7 @@ data class AppUiState(
     val showAgentPicker: Boolean = false,
     val showVariantPicker: Boolean = false,
     val showFolderPicker: Boolean = false,
+    val showChatFilesModal: Boolean = false,
     val openingFilePath: String? = null,
     val openingFileProgress: String? = null,
     val openingFileFraction: Float? = null,
@@ -284,6 +285,7 @@ data class AppUiState(
                 CommandInfo("abort", "Stop the running agent immediately", true),
                 CommandInfo("fork", "Fork current session into a child branch", true),
                 CommandInfo("diff", "View file diffs changed in this session", true),
+                CommandInfo("files", "Browse & manage files in current directory", true),
                 CommandInfo("shell", "Run a shell command: /shell <cmd>", true),
                 CommandInfo("mcp", "Open MCP servers manager", true),
                 CommandInfo("skills", "Open Skills browser", true),
@@ -2826,6 +2828,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "plugin", "plugins" -> openPluginsManager(arg)
             "settings", "config" -> navigate(AppScreen.SETTINGS)
             "diff" -> openSessionDiff()
+            "files", "file", "fm" -> openChatFilesModal(arg)
             "abort", "stop" -> interruptCurrentSession()
             "fork" -> forkCurrentSession()
             "compact" -> {
@@ -3322,6 +3325,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeFolderPicker() {
         _state.update { it.copy(showFolderPicker = false, screen = AppScreen.CHAT) }
+    }
+
+    fun openChatFilesModal(subPath: String = "") {
+        val baseDir = effectiveDir().trim()
+        val cleanSub = subPath.trim()
+        val targetDir = when {
+            cleanSub.isBlank() -> baseDir
+            cleanSub.startsWith("/") || (cleanSub.length >= 2 && cleanSub[1] == ':') -> cleanSub
+            baseDir.isBlank() -> cleanSub
+            else -> {
+                val sep = if (baseDir.contains("\\")) "\\" else "/"
+                "${baseDir.trimEnd('/', '\\')}$sep${cleanSub.trimStart('/', '\\')}"
+            }
+        }
+        _state.update { it.copy(showChatFilesModal = true) }
+        browseFolder(targetDir)
+    }
+
+    fun closeChatFilesModal() {
+        _state.update { it.copy(showChatFilesModal = false) }
     }
 
     private val folderScrollPositions = HashMap<String, Pair<Int, Int>>()
