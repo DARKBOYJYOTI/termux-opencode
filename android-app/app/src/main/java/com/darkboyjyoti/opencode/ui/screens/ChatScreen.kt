@@ -177,6 +177,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -1131,10 +1133,17 @@ fun ChatScreen(
                             val stableKeyAliasMap = remember(state.currentSession?.id) { HashMap<String, String>() }
                             var lastPendingLocalUserKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
                             var lastPendingAsstKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
+                            var syntheticAsstNonce by remember(state.currentSession?.id) { mutableIntStateOf(0) }
+                            var activeSelectionKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
+                            val activeSelectionKeyState = rememberUpdatedState(activeSelectionKey)
+                            BackHandler(enabled = activeSelectionKey != null) {
+                                focusManager.clearFocus()
+                                activeSelectionKey = null
+                            }
 
-                            // Flatten assistant messages into block-level LazyColumn rows so huge
-                            // multi-paragraph Markdown replies compose/measure 1-2 blocks per frame
-                            // instead of all 40+ blocks at once (eliminating boundary scroll stutter).
+                            // Group assistant Markdown blocks into selectable chunks so cross-paragraph
+                            // text selection works cleanly without wrapping LazyColumn in SelectionContainer
+                            // (which crashes Compose 1.7.x SelectionManager on recycled items).
                             val assistantRowCache = remember(state.currentSession?.id, state.settings.showReasoning) {
                                 HashMap<String, Pair<List<ChatPart>, List<ChatListRow>>>()
                             }
@@ -1146,7 +1155,10 @@ fun ChatScreen(
                                     if (lastUser.id.startsWith("local_")) {
                                         lastPendingLocalUserKey = "user_${lastUser.id}"
                                     } else if (lastPendingLocalUserKey != null && !stableKeyAliasMap.containsKey(lastUser.id)) {
-                                        stableKeyAliasMap[lastUser.id] = lastPendingLocalUserKey!!
+                                        val pendingUser = lastPendingLocalUserKey!!
+                                        if (pendingUser !in stableKeyAliasMap.values) {
+                                            stableKeyAliasMap[lastUser.id] = pendingUser
+                                        }
                                         lastPendingLocalUserKey = null
                                     }
                                 }
@@ -1154,9 +1166,20 @@ fun ChatScreen(
                                 val lastAsst = displayMessages.lastOrNull { it.type == "assistant" }
                                 if (lastAsst != null) {
                                     if (lastAsst.id == "active_assistant_turn") {
-                                        lastPendingAsstKey = "live_asst_$lastUserStable"
+                                        if (lastPendingAsstKey == null || lastPendingAsstKey in stableKeyAliasMap.values) {
+                                            val base = "live_asst_$lastUserStable"
+                                            var candidate = base
+                                            while (candidate in stableKeyAliasMap.values) {
+                                                syntheticAsstNonce++
+                                                candidate = "${base}_$syntheticAsstNonce"
+                                            }
+                                            lastPendingAsstKey = candidate
+                                        }
                                     } else if (lastPendingAsstKey != null && !stableKeyAliasMap.containsKey(lastAsst.id)) {
-                                        stableKeyAliasMap[lastAsst.id] = lastPendingAsstKey!!
+                                        val pendingAsst = lastPendingAsstKey!!
+                                        if (pendingAsst !in stableKeyAliasMap.values) {
+                                            stableKeyAliasMap[lastAsst.id] = pendingAsst
+                                        }
                                         lastPendingAsstKey = null
                                     }
                                 }
@@ -1400,7 +1423,6 @@ fun ChatScreen(
                                 }
                             }
 
-                            SelectionContainer(modifier = Modifier.fillMaxSize()) {
                             LazyColumn(
                                 state = listState,
                                 contentPadding = PaddingValues(
@@ -1410,7 +1432,35 @@ fun ChatScreen(
                                     bottom = CHAT_LIST_BASE_BOTTOM_PADDING + bottomDockHeightDp,
                                 ),
                                 verticalArrangement = Arrangement.Top,
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(Unit) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(
+                                                requireUnconsumed = false,
+                                                pass = PointerEventPass.Final,
+                                            )
+                                            if (activeSelectionKeyState.value == null) return@awaitEachGesture
+                                            val slop = viewConfiguration.touchSlop
+                                            val maxTapMs = viewConfiguration.longPressTimeoutMillis
+                                            var moved = false
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Final)
+                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                if ((change.position - down.position).getDistance() > slop) {
+                                                    moved = true
+                                                }
+                                                if (change.changedToUpIgnoreConsumed()) {
+                                                    val elapsed = change.uptimeMillis - down.uptimeMillis
+                                                    if (!moved && !change.isConsumed && elapsed < maxTapMs) {
+                                                        focusManager.clearFocus()
+                                                        activeSelectionKey = null
+                                                    }
+                                                    break
+                                                }
+                                            }
+                                        }
+                                    },
                             ) {
                                 items(
                                     count = chatRows.size,
@@ -1481,7 +1531,6 @@ fun ChatScreen(
                                                 )
                                             }
                                             is ChatListRow.AssistantHeader -> {
-                                                DisableSelection {
                                                 AssistantMessageHeader(
                                                     msg = row.msg,
                                                     showReasoning = state.settings.showReasoning,
@@ -1499,10 +1548,8 @@ fun ChatScreen(
                                                         activeExpandedStepItemKey = if (activeExpandedStepItemKey == iKey) null else iKey
                                                     },
                                                 )
-                                                }
                                             }
                                             is ChatListRow.AssistantSteps -> {
-                                                DisableSelection {
                                                 Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
                                                     InlineStepGroupRow(
                                                         steps = row.steps,
@@ -1518,13 +1565,26 @@ fun ChatScreen(
                                                         },
                                                     )
                                                 }
-                                                }
                                             }
-                                            is ChatListRow.AssistantMdBlock -> {
-                                                com.darkboyjyoti.opencode.ui.components.MarkdownLazyBlock(
-                                                    block = row.block,
+                                            is ChatListRow.AssistantMdGroup -> {
+                                                DisposableEffect(row.key) {
+                                                    onDispose {
+                                                        if (activeSelectionKey == row.key) {
+                                                            activeSelectionKey = null
+                                                        }
+                                                    }
+                                                }
+                                                com.darkboyjyoti.opencode.ui.components.MarkdownBlockGroup(
+                                                    blocks = row.blocks,
                                                     modifier = Modifier.padding(horizontal = 4.dp),
-                                                    wrapInSelectionContainer = false,
+                                                    selectable = !row.isStreaming,
+                                                    onSelectionFocusChanged = { focused ->
+                                                        if (focused) {
+                                                            activeSelectionKey = row.key
+                                                        } else if (activeSelectionKey == row.key) {
+                                                            activeSelectionKey = null
+                                                        }
+                                                    },
                                                 )
                                             }
                                             is ChatListRow.AssistantFooter -> {
@@ -1537,7 +1597,6 @@ fun ChatScreen(
                                                             ?.takeIf { it.isNotBlank() }
                                                     } else null
                                                 }
-                                                DisableSelection {
                                                 AssistantMessageFooter(
                                                     msg = row.msg,
                                                     isThisSpeaking = activeSpeakingMsgId == row.msg.id,
@@ -1552,7 +1611,6 @@ fun ChatScreen(
                                                         { vm.submitInput(lastUserPromptForTurn) }
                                                     } else null,
                                                 )
-                                                }
                                             }
                                         }
                                     }
@@ -1632,7 +1690,6 @@ fun ChatScreen(
                                     Spacer(Modifier.height(canvasTailSpacerDp))
                                 }
                             }
-                            } // end SelectionContainer
                             } // end BoxWithConstraints
 
                             // Floating translucent older-messages loading pill (keeps LazyColumn index 0 untouched)
@@ -5346,12 +5403,13 @@ private sealed interface ChatListRow {
         override val userOrdinal: Int = -1
     }
 
-    data class AssistantMdBlock(
+    data class AssistantMdGroup(
         override val key: String,
         override val topSpacingDp: Dp,
-        val block: com.darkboyjyoti.opencode.ui.components.MdBlock,
+        val blocks: List<com.darkboyjyoti.opencode.ui.components.MdBlock>,
+        val isStreaming: Boolean,
     ) : ChatListRow {
-        override val contentType: String = "assistant_md_block"
+        override val contentType: String = "assistant_md_group"
         override val userOrdinal: Int = -1
     }
 
@@ -5367,6 +5425,8 @@ private sealed interface ChatListRow {
     }
 }
 
+private const val MAX_BLOCKS_PER_SELECTION_GROUP = 16
+
 private fun buildChatListRows(
     displayMessages: List<ChatMessage>,
     showReasoning: Boolean,
@@ -5375,19 +5435,27 @@ private fun buildChatListRows(
     activeSyntheticAsstKey: String? = null,
 ): List<ChatListRow> {
     val out = ArrayList<ChatListRow>(displayMessages.size * 3)
+    val usedStableIds = HashSet<String>(displayMessages.size)
+    val usedRowKeys = HashSet<String>(displayMessages.size * 4)
+    fun claimRowKey(base: String): String {
+        if (usedRowKeys.add(base)) return base
+        var n = 2
+        while (!usedRowKeys.add("${base}_$n")) n++
+        return "${base}_$n"
+    }
     var userOrd = 0
     displayMessages.forEachIndexed { msgIdx, msg ->
         val topPad = if (msgIdx == 0) 0.dp else CHAT_LIST_ITEM_SPACING
         if (msg.type != "assistant") {
             val ord = if (msg.type == "user") userOrd++ else -1
-            val key = if (msg.type == "user") {
+            val rawKey = if (msg.type == "user") {
                 stableKeyAliases[msg.id] ?: "user_${msg.id}"
             } else {
                 msg.id
             }
             out.add(
                 ChatListRow.FullMessage(
-                    key = key,
+                    key = claimRowKey(rawKey),
                     contentType = msg.type,
                     topSpacingDp = topPad,
                     userOrdinal = ord,
@@ -5396,10 +5464,11 @@ private fun buildChatListRows(
                 )
             )
         } else {
-            val stableId = when {
+            val rawStableId = when {
                 msg.id == "active_assistant_turn" && !activeSyntheticAsstKey.isNullOrBlank() -> activeSyntheticAsstKey
                 else -> stableKeyAliases[msg.id] ?: msg.id
             }
+            val stableId = if (usedStableIds.add(rawStableId)) rawStableId else "${rawStableId}_dup_$msgIdx"
             val textParts = msg.parts.filterIsInstance<ChatPart.Text>().filter { it.text.isNotBlank() }
             val cached = if (!msg.isStreaming) assistantRowCache?.get(stableId) else null
             val bodyRows: List<ChatListRow> = if (cached != null && cached.first == msg.parts) {
@@ -5445,12 +5514,13 @@ private fun buildChatListRows(
                                 seg.text,
                                 cacheWhole = !msg.isStreaming,
                             )
-                            blocks.forEachIndexed { bIdx, blk ->
+                            blocks.chunked(MAX_BLOCKS_PER_SELECTION_GROUP).forEachIndexed { gIdx, grp ->
                                 built.add(
-                                    ChatListRow.AssistantMdBlock(
-                                        key = "asst_blk_${stableId}_${segIdx}_$bIdx",
-                                        topSpacingDp = if (bIdx == 0) segTop else 10.dp,
-                                        block = blk,
+                                    ChatListRow.AssistantMdGroup(
+                                        key = "asst_grp_${stableId}_${segIdx}_$gIdx",
+                                        topSpacingDp = if (gIdx == 0) segTop else 10.dp,
+                                        blocks = grp,
+                                        isStreaming = msg.isStreaming,
                                     )
                                 )
                             }
@@ -5481,13 +5551,33 @@ private fun buildChatListRows(
             if (hasFooter) {
                 out.add(
                     ChatListRow.AssistantFooter(
-                        key = "asst_ftr_$stableId",
+                        key = claimRowKey("asst_ftr_$stableId"),
                         topSpacingDp = 6.dp,
                         msg = msg,
                         isLastMessage = msgIdx == displayMessages.lastIndex,
                         msgIndex = msgIdx,
                     )
                 )
+            }
+        }
+    }
+    // Final defensive deduplication pass for cached body rows
+    val dedupSeen = HashSet<String>(out.size)
+    for (i in out.indices) {
+        val r = out[i]
+        if (!dedupSeen.add(r.key)) {
+            var n = 2
+            var k = "${r.key}_$n"
+            while (!dedupSeen.add(k)) {
+                n++
+                k = "${r.key}_$n"
+            }
+            out[i] = when (r) {
+                is ChatListRow.FullMessage -> r.copy(key = k)
+                is ChatListRow.AssistantHeader -> r.copy(key = k)
+                is ChatListRow.AssistantSteps -> r.copy(key = k)
+                is ChatListRow.AssistantMdGroup -> r.copy(key = k)
+                is ChatListRow.AssistantFooter -> r.copy(key = k)
             }
         }
     }
