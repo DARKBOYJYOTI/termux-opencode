@@ -680,6 +680,7 @@ fun ChatScreen(
     var activeTurnSessionId by remember { mutableStateOf(state.currentSession?.id) }
     var activeTurnUserOrdinal by remember { mutableIntStateOf(-1) }
     val activeTurnItemHeights = remember { mutableStateMapOf<String, Int>() }
+    var activeTurnMaxHeightPx by remember { mutableIntStateOf(0) }
     var activeTurnTypingHeightPx by remember { mutableIntStateOf(0) }
     var activeExpandedGroupKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
     var activeExpandedStepItemKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
@@ -694,11 +695,13 @@ fun ChatScreen(
             activeTurnSessionId = null
             activeTurnUserOrdinal = -1
             activeTurnItemHeights.clear()
+            activeTurnMaxHeightPx = 0
             activeTurnTypingHeightPx = 0
         } else if (curSidForTurn != null && activeTurnSessionId != null && curSidForTurn != activeTurnSessionId) {
             activeTurnSessionId = curSidForTurn
             activeTurnUserOrdinal = -1
             activeTurnItemHeights.clear()
+            activeTurnMaxHeightPx = 0
             activeTurnTypingHeightPx = 0
         } else if (curSidForTurn != null && activeTurnSessionId == null) {
             activeTurnSessionId = curSidForTurn
@@ -1039,18 +1042,22 @@ fun ChatScreen(
                                 pacedStreamingText,
                             ) {
                                 if (!liveMergedIntoLast) {
-                                    val liveParts = buildList {
-                                        if (pacedStreamingReasoning.isNotEmpty()) add(ChatPart.Reasoning(pacedStreamingReasoning))
-                                        if (pacedStreamingText.isNotEmpty()) add(ChatPart.Text(pacedStreamingText))
+                                    if (!hasLiveItem) {
+                                        baseMessages
+                                    } else {
+                                        val liveParts = buildList {
+                                            if (pacedStreamingReasoning.isNotEmpty()) add(ChatPart.Reasoning(pacedStreamingReasoning))
+                                            if (pacedStreamingText.isNotEmpty()) add(ChatPart.Text(pacedStreamingText))
+                                        }
+                                        baseMessages + ChatMessage(
+                                            id = "active_assistant_turn",
+                                            type = "assistant",
+                                            agent = liveAgent,
+                                            modelId = state.resolvedModelLabel,
+                                            parts = liveParts,
+                                            isStreaming = true,
+                                        )
                                     }
-                                    if (liveParts.isEmpty()) baseMessages else baseMessages + ChatMessage(
-                                        id = "active_assistant_turn",
-                                        type = "assistant",
-                                        agent = liveAgent,
-                                        modelId = state.resolvedModelLabel,
-                                        parts = liveParts,
-                                        isStreaming = true,
-                                    )
                                 } else {
                                     val last = baseMessages.last()
                                     val persistedReas = last.parts.filterIsInstance<ChatPart.Reasoning>().joinToString("") { it.text }.trim()
@@ -1090,7 +1097,14 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                            val showTypingIndicator = hasLiveItem && !liveMergedIntoLast && pacedStreamingText.isEmpty() && pacedStreamingReasoning.isEmpty()
+                            val showTypingIndicator = false
+
+                            // Preserve stable LazyColumn item keys across optimistic/synthetic ID transitions:
+                            // - local_<ts> user message -> persisted server msg_xxx
+                            // - active_assistant_turn -> persisted server assistant msg_xxx
+                            val stableKeyAliasMap = remember(state.currentSession?.id) { HashMap<String, String>() }
+                            var lastPendingLocalUserKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
+                            var lastPendingAsstKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
 
                             // Flatten assistant messages into block-level LazyColumn rows so huge
                             // multi-paragraph Markdown replies compose/measure 1-2 blocks per frame
@@ -1099,7 +1113,34 @@ fun ChatScreen(
                                 HashMap<String, Pair<List<ChatPart>, List<ChatListRow>>>()
                             }
                             val chatRows = remember(displayMessages, state.settings.showReasoning) {
-                                buildChatListRows(displayMessages, state.settings.showReasoning, assistantRowCache)
+                                // Bind any optimistic local user ID or synthetic active_assistant_turn to the
+                                // real server ID that replaces it so LazyListState NEVER loses its anchor key.
+                                val lastUser = displayMessages.lastOrNull { it.type == "user" }
+                                if (lastUser != null) {
+                                    if (lastUser.id.startsWith("local_")) {
+                                        lastPendingLocalUserKey = "user_${lastUser.id}"
+                                    } else if (lastPendingLocalUserKey != null && !stableKeyAliasMap.containsKey(lastUser.id)) {
+                                        stableKeyAliasMap[lastUser.id] = lastPendingLocalUserKey!!
+                                        lastPendingLocalUserKey = null
+                                    }
+                                }
+                                val lastUserStable = lastUser?.let { stableKeyAliasMap[it.id] ?: "user_${it.id}" } ?: "initial"
+                                val lastAsst = displayMessages.lastOrNull { it.type == "assistant" }
+                                if (lastAsst != null) {
+                                    if (lastAsst.id == "active_assistant_turn") {
+                                        lastPendingAsstKey = "live_asst_$lastUserStable"
+                                    } else if (lastPendingAsstKey != null && !stableKeyAliasMap.containsKey(lastAsst.id)) {
+                                        stableKeyAliasMap[lastAsst.id] = lastPendingAsstKey!!
+                                        lastPendingAsstKey = null
+                                    }
+                                }
+                                buildChatListRows(
+                                    displayMessages = displayMessages,
+                                    showReasoning = state.settings.showReasoning,
+                                    assistantRowCache = assistantRowCache,
+                                    stableKeyAliases = stableKeyAliasMap,
+                                    activeSyntheticAsstKey = lastPendingAsstKey,
+                                )
                             }
                             val activeTurnUserIndex = remember(chatRows, activeTurnUserOrdinal) {
                                 if (activeTurnUserOrdinal >= 0) chatRows.indexOfFirst { it.userOrdinal == activeTurnUserOrdinal } else -1
@@ -1144,10 +1185,14 @@ fun ChatScreen(
                                     sum
                                 }
                             }
+                            if (activeTurnUserIndex >= 0 && activeTurnRealHeightPx > activeTurnMaxHeightPx) {
+                                activeTurnMaxHeightPx = activeTurnRealHeightPx
+                            }
+                            val effectiveTurnHeightPx = maxOf(activeTurnRealHeightPx, activeTurnMaxHeightPx)
                             val liveInnerViewportPx = (currentListViewportPx - topPaddingPx - baseBottomPaddingPx - bottomDockHeightPx).coerceAtLeast(0)
                             val fullInnerViewportPx = (fullListViewportPx - topPaddingPx - baseBottomPaddingPx - bottomDockHeightPx).coerceAtLeast(0)
                             val canvasTailSpacerPx = if (activeTurnUserIndex >= 0 && fullInnerViewportPx > 0) {
-                                (fullInnerViewportPx - activeTurnRealHeightPx - anchorHeightPx).coerceAtLeast(0)
+                                (fullInnerViewportPx - effectiveTurnHeightPx - anchorHeightPx).coerceAtLeast(0)
                             } else 0
                             val canvasTailSpacerDp = with(density) { canvasTailSpacerPx.toDp() }
 
@@ -1169,6 +1214,7 @@ fun ChatScreen(
                                     if (targetRowIdx < 0) return@LaunchedEffect
                                     val targetOrdinal = rowsNow[targetRowIdx].userOrdinal
                                     activeTurnItemHeights.clear()
+                                    activeTurnMaxHeightPx = 0
                                     activeTurnTypingHeightPx = 0
                                     activeTurnUserOrdinal = targetOrdinal
                                     withFrameNanos { }
@@ -5052,6 +5098,8 @@ private fun buildChatListRows(
     displayMessages: List<ChatMessage>,
     showReasoning: Boolean,
     assistantRowCache: MutableMap<String, Pair<List<ChatPart>, List<ChatListRow>>>? = null,
+    stableKeyAliases: Map<String, String> = emptyMap(),
+    activeSyntheticAsstKey: String? = null,
 ): List<ChatListRow> {
     val out = ArrayList<ChatListRow>(displayMessages.size * 3)
     var userOrd = 0
@@ -5059,7 +5107,11 @@ private fun buildChatListRows(
         val topPad = if (msgIdx == 0) 0.dp else CHAT_LIST_ITEM_SPACING
         if (msg.type != "assistant") {
             val ord = if (msg.type == "user") userOrd++ else -1
-            val key = if (msg.type == "user") "user_${msg.id}" else msg.id
+            val key = if (msg.type == "user") {
+                stableKeyAliases[msg.id] ?: "user_${msg.id}"
+            } else {
+                msg.id
+            }
             out.add(
                 ChatListRow.FullMessage(
                     key = key,
@@ -5071,26 +5123,21 @@ private fun buildChatListRows(
                 )
             )
         } else {
+            val stableId = when {
+                msg.id == "active_assistant_turn" && !activeSyntheticAsstKey.isNullOrBlank() -> activeSyntheticAsstKey
+                else -> stableKeyAliases[msg.id] ?: msg.id
+            }
             val textParts = msg.parts.filterIsInstance<ChatPart.Text>().filter { it.text.isNotBlank() }
-            val cached = if (!msg.isStreaming) assistantRowCache?.get(msg.id) else null
+            val cached = if (!msg.isStreaming) assistantRowCache?.get(stableId) else null
             val bodyRows: List<ChatListRow> = if (cached != null && cached.first == msg.parts) {
                 cached.second
             } else {
                 val built = ArrayList<ChatListRow>(8)
                 val segments = buildTurnSegments(msg.parts, showReasoning)
-                var seenText = false
-                var stepGroups = 0
-                var stepsAfterText = false
-                for (seg in segments) {
-                    when (seg) {
-                        is TurnSegment.Steps -> {
-                            stepGroups++
-                            if (seenText) stepsAfterText = true
-                        }
-                        is TurnSegment.Text -> seenText = true
-                    }
-                }
-                val isDeepInterleaved = stepGroups >= 2 || stepsAfterText
+                // Unified segment layout: AssistantHeader is ALWAYS fixed-height and steps always
+                // render as AssistantSteps rows, eliminating mid-turn layout flips and key swaps
+                // whenever tools or shell commands run during a reply.
+                val isDeepInterleaved = true
                 val allSteps = msg.parts.filter { part ->
                     (part is ChatPart.Reasoning && showReasoning && part.text.isNotBlank()) ||
                         part is ChatPart.ToolCall
@@ -5098,7 +5145,7 @@ private fun buildChatListRows(
 
                 built.add(
                     ChatListRow.AssistantHeader(
-                        key = "asst_hdr_${msg.id}",
+                        key = "asst_hdr_$stableId",
                         topSpacingDp = CHAT_LIST_ITEM_SPACING,
                         msg = msg,
                         isDeepInterleaved = isDeepInterleaved,
@@ -5107,56 +5154,38 @@ private fun buildChatListRows(
                     )
                 )
 
-                if (isDeepInterleaved) {
-                    segments.forEachIndexed { segIdx, seg ->
-                        val segTop = if (segIdx == 0) 6.dp else 10.dp
-                        when (seg) {
-                            is TurnSegment.Steps -> {
-                                built.add(
-                                    ChatListRow.AssistantSteps(
-                                        key = "asst_step_${msg.id}_$segIdx",
-                                        topSpacingDp = segTop,
-                                        segKey = "${msg.id}_seg_$segIdx",
-                                        steps = seg.steps,
-                                    )
-                                )
-                            }
-                            is TurnSegment.Text -> {
-                                val blocks = com.darkboyjyoti.opencode.ui.components.parseMarkdownBlocksCached(
-                                    seg.text,
-                                    cacheWhole = !msg.isStreaming,
-                                )
-                                blocks.forEachIndexed { bIdx, blk ->
-                                    built.add(
-                                        ChatListRow.AssistantMdBlock(
-                                            key = "asst_blk_${msg.id}_${segIdx}_$bIdx",
-                                            topSpacingDp = if (bIdx == 0) segTop else 10.dp,
-                                            block = blk,
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    textParts.forEachIndexed { pIdx, part ->
-                        val blocks = com.darkboyjyoti.opencode.ui.components.parseMarkdownBlocksCached(
-                            part.text,
-                            cacheWhole = !msg.isStreaming,
-                        )
-                        blocks.forEachIndexed { bIdx, blk ->
+                segments.forEachIndexed { segIdx, seg ->
+                    val segTop = if (segIdx == 0) 6.dp else 10.dp
+                    when (seg) {
+                        is TurnSegment.Steps -> {
                             built.add(
-                                ChatListRow.AssistantMdBlock(
-                                    key = "asst_pblk_${msg.id}_${pIdx}_$bIdx",
-                                    topSpacingDp = if (bIdx == 0) 8.dp else 10.dp,
-                                    block = blk,
+                                ChatListRow.AssistantSteps(
+                                    key = "asst_step_${stableId}_$segIdx",
+                                    topSpacingDp = segTop,
+                                    segKey = "${stableId}_seg_$segIdx",
+                                    steps = seg.steps,
                                 )
                             )
+                        }
+                        is TurnSegment.Text -> {
+                            val blocks = com.darkboyjyoti.opencode.ui.components.parseMarkdownBlocksCached(
+                                seg.text,
+                                cacheWhole = !msg.isStreaming,
+                            )
+                            blocks.forEachIndexed { bIdx, blk ->
+                                built.add(
+                                    ChatListRow.AssistantMdBlock(
+                                        key = "asst_blk_${stableId}_${segIdx}_$bIdx",
+                                        topSpacingDp = if (bIdx == 0) segTop else 10.dp,
+                                        block = blk,
+                                    )
+                                )
+                            }
                         }
                     }
                 }
                 if (!msg.isStreaming && assistantRowCache != null) {
-                    assistantRowCache[msg.id] = msg.parts to built
+                    assistantRowCache[stableId] = msg.parts to built
                 }
                 built
             }
@@ -5179,7 +5208,7 @@ private fun buildChatListRows(
             if (hasFooter) {
                 out.add(
                     ChatListRow.AssistantFooter(
-                        key = "asst_ftr_${msg.id}",
+                        key = "asst_ftr_$stableId",
                         topSpacingDp = 6.dp,
                         msg = msg,
                         isLastMessage = msgIdx == displayMessages.lastIndex,
@@ -5240,7 +5269,7 @@ private fun AssistantMessageHeader(
                 val preview = extractToolPreview(runningTool.name, runningTool.inputSummary)
                 if (!preview.isNullOrBlank()) "${runningTool.name} · $preview" else runningTool.name
             }
-            msg.isStreaming && !hasNormalTextReply && allSteps.any { it is ChatPart.Reasoning } -> "Thinking"
+            msg.isStreaming && !hasNormalTextReply -> "Thinking"
             else -> null
         }
     }
