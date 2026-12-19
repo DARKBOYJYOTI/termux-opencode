@@ -2802,8 +2802,8 @@ fun ChatScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 16.dp, end = 12.dp, top = 16.dp, bottom = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                            .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         AnimatedVisibility(
                             visible = state.pendingAttachments.isNotEmpty(),
@@ -2841,7 +2841,7 @@ fun ChatScreen(
                             lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 38.dp)
+                                .heightIn(min = 24.dp)
                                 .focusRequester(composerFocusRequester)
                                 .onFocusChanged { isComposerFocused = it.isFocused }
                                 .contentReceiver(receiveContentListener),
