@@ -3164,7 +3164,7 @@ fun ChatScreen(
             pctInt >= 70 -> AmberWarn
             else -> colors.primary
         }
-        val canCompact = state.currentSession != null && !state.isBusy
+        val canCompact = state.currentSession != null && !state.isCurrentSessionBusy
         AlertDialog(
             modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(22.dp)),
             onDismissRequest = { showContextInfoDialog = false },
