@@ -437,17 +437,15 @@ private fun formatInlineMarkdown(
 internal fun MarkdownLazyBlock(
     block: MdBlock,
     modifier: Modifier = Modifier,
+    wrapInSelectionContainer: Boolean = true,
 ) {
-    when (block) {
-        is MdBlock.Divider, is MdBlock.CodeBlock, is MdBlock.Table -> {
-            Box(modifier = modifier.fillMaxWidth()) {
-                MarkdownBlockItem(block = block)
-            }
+    if (!wrapInSelectionContainer || block is MdBlock.Divider || block is MdBlock.CodeBlock || block is MdBlock.Table) {
+        Box(modifier = modifier.fillMaxWidth()) {
+            MarkdownBlockItem(block = block)
         }
-        else -> {
-            SelectionContainer(modifier = modifier.fillMaxWidth()) {
-                MarkdownBlockItem(block = block)
-            }
+    } else {
+        SelectionContainer(modifier = modifier.fillMaxWidth()) {
+            MarkdownBlockItem(block = block)
         }
     }
 }
