@@ -296,6 +296,7 @@ fun ChatScreen(
     // 3) If user explicitly dismissed the keyboard in foreground, clear focus so later resume stays closed.
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
+    val hostView = androidx.compose.ui.platform.LocalView.current
     var isComposerFocused by remember { mutableStateOf(false) }
     val isComposerFocusedState = androidx.compose.runtime.rememberUpdatedState(isComposerFocused)
     var isAppResumed by remember { mutableStateOf(true) }
@@ -326,13 +327,15 @@ fun ChatScreen(
         if (resumeCounter > 0 && windowInfo.isWindowFocused && isAppResumed) {
             if (wasTypingBeforePause) {
                 wasTypingBeforePause = false
-                delay(80)
-                if (isAppResumed && windowInfo.isWindowFocused) {
-                    runCatching {
-                        focusManager.clearFocus(force = true)
-                        delay(40)
+                // Re-bind InputConnection silently in-place (NO clearFocus -> zero DOWN/UP keyboard bounce!)
+                runCatching {
+                    if (!isComposerFocusedState.value) {
                         composerFocusRequester.requestFocus()
                         keyboardController?.show()
+                    } else {
+                        val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE)
+                            as? android.view.inputmethod.InputMethodManager
+                        imm?.restartInput(hostView)
                     }
                 }
             } else if (isKeyboardOpenState.value && !isComposerFocusedState.value) {
