@@ -323,12 +323,12 @@ fun claudeSwitchColors(): SwitchColors {
         uncheckedThumbColor = colors.onSurfaceVariant,
         uncheckedTrackColor = colors.secondaryContainer,
         uncheckedBorderColor = colors.outline,
-        disabledCheckedThumbColor = Color.White.copy(alpha = 0.7f),
-        disabledCheckedTrackColor = colors.primary.copy(alpha = 0.4f),
-        disabledCheckedBorderColor = colors.primary.copy(alpha = 0.4f),
-        disabledUncheckedThumbColor = colors.onSurfaceVariant.copy(alpha = 0.45f),
-        disabledUncheckedTrackColor = colors.secondaryContainer.copy(alpha = 0.45f),
-        disabledUncheckedBorderColor = colors.outline.copy(alpha = 0.45f),
+        disabledCheckedThumbColor = colors.onSurfaceVariant.copy(alpha = 0.55f),
+        disabledCheckedTrackColor = colors.onSurface.copy(alpha = 0.14f),
+        disabledCheckedBorderColor = colors.onSurface.copy(alpha = 0.18f),
+        disabledUncheckedThumbColor = colors.onSurfaceVariant.copy(alpha = 0.38f),
+        disabledUncheckedTrackColor = colors.onSurface.copy(alpha = 0.08f),
+        disabledUncheckedBorderColor = colors.outline.copy(alpha = 0.35f),
     )
 }
 
