@@ -60,7 +60,11 @@ The installed command is still `opencode`. If Termux's `opencode` (or a
 pre-rename build of this package) is present, the installer and
 `opencode upgrade` remove it automatically before installing; the `.deb`
 also declares `Conflicts`/`Replaces`/`Provides: opencode` so a manual
-`dpkg -i` swaps it out the same way. User data is never touched.
+`dpkg -i` swaps it out the same way. An apt pin
+(`preferences.d/99-termux-opencode`, priority `-1`) additionally makes
+`pkg install opencode` a no-op while this package is installed, so even an
+explicit install cannot replace this build; the pin is removed on
+uninstall. User data is never touched.
 
 **Manual alternative:** download `opencode_<ver>_aarch64.deb` and `opencode_<ver>_aarch64.deb.sha256` from [Releases](https://github.com/DARKBOYJYOTI/termux-opencode/releases), verify the checksum with `sha256sum -c`, and run `dpkg -i opencode_<ver>_aarch64.deb`.
 

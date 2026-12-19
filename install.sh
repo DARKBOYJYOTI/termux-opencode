@@ -243,10 +243,17 @@ ok "Target version: $VERSION"
 # - Same version: skip unless --reinstall is passed.
 # - Older than installed: always block (downgrades are not supported).
 INSTALLED="$(dpkg-query -W -f='${Version}' termux-opencode 2>/dev/null || true)"
-if [[ -n "$INSTALLED" && "$INSTALLED" == "$VERSION" && "$REINSTALL" != "1" ]]; then
+# Self-heal: an install from before the apt pin existed has no pin file.
+# Reinstall the same version so postinst applies the pin (delivers the
+# protection to existing users; fresh installs always get it from postinst).
+PIN_FILE="$TERMUX_PREFIX/etc/apt/preferences.d/99-termux-opencode"
+if [[ -n "$INSTALLED" && "$INSTALLED" == "$VERSION" && "$REINSTALL" != "1" && -f "$PIN_FILE" ]]; then
 	ok "Already on opencode $INSTALLED — nothing to do"
 	info "Run with --reinstall to force a reinstall of the same version"
 	exit 0
+fi
+if [[ -n "$INSTALLED" && "$INSTALLED" == "$VERSION" && "$REINSTALL" != "1" ]]; then
+	info "Existing install predates the apt pin — reinstalling $VERSION to apply it"
 fi
 if [[ -n "$INSTALLED" && "$INSTALLED" != "$VERSION" ]]; then
 	_NEWEST="$(printf '%s\n%s\n' "$INSTALLED" "$VERSION" | sort -V | tail -n1)"

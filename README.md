@@ -39,7 +39,10 @@ The installer features a responsive Termux CLI with live progress indicators, ve
 > Already have Termux's `opencode` package (from `pkg install opencode`)?
 > This installer replaces it automatically. The package is named
 > `termux-opencode` (the command is still `opencode`), so `pkg upgrade`
-> will never overwrite this build again. Your data in
+> will never overwrite this build again, and an apt pin makes even
+> `pkg install opencode` a no-op while this package is installed (run
+> `opencode uninstall` first if you ever want Termux's stock package back).
+> Your data in
 > `~/.config/opencode` / `~/.local/share/opencode` is untouched.
 
 ## Why this build instead of `proot` or the official binary

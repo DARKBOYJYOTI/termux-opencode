@@ -199,11 +199,40 @@ fi
 
 # v2 reads the same official plain data layout as v1 (<root>/opencode). No
 # data migration runs here: user data is never moved or deleted by packaging.
+
+# Apt pin (global anti-replacement): never let apt install Termux repository's
+# `opencode` package over this build — including an explicit
+# `pkg install opencode`, which would otherwise swap this build out via the
+# Conflicts relationship. With the pin, apt sees virtual `opencode` satisfied
+# by termux-opencode (Provides) and does nothing. prerm removes the pin on
+# uninstall so stock opencode becomes installable again. Best-effort: a pin
+# write failure must never fail the install.
+P_PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+PREFDIR="$P_PREFIX/etc/apt/preferences.d"
+mkdir -p "$PREFDIR" 2>/dev/null || true
+if [ -d "$PREFDIR" ]; then
+  printf 'Package: opencode\nPin: version *\nPin-Priority: -1\n' > "$PREFDIR/99-termux-opencode" 2>/dev/null || true
+fi
+
 echo "OpenCode v2 (termux-opencode build) installed."
 echo "Data layout unchanged: ${XDG_CONFIG_HOME:-$HOME/.config}/opencode etc."
 exit 0
 POSTINST
 chmod 755 "$DEB_ROOT/DEBIAN/postinst"
+
+cat >"$DEB_ROOT/DEBIAN/prerm" <<'PRERM'
+#!/data/data/com.termux/files/usr/bin/bash
+# Remove the apt pin on final removal only. Upgrades keep it (postinst
+# recreates it). Always exit 0: cleanup must never block uninstall.
+case "${1:-}" in
+  remove|deconfigure)
+    P_PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+    rm -f "$P_PREFIX/etc/apt/preferences.d/99-termux-opencode" 2>/dev/null || true
+    ;;
+esac
+exit 0
+PRERM
+chmod 755 "$DEB_ROOT/DEBIAN/prerm"
 
 dpkg-deb --build "$DEB_ROOT" "$OUT_FILE"
 echo "Native DEB package created: $OUT_FILE"
