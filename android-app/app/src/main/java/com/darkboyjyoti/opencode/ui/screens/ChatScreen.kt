@@ -82,6 +82,7 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -1399,6 +1400,7 @@ fun ChatScreen(
                                 }
                             }
 
+                            SelectionContainer(modifier = Modifier.fillMaxSize()) {
                             LazyColumn(
                                 state = listState,
                                 contentPadding = PaddingValues(
@@ -1477,8 +1479,10 @@ fun ChatScreen(
                                                         { vm.submitInput(lastUserPromptForTurn) }
                                                     } else null,
                                                 )
+                                                }
                                             }
                                             is ChatListRow.AssistantHeader -> {
+                                                DisableSelection {
                                                 AssistantMessageHeader(
                                                     msg = row.msg,
                                                     showReasoning = state.settings.showReasoning,
@@ -1496,8 +1500,10 @@ fun ChatScreen(
                                                         activeExpandedStepItemKey = if (activeExpandedStepItemKey == iKey) null else iKey
                                                     },
                                                 )
+                                                }
                                             }
                                             is ChatListRow.AssistantSteps -> {
+                                                DisableSelection {
                                                 Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
                                                     InlineStepGroupRow(
                                                         steps = row.steps,
@@ -1513,11 +1519,13 @@ fun ChatScreen(
                                                         },
                                                     )
                                                 }
+                                                }
                                             }
                                             is ChatListRow.AssistantMdBlock -> {
                                                 com.darkboyjyoti.opencode.ui.components.MarkdownLazyBlock(
                                                     block = row.block,
                                                     modifier = Modifier.padding(horizontal = 4.dp),
+                                                    wrapInSelectionContainer = false,
                                                 )
                                             }
                                             is ChatListRow.AssistantFooter -> {
@@ -1530,6 +1538,7 @@ fun ChatScreen(
                                                             ?.takeIf { it.isNotBlank() }
                                                     } else null
                                                 }
+                                                DisableSelection {
                                                 AssistantMessageFooter(
                                                     msg = row.msg,
                                                     isThisSpeaking = activeSpeakingMsgId == row.msg.id,
@@ -1623,6 +1632,7 @@ fun ChatScreen(
                                     Spacer(Modifier.height(canvasTailSpacerDp))
                                 }
                             }
+                            } // end SelectionContainer
                             } // end BoxWithConstraints
 
                             // Floating translucent older-messages loading pill (keeps LazyColumn index 0 untouched)
