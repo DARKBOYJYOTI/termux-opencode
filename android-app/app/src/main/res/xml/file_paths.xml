@@ -2,5 +2,6 @@
 <paths>
     <cache-path name="camera_captures" path="camera/" />
     <cache-path name="file_previews" path="preview/" />
+    <cache-path name="app_updates" path="updates/" />
     <external-path name="sdcard" path="." />
 </paths>

@@ -73,6 +73,31 @@ import java.util.UUID
 
 enum class AppScreen { CHAT, MCPS, SKILLS, TERMINAL, SETTINGS, CONNECT, SESSIONS, FOLDERS, DIFF, EDITOR }
 enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED }
+
+enum class AppUpdatePhase {
+    IDLE,
+    CHECKING,
+    UP_TO_DATE,
+    UPDATE_AVAILABLE,
+    DOWNLOADING,
+    READY_TO_INSTALL,
+    ERROR,
+}
+
+@Immutable
+data class AppUpdateUiState(
+    val phase: AppUpdatePhase = AppUpdatePhase.IDLE,
+    val showModal: Boolean = false,
+    val updateInfo: com.darkboyjyoti.opencode.data.AppUpdateInfo? = null,
+    val downloadPercent: Int = 0,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val downloadedApkPath: String? = null,
+    val errorMessage: String? = null,
+    val needsInstallPermission: Boolean = false,
+    val lastCheckedAtMs: Long = 0L,
+)
 enum class SetupStep {
     NONE,
     CHOOSE_MODE,
@@ -144,6 +169,7 @@ data class AppUiState(
     val latestOpenCodeVersion: String = "",
     val hasOpenCodeUpgrade: Boolean = false,
     val isCheckingOpenCodeUpdate: Boolean = false,
+    val appUpdate: AppUpdateUiState = AppUpdateUiState(),
     val sessions: List<SessionInfo> = emptyList(),
     val activeSessionIds: Set<String> = emptySet(),
     val currentSession: SessionInfo? = null,
@@ -499,6 +525,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val cfg = prefs.settingsFlow.first()
                 if (cfg.cleanPreviewCacheOnStartup && cfg.previewCacheMaxAgeMinutes > 0) {
                     cleanStalePreviewCache(cfg.previewCacheMaxAgeMinutes)
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(2_200L)
+            runCatching {
+                com.darkboyjyoti.opencode.data.AppUpdateManager.cleanOldUpdateApks(getApplication())
+                val cfg = prefs.settingsFlow.first()
+                if (cfg.autoCheckAppUpdates) {
+                    checkForAppUpdate(manual = false)
                 }
             }
         }
@@ -5721,4 +5757,224 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             onDone(freed)
         }
     }
+
+    // ── In-App GitHub Releases APK Updater ────────────────────────────────────
+    private var appUpdateDownloadJob: Job? = null
+    private var appUpdateActiveCall: okhttp3.Call? = null
+
+    fun setAutoCheckAppUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setAutoCheckAppUpdates(enabled)
+        }
+    }
+
+    fun checkForAppUpdate(manual: Boolean = false) {
+        val cur = _state.value.appUpdate
+        if (cur.phase == AppUpdatePhase.CHECKING || cur.phase == AppUpdatePhase.DOWNLOADING) return
+
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    appUpdate = it.appUpdate.copy(
+                        phase = AppUpdatePhase.CHECKING,
+                        errorMessage = null,
+                    )
+                )
+            }
+            val cfg = runCatching { prefs.settingsFlow.first() }.getOrDefault(_state.value.settings)
+            when (val res = com.darkboyjyoti.opencode.data.AppUpdateManager.checkForUpdate()) {
+                is com.darkboyjyoti.opencode.data.AppUpdateCheckResult.Available -> {
+                    val isIgnored = !manual &&
+                        cfg.ignoredAppUpdateVersion.isNotBlank() &&
+                        cfg.ignoredAppUpdateVersion == res.info.normalizedVersion
+                    _state.update {
+                        it.copy(
+                            appUpdate = AppUpdateUiState(
+                                phase = AppUpdatePhase.UPDATE_AVAILABLE,
+                                showModal = !isIgnored,
+                                updateInfo = res.info,
+                                lastCheckedAtMs = System.currentTimeMillis(),
+                            )
+                        )
+                    }
+                }
+                is com.darkboyjyoti.opencode.data.AppUpdateCheckResult.UpToDate -> {
+                    _state.update {
+                        it.copy(
+                            appUpdate = it.appUpdate.copy(
+                                phase = AppUpdatePhase.UP_TO_DATE,
+                                showModal = false,
+                                updateInfo = null,
+                                errorMessage = null,
+                                lastCheckedAtMs = System.currentTimeMillis(),
+                            ),
+                            toastMessage = if (manual) "You're up to date (${com.darkboyjyoti.opencode.data.AppUpdateManager.fullVersionLabel})" else it.toastMessage,
+                        )
+                    }
+                }
+                is com.darkboyjyoti.opencode.data.AppUpdateCheckResult.Error -> {
+                    _state.update {
+                        it.copy(
+                            appUpdate = it.appUpdate.copy(
+                                phase = if (manual) AppUpdatePhase.ERROR else AppUpdatePhase.IDLE,
+                                errorMessage = if (manual) res.message else null,
+                                lastCheckedAtMs = System.currentTimeMillis(),
+                            ),
+                            toastMessage = if (manual) res.message else it.toastMessage,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun showAppUpdateModal() {
+        val cur = _state.value.appUpdate
+        if (cur.updateInfo != null) {
+            _state.update { it.copy(appUpdate = it.appUpdate.copy(showModal = true)) }
+        }
+    }
+
+    fun ignoreCurrentAppUpdate() {
+        val ver = _state.value.appUpdate.updateInfo?.normalizedVersion.orEmpty()
+        _state.update { it.copy(appUpdate = it.appUpdate.copy(showModal = false)) }
+        if (ver.isNotBlank()) {
+            viewModelScope.launch {
+                prefs.setIgnoredAppUpdateVersion(ver)
+            }
+        }
+    }
+
+    fun dismissAppUpdateModal() {
+        if (_state.value.appUpdate.phase == AppUpdatePhase.DOWNLOADING) return
+        _state.update { it.copy(appUpdate = it.appUpdate.copy(showModal = false)) }
+    }
+
+    fun startAppUpdateDownload() {
+        val info = _state.value.appUpdate.updateInfo ?: return
+        if (_state.value.appUpdate.phase == AppUpdatePhase.DOWNLOADING) return
+
+        appUpdateDownloadJob?.cancel()
+        appUpdateDownloadJob = viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    appUpdate = it.appUpdate.copy(
+                        phase = AppUpdatePhase.DOWNLOADING,
+                        showModal = true,
+                        downloadPercent = 0,
+                        downloadedBytes = 0L,
+                        totalBytes = info.apkSizeBytes,
+                        speedBytesPerSec = 0L,
+                        errorMessage = null,
+                        needsInstallPermission = false,
+                    )
+                )
+            }
+            try {
+                val appCtx = getApplication<Application>()
+                val apkFile = com.darkboyjyoti.opencode.data.AppUpdateManager.downloadApk(
+                    context = appCtx,
+                    url = info.apkUrl,
+                    expectedSizeBytes = info.apkSizeBytes,
+                    onCallCreated = { call -> appUpdateActiveCall = call },
+                    onProgress = { pct, dl, total, spd ->
+                        _state.update { st ->
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    downloadPercent = pct,
+                                    downloadedBytes = dl,
+                                    totalBytes = total,
+                                    speedBytesPerSec = spd,
+                                )
+                            )
+                        }
+                    },
+                )
+                appUpdateActiveCall = null
+                val canInstall = com.darkboyjyoti.opencode.data.AppUpdateManager.canRequestPackageInstalls(appCtx)
+                _state.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            phase = AppUpdatePhase.READY_TO_INSTALL,
+                            downloadPercent = 100,
+                            downloadedApkPath = apkFile.absolutePath,
+                            needsInstallPermission = !canInstall,
+                            errorMessage = null,
+                        )
+                    )
+                }
+                if (canInstall) {
+                    com.darkboyjyoti.opencode.data.AppUpdateManager.installApk(appCtx, apkFile)
+                }
+            } catch (e: CancellationException) {
+                appUpdateActiveCall = null
+                _state.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            phase = AppUpdatePhase.UPDATE_AVAILABLE,
+                            downloadPercent = 0,
+                            downloadedBytes = 0L,
+                            speedBytesPerSec = 0L,
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                appUpdateActiveCall = null
+                _state.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            phase = AppUpdatePhase.ERROR,
+                            errorMessage = e.message?.take(160) ?: "APK download failed",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelAppUpdateDownload() {
+        runCatching { appUpdateActiveCall?.cancel() }
+        appUpdateActiveCall = null
+        appUpdateDownloadJob?.cancel()
+        appUpdateDownloadJob = null
+        _state.update {
+            it.copy(
+                appUpdate = it.appUpdate.copy(
+                    phase = AppUpdatePhase.UPDATE_AVAILABLE,
+                    downloadPercent = 0,
+                    downloadedBytes = 0L,
+                    speedBytesPerSec = 0L,
+                )
+            )
+        }
+    }
+
+    fun installDownloadedAppUpdate(context: android.content.Context) {
+        val path = _state.value.appUpdate.downloadedApkPath ?: return
+        val file = java.io.File(path)
+        if (!file.exists()) {
+            _state.update {
+                it.copy(
+                    appUpdate = it.appUpdate.copy(
+                        phase = AppUpdatePhase.UPDATE_AVAILABLE,
+                        downloadedApkPath = null,
+                        errorMessage = "Cached APK not found. Please download again.",
+                    )
+                )
+            }
+            return
+        }
+        val canInstall = com.darkboyjyoti.opencode.data.AppUpdateManager.canRequestPackageInstalls(context)
+        if (!canInstall) {
+            _state.update { it.copy(appUpdate = it.appUpdate.copy(needsInstallPermission = true)) }
+            com.darkboyjyoti.opencode.data.AppUpdateManager.openInstallPermissionSettings(context)
+            return
+        }
+        _state.update { it.copy(appUpdate = it.appUpdate.copy(needsInstallPermission = false)) }
+        val launched = com.darkboyjyoti.opencode.data.AppUpdateManager.installApk(context, file)
+        if (!launched) {
+            _state.update { it.copy(toastMessage = "Could not launch package installer") }
+        }
+    }
+
 }

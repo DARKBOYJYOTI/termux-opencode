@@ -95,6 +95,8 @@ data class UserSettings(
     val onlineHeroQuotes: Boolean = true,
     val cleanPreviewCacheOnStartup: Boolean = true,
     val previewCacheMaxAgeMinutes: Int = 30,
+    val autoCheckAppUpdates: Boolean = true,
+    val ignoredAppUpdateVersion: String = "",
 ) {
     val activeServer: ServerProfile?
         get() = servers.find { it.id == activeServerId } ?: servers.firstOrNull()
@@ -132,6 +134,8 @@ class AppPrefs(private val context: Context) {
         val ONLINE_HERO_QUOTES = booleanPreferencesKey("online_hero_quotes")
         val CLEAN_PREVIEW_CACHE_ON_STARTUP = booleanPreferencesKey("clean_preview_cache_on_startup")
         val PREVIEW_CACHE_MAX_AGE_MINUTES = intPreferencesKey("preview_cache_max_age_minutes")
+        val AUTO_CHECK_APP_UPDATES = booleanPreferencesKey("auto_check_app_updates")
+        val IGNORED_APP_UPDATE_VERSION = stringPreferencesKey("ignored_app_update_version")
     }
 
     private fun resolveServers(p: Preferences): Triple<List<ServerProfile>, String, String> {
@@ -227,6 +231,8 @@ class AppPrefs(private val context: Context) {
             onlineHeroQuotes = p[Keys.ONLINE_HERO_QUOTES] ?: true,
             cleanPreviewCacheOnStartup = p[Keys.CLEAN_PREVIEW_CACHE_ON_STARTUP] ?: true,
             previewCacheMaxAgeMinutes = p[Keys.PREVIEW_CACHE_MAX_AGE_MINUTES] ?: 30,
+            autoCheckAppUpdates = p[Keys.AUTO_CHECK_APP_UPDATES] ?: true,
+            ignoredAppUpdateVersion = p[Keys.IGNORED_APP_UPDATE_VERSION] ?: "",
         )
     }
 
@@ -398,6 +404,8 @@ class AppPrefs(private val context: Context) {
     suspend fun setOnlineHeroQuotes(enabled: Boolean) = context.dataStore.edit { it[Keys.ONLINE_HERO_QUOTES] = enabled }
     suspend fun setCleanPreviewCacheOnStartup(enabled: Boolean) = context.dataStore.edit { it[Keys.CLEAN_PREVIEW_CACHE_ON_STARTUP] = enabled }
     suspend fun setPreviewCacheMaxAgeMinutes(minutes: Int) = context.dataStore.edit { it[Keys.PREVIEW_CACHE_MAX_AGE_MINUTES] = minutes.coerceAtLeast(0) }
+    suspend fun setAutoCheckAppUpdates(enabled: Boolean) = context.dataStore.edit { it[Keys.AUTO_CHECK_APP_UPDATES] = enabled }
+    suspend fun setIgnoredAppUpdateVersion(version: String) = context.dataStore.edit { it[Keys.IGNORED_APP_UPDATE_VERSION] = version.trim() }
 
     suspend fun togglePinSession(sessionId: String) {
         context.dataStore.edit { p ->
