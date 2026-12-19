@@ -1311,16 +1311,21 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
+                                val wakeRowEnabled = state.settings.keepAliveEnabled
                                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                     Text(
                                         text = "CPU & Wi-Fi WakeLock",
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.onSurface,
+                                        color = if (wakeRowEnabled) colors.onSurface else colors.onSurface.copy(alpha = 0.45f),
                                     )
                                     Text(
                                         text = if (wakeHeld) "Active — prevents sleep when minimized" else "Keep chat streams, bridge & scheduler awake",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (wakeHeld) EmeraldOk else colors.onSurfaceVariant,
+                                        color = when {
+                                            !wakeRowEnabled -> colors.onSurfaceVariant.copy(alpha = 0.45f)
+                                            wakeHeld -> EmeraldOk
+                                            else -> colors.onSurfaceVariant
+                                        },
                                     )
                                 }
                                 Switch(
@@ -1389,16 +1394,17 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
+                                val termOnlyEnabled = !state.settings.keepScreenOnWholeApp
                                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                     Text(
                                         text = "Terminal Only",
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.onSurface,
+                                        color = if (termOnlyEnabled) colors.onSurface else colors.onSurface.copy(alpha = 0.45f),
                                     )
                                     Text(
                                         text = "Prevent screen sleep while the Terminal tab is open",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant,
+                                        color = if (termOnlyEnabled) colors.onSurfaceVariant else colors.onSurfaceVariant.copy(alpha = 0.45f),
                                     )
                                 }
                                 Switch(
