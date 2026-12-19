@@ -167,6 +167,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
@@ -288,20 +289,72 @@ fun ChatScreen(
     }
     val isKeyboardOpenState = androidx.compose.runtime.rememberUpdatedState(isKeyboardOpen)
 
-    // Clear composer focus when the user explicitly dismisses the keyboard while the app is
-    // foreground & window-focused, so minimizing with keyboard closed never re-opens it on resume.
-    // Leaving the app while keyboard is open skips clearFocus() so resume restores it (Claude UX).
+    // Track composer focus & app lifecycle to prevent zombie-keyboard / lost-focus on minimize->resume.
+    // 1) Never clear focus during minimize or within 600ms of resume.
+    // 2) On resume, if user was typing before pause, cleanly re-bind BasicTextField InputConnection
+    //    so the cursor is active and typing works immediately (fixes Compose TextFieldState resume bug).
+    // 3) If user explicitly dismissed the keyboard in foreground, clear focus so later resume stays closed.
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
+    var isComposerFocused by remember { mutableStateOf(false) }
+    val isComposerFocusedState = androidx.compose.runtime.rememberUpdatedState(isComposerFocused)
+    var isAppResumed by remember { mutableStateOf(true) }
+    var wasTypingBeforePause by remember { mutableStateOf(false) }
+    var lastResumeElapsedMs by remember { mutableStateOf(0L) }
+    var resumeCounter by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
+                    isAppResumed = false
+                    wasTypingBeforePause = isComposerFocusedState.value || isKeyboardOpenState.value
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    isAppResumed = true
+                    lastResumeElapsedMs = android.os.SystemClock.elapsedRealtime()
+                    resumeCounter++
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(resumeCounter, windowInfo.isWindowFocused) {
+        if (resumeCounter > 0 && windowInfo.isWindowFocused && isAppResumed) {
+            if (wasTypingBeforePause) {
+                wasTypingBeforePause = false
+                delay(80)
+                if (isAppResumed && windowInfo.isWindowFocused) {
+                    runCatching {
+                        focusManager.clearFocus(force = true)
+                        delay(40)
+                        composerFocusRequester.requestFocus()
+                        keyboardController?.show()
+                    }
+                }
+            } else if (isKeyboardOpenState.value && !isComposerFocusedState.value) {
+                // Guard against OS restoring a stale keyboard without an active text field
+                delay(120)
+                if (isAppResumed && windowInfo.isWindowFocused && isKeyboardOpenState.value && !isComposerFocusedState.value) {
+                    keyboardController?.hide()
+                }
+            }
+        }
+    }
+
     var wasKeyboardOpen by remember { mutableStateOf(false) }
     LaunchedEffect(isKeyboardOpen) {
         if (isKeyboardOpen) {
             wasKeyboardOpen = true
         } else if (wasKeyboardOpen) {
             wasKeyboardOpen = false
-            delay(120)
-            val isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
-            if (isResumed && windowInfo.isWindowFocused && !isKeyboardOpenState.value) {
+            delay(220)
+            val sinceResume = android.os.SystemClock.elapsedRealtime() - lastResumeElapsedMs
+            val isResumed = isAppResumed && lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+            if (isResumed && windowInfo.isWindowFocused && !isKeyboardOpenState.value && sinceResume > 600L) {
                 focusManager.clearFocus()
             }
         }
@@ -2656,6 +2709,7 @@ fun ChatScreen(
                                 .fillMaxWidth()
                                 .heightIn(min = 38.dp)
                                 .focusRequester(composerFocusRequester)
+                                .onFocusChanged { isComposerFocused = it.isFocused }
                                 .contentReceiver(receiveContentListener),
                             decorator = { inner ->
                                 Box(modifier = Modifier.fillMaxWidth()) {
