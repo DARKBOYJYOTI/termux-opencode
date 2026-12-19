@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -451,6 +453,46 @@ internal fun MarkdownLazyBlock(
 }
 
 @Composable
+internal fun MarkdownBlockGroup(
+    blocks: List<MdBlock>,
+    modifier: Modifier = Modifier,
+    selectable: Boolean = true,
+    onSelectionFocusChanged: ((Boolean) -> Unit)? = null,
+) {
+    if (selectable) {
+        SelectionContainer(
+            modifier = modifier
+                .fillMaxWidth()
+                .onFocusChanged { focusState ->
+                    onSelectionFocusChanged?.invoke(focusState.hasFocus)
+                },
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                blocks.forEachIndexed { idx, block ->
+                    key(idx) {
+                        MarkdownBlockItem(block = block)
+                    }
+                }
+            }
+        }
+    } else {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            blocks.forEachIndexed { idx, block ->
+                key(idx) {
+                    MarkdownBlockItem(block = block)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun MarkdownText(
     markdown: String,
     modifier: Modifier = Modifier,
@@ -642,6 +684,7 @@ private fun MarkdownBlockItem(block: MdBlock) {
                                 .background(colors.background)
                                 .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
                         ) {
+                            DisableSelection {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -680,6 +723,7 @@ private fun MarkdownBlockItem(block: MdBlock) {
                                     )
                                 }
                             }
+                            }
                             Text(
                                 text = highlighted,
                                 softWrap = false,
@@ -696,19 +740,21 @@ private fun MarkdownBlockItem(block: MdBlock) {
                             )
                             if (isCollapsible) {
                                 HorizontalDivider(color = colors.outline.copy(alpha = 0.5f), thickness = 1.dp)
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { expanded = !expanded }
-                                        .padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = if (expanded) "Collapse code" else "Show all ${codeLines.size} lines",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Medium,
-                                        color = colors.primary,
-                                    )
+                                DisableSelection {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { expanded = !expanded }
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = if (expanded) "Collapse code" else "Show all ${codeLines.size} lines",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.primary,
+                                        )
+                                    }
                                 }
                             }
                         }
