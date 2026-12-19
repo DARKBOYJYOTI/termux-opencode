@@ -4163,8 +4163,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeEditor() {
         _state.update { st ->
+            val targetScreen = when {
+                st.showChatFilesModal -> AppScreen.CHAT
+                st.previousScreen != AppScreen.EDITOR -> st.previousScreen
+                else -> AppScreen.FOLDERS
+            }
             st.copy(
-                screen = AppScreen.FOLDERS,
+                screen = targetScreen,
                 editorFile = EditorFileState(),
             )
         }
@@ -4201,7 +4206,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _state.update { st ->
                             st.copy(
                                 screen = AppScreen.EDITOR,
-                                previousScreen = AppScreen.FOLDERS,
+                                previousScreen = st.screen,
                                 editorFile = EditorFileState(
                                     path = targetPath,
                                     fileName = cleanName,

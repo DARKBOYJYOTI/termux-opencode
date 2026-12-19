@@ -3003,14 +3003,14 @@ fun FolderPickerScreen(
                         .padding(
                             start = 16.dp,
                             end = 16.dp,
-                            top = if (showRecents && state.projects.isNotEmpty()) 4.dp else 8.dp,
+                            top = if (!isModal && showRecents && state.projects.isNotEmpty()) 4.dp else 8.dp,
                             bottom = 5.dp,
                         ),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
                             text = "BROWSE",
@@ -3022,19 +3022,22 @@ fun FolderPickerScreen(
                         // Inline Search toggle button (filters current folder by name or .ext)
                         val searchActive = showBrowseSearch || trimmedBrowseQuery.isNotEmpty()
                         Surface(
-                            onClick = {
-                                if (showBrowseSearch) {
-                                    browseSearchQuery = ""
-                                    showBrowseSearch = false
-                                } else {
-                                    showBrowseSearch = true
-                                }
-                            },
                             shape = RoundedCornerShape(8.dp),
                             color = if (searchActive) colors.primaryContainer else colors.surfaceVariant,
+                            modifier = Modifier
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    if (showBrowseSearch) {
+                                        browseSearchQuery = ""
+                                        showBrowseSearch = false
+                                    } else {
+                                        showBrowseSearch = true
+                                    }
+                                },
                         ) {
                             Box(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
@@ -3047,12 +3050,15 @@ fun FolderPickerScreen(
                         }
                         // Refresh directory button (with "Refreshed" toast)
                         Surface(
-                            onClick = { vm.browseFolder(currentPath, showRefreshedToast = true) },
                             shape = RoundedCornerShape(8.dp),
                             color = colors.surfaceVariant,
+                            modifier = Modifier
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { vm.browseFolder(currentPath, showRefreshedToast = true) },
                         ) {
                             Box(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (state.isRefreshingFolder) {
@@ -3078,12 +3084,15 @@ fun FolderPickerScreen(
                             else -> "Name"
                         }
                         Surface(
-                            onClick = { showSortModal = true },
                             shape = RoundedCornerShape(8.dp),
                             color = if (sortField != "name" || !sortAscending) colors.primaryContainer else colors.surfaceVariant,
+                            modifier = Modifier
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showSortModal = true },
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
@@ -3276,7 +3285,7 @@ fun FolderPickerScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .nestedScroll(nestedScrollConnection),
+                        .then(if (isModal) Modifier else Modifier.nestedScroll(nestedScrollConnection)),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
