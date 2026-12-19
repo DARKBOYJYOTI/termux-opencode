@@ -56,6 +56,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -1286,14 +1287,29 @@ fun ChatScreen(
                                         } else {
                                             val growPx = -shrinkPx
                                             if (imePushedUpPx > 0) {
-                                                val pullBack = minOf(growPx, imePushedUpPx)
-                                                if (pullBack > 0) {
-                                                    isImeCompensating = true
-                                                    try {
-                                                        listState.scrollBy(-pullBack.toFloat())
-                                                        imePushedUpPx = (imePushedUpPx - pullBack).coerceAtLeast(0)
-                                                    } finally {
-                                                        isImeCompensating = false
+                                                // When LazyColumn is already pinned at the bottom, Compose's measure
+                                                // pass has ALREADY clamped/pulled the list back by growPx as the
+                                                // viewport expanded. Calling scrollBy(-pullBack) here would double-pull
+                                                // and push the latest reply underneath the composer!
+                                                val layoutInfo = listState.layoutInfo
+                                                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
+                                                val isAtOrNearBottom = !listState.canScrollForward || (
+                                                    lastVisible != null &&
+                                                        lastVisible.index >= layoutInfo.totalItemsCount - 1 &&
+                                                        (lastVisible.offset + lastVisible.size) <= (layoutInfo.viewportEndOffset + 8)
+                                                    )
+                                                if (isAtOrNearBottom) {
+                                                    imePushedUpPx = (imePushedUpPx - growPx).coerceAtLeast(0)
+                                                } else {
+                                                    val pullBack = minOf(growPx, imePushedUpPx)
+                                                    if (pullBack > 0) {
+                                                        isImeCompensating = true
+                                                        try {
+                                                            listState.scrollBy(-pullBack.toFloat())
+                                                            imePushedUpPx = (imePushedUpPx - pullBack).coerceAtLeast(0)
+                                                        } finally {
+                                                            isImeCompensating = false
+                                                        }
                                                     }
                                                 }
                                             } else if (curImePx == 0) {
@@ -3147,6 +3163,61 @@ fun ChatScreen(
                         }
                     }
                 }
+                }
+            }
+        }
+    }
+
+    if (state.showChatFilesModal) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { vm.closeChatFilesModal() },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+                dismissOnClickOutside = true,
+            ),
+        ) {
+            ConfigureEdgeToEdgeDialogWindow()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { vm.closeChatFilesModal() },
+                    )
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = colors.surface,
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .fillMaxWidth(0.95f)
+                        .fillMaxHeight(0.86f)
+                        .border(1.dp, colors.outline, RoundedCornerShape(24.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        ),
+                ) {
+                    FolderPickerScreen(
+                        state = state,
+                        vm = vm,
+                        isModal = true,
+                        onDismissModal = { vm.closeChatFilesModal() },
+                        onAttachFileToChat = { relPath ->
+                            val token = if (relPath.contains(" ")) "@\"$relPath\" " else "@$relPath "
+                            val cur = textFieldState.text.toString()
+                            val sep = if (cur.isNotEmpty() && !cur.endsWith(" ") && !cur.endsWith("\n")) " " else ""
+                            textFieldState.setTextAndPlaceCursorAtEnd(cur + sep + token)
+                            vm.closeChatFilesModal()
+                        },
+                    )
                 }
             }
         }

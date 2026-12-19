@@ -2033,7 +2033,13 @@ fun DiffViewerSheet(state: AppUiState, vm: MainViewModel) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
+fun FolderPickerScreen(
+    state: AppUiState,
+    vm: MainViewModel,
+    isModal: Boolean = false,
+    onDismissModal: (() -> Unit)? = null,
+    onAttachFileToChat: ((String) -> Unit)? = null,
+) {
     val colors = MaterialTheme.colorScheme
     val parentKeyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -2215,34 +2221,57 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.background)
-            .statusBarsPadding(),
+            .background(if (isModal) colors.surface else colors.background)
+            .then(if (isModal) Modifier else Modifier.statusBarsPadding()),
     ) {
-        // Clean Top Header: Workspaces + New (File / Folder) + Path
+        // Clean Top Header: Workspaces (or Current Directory Modal) + New (File / Folder) + Path/Close
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(
+                    horizontal = 14.dp,
+                    vertical = if (isModal) 10.dp else 6.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            CircularChromeButton(onClick = { vm.closeFolderPicker() }) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back",
-                    tint = colors.onSurface,
-                    modifier = Modifier.size(20.dp),
+            if (!isModal) {
+                CircularChromeButton(onClick = { vm.closeFolderPicker() }) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        tint = colors.onSurface,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Text(
+                    text = "Workspaces",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+            } else {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = currentFolderName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = shortenHomePath(currentPath),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            Text(
-                text = "Workspaces",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
             Box {
                 Surface(
                     onClick = { showNewMenu = true },
@@ -2295,17 +2324,37 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                     )
                 }
             }
-            Surface(
-                onClick = { showPathInput = !showPathInput },
-                shape = RoundedCornerShape(10.dp),
-                color = if (showPathInput) colors.primaryContainer else colors.surfaceVariant,
-            ) {
-                Text(
-                    text = if (showPathInput) "Hide" else "Path",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (showPathInput) colors.primary else colors.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                )
+            if (!isModal) {
+                Surface(
+                    onClick = { showPathInput = !showPathInput },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (showPathInput) colors.primaryContainer else colors.surfaceVariant,
+                ) {
+                    Text(
+                        text = if (showPathInput) "Hide" else "Path",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (showPathInput) colors.primary else colors.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            } else {
+                Surface(
+                    onClick = { onDismissModal?.invoke() },
+                    shape = CircleShape,
+                    color = colors.surfaceVariant,
+                ) {
+                    Box(
+                        modifier = Modifier.size(32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close file manager",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -2777,9 +2826,12 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
         }
 
         // Main Surface with list + sticky bottom Open bar
+        if (isModal) {
+            HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
+        }
         Surface(
             color = colors.surface,
-            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+            shape = if (isModal) RoundedCornerShape(0.dp) else RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
@@ -2787,8 +2839,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .imePadding()
-                    .navigationBarsPadding(),
+                    .then(if (isModal) Modifier else Modifier.imePadding().navigationBarsPadding()),
             ) {
                 androidx.compose.animation.AnimatedVisibility(visible = showPathInput) {
                     Row(
@@ -2866,7 +2917,7 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
 
                 // Smartly animated collapsible RECENT section (hides on scroll down, returns on scroll up)
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = showRecents && state.projects.isNotEmpty(),
+                    visible = !isModal && showRecents && state.projects.isNotEmpty(),
                     enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
                     exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(140)),
                 ) {
@@ -3496,6 +3547,23 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                                             containerColor = colors.surfaceVariant,
                                             modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
                                         ) {
+                                            if (onAttachFileToChat != null) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Insert @path in Chat", style = MaterialTheme.typography.bodyMedium, color = colors.primary, fontWeight = FontWeight.Medium) },
+                                                    leadingIcon = { Icon(Icons.Rounded.Add, null, tint = colors.primary, modifier = Modifier.size(18.dp)) },
+                                                    onClick = {
+                                                        menuExpandedPath = null
+                                                        val base = state.activeWorkingDir.trim().trimEnd('/', '\\')
+                                                        val rel = if (base.isNotBlank() && full.startsWith(base) && full.length > base.length && (full[base.length] == '/' || full[base.length] == '\\')) {
+                                                            full.substring(base.length + 1)
+                                                        } else {
+                                                            full
+                                                        }
+                                                        onAttachFileToChat(rel)
+                                                    },
+                                                )
+                                                HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 2.dp))
+                                            }
                                             DropdownMenuItem(
                                                 text = { Text("Open / Edit", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
                                                 leadingIcon = { Icon(Icons.Rounded.EditNote, null, tint = colors.primary, modifier = Modifier.size(18.dp)) },
@@ -3556,40 +3624,42 @@ fun FolderPickerScreen(state: AppUiState, vm: MainViewModel) {
                     }
                 }
 
-                // Sticky Bottom Open Bar
-                HorizontalDivider(color = colors.outline)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.surface)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = currentFolderName,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = shortenHomePath(currentPath),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Button(
-                        onClick = { vm.openFolder(currentPath) },
-                        enabled = currentPath.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
-                        shape = RoundedCornerShape(12.dp),
+                // Sticky Bottom Open Bar (full-screen workspace switcher only)
+                if (!isModal) {
+                    HorizontalDivider(color = colors.outline)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surface)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text("Open", maxLines = 1)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = currentFolderName,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = shortenHomePath(currentPath),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Button(
+                            onClick = { vm.openFolder(currentPath) },
+                            enabled = currentPath.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text("Open", maxLines = 1)
+                        }
                     }
                 }
             }
