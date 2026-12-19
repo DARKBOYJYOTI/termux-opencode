@@ -1479,7 +1479,6 @@ fun ChatScreen(
                                                         { vm.submitInput(lastUserPromptForTurn) }
                                                     } else null,
                                                 )
-                                                }
                                             }
                                             is ChatListRow.AssistantHeader -> {
                                                 DisableSelection {
@@ -1553,6 +1552,7 @@ fun ChatScreen(
                                                         { vm.submitInput(lastUserPromptForTurn) }
                                                     } else null,
                                                 )
+                                                }
                                             }
                                         }
                                     }
