@@ -112,7 +112,7 @@ and stays up, no `libm.so.6` / SIGSYS errors.
   launch (function ends `return 0`; the file runs under `set -euo pipefail`).
 - `install.sh` never touches shell config, never adds aliases, never contacts
   the official channel. It runs `pkg update`, ensures `curl` +
-  `ca-certificates`, verifies SHA-256 (aborts on mismatch), removes legacy
+  `ca-certificates` + `coreutils`, verifies SHA-256 (aborts on mismatch), removes legacy
   `opencode1` and the stale `hope2333-bootstrap` apt source, then installs.
 - Like upstream `upgrade`, it stops early with "already on … — nothing to
   do" when the requested version is already installed; `--reinstall` forces
@@ -212,6 +212,7 @@ On-device acceptance for every release candidate:
 
 | Symptom | Root cause | Fix |
 | --- | --- | --- |
+| `sleep`: `libcrypto.so.3` not found during upgrade | Older coreutils can lose its library while packages change | Run pkg in the foreground without a spinner. Wait for package operations to finish, check `dpkg --audit`, then retry with the current installer. |
 | `Could not detect the installation method` | In-process update from the TUI (blocked by design) | Use `opencode upgrade` from the launcher |
 | TUI fails or hangs at start | glibc `libopentui` in bundle (swap skipped) | Re-run the graft step; check slot fit |
 | `No command opencode1 found` for users | Stale `alias opencode="opencode1"` in `~/.bashrc` | Remove the alias line (installer adds none) |

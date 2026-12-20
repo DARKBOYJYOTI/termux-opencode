@@ -27,6 +27,12 @@ The runtime links directly against Android's Bionic `libc.so` and ships a CI-reb
 curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/install.sh | bash
 ```
 
+If an older installer stopped at `sleep: libcrypto.so.3` during an upgrade,
+wait for any package operations to finish and check `dpkg --audit`. Once
+Termux packages are healthy, rerun the command above with `bash -s -- --reinstall`
+in place of `bash` to refresh the bundled installer, even on the same version.
+The installer updates coreutils alongside curl and ca-certificates.
+
 Verify and launch:
 
 ```bash

@@ -101,6 +101,15 @@ die()  { printf '%b✗ Error:%b %s\n' "$C_RED" "$C_OFF" "$1" >&2; exit 1; }
 run_step() {
 	local label="$1"
 	shift
+	# Package transactions can temporarily replace the libraries used by
+	# sleep, date and other coreutils. Wait in the foreground using Bash
+	# alone, keeping stdin isolated and propagating pkg's exact status.
+	if [[ "$1" == pkg ]]; then
+		step "$label"
+		"$@" < /dev/null || return "$?"
+		ok "$label"
+		return 0
+	fi
 	local log_file
 	log_file="$(mktemp "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/termux-opencode-step.XXXXXX")"
 	local t0 rc=0
@@ -117,7 +126,8 @@ run_step() {
 			printf '\r\033[K%b%s%b %s %b(%ds)%b' \
 				"$C_CYAN" "${frames[i]}" "$C_OFF" "$label" "$C_DIM" "$elapsed" "$C_OFF"
 			i=$(( (i + 1) % ${#frames[@]} ))
-			sleep 0.1
+			# Lose the animation, never the child's status or the wait.
+			sleep 0.1 2>/dev/null || break
 		done
 		wait "$pid" || rc=$?
 		now="$(date +%s 2>/dev/null || echo "$t0")"
@@ -210,7 +220,10 @@ case "$(uname -m)" in
 esac
 
 run_step "Updating Termux package lists" pkg update
-run_step "Ensuring required packages (curl, ca-certificates)" pkg install -y curl ca-certificates
+# Upgrade coreutils together with curl so apt resolves the matching OpenSSL
+# packages, including openssl3 on repositories with split compatibility libs.
+run_step "Ensuring required packages (curl, ca-certificates, coreutils)" \
+	pkg install -y curl ca-certificates coreutils
 
 # Drop the stale third-party apt source left by the old upstream installer:
 # it serves no packages and only slows updates. Releases come only from

@@ -137,7 +137,7 @@ Architecture: $ARCH_DEB
 Maintainer: $MAINTAINER
 Section: utils
 Priority: optional
-Depends: curl, ca-certificates
+Depends: curl, ca-certificates, coreutils, openssl3 | openssl (<< 1:4)
 Conflicts: $PKG_CONFLICTS
 Replaces: ${PKG_REPLACES:-opencode1-wrapper-standalone}
 Provides: $PKG_PROVIDES
