@@ -26,10 +26,10 @@ import kotlinx.coroutines.flow.asStateFlow
 class TermuxKeepAliveService : Service() {
 
     companion object {
-        const val ACTION_START = "com.opencode.termux.KEEPALIVE_START"
-        const val ACTION_STOP = "com.opencode.termux.KEEPALIVE_STOP"
-        const val ACTION_SET_WAKELOCK = "com.opencode.termux.KEEPALIVE_SET_WAKELOCK"
-        const val ACTION_TOGGLE_WAKELOCK = "com.opencode.termux.KEEPALIVE_TOGGLE_WAKELOCK"
+        const val ACTION_START = "com.dbj.oc.termux.KEEPALIVE_START"
+        const val ACTION_STOP = "com.dbj.oc.termux.KEEPALIVE_STOP"
+        const val ACTION_SET_WAKELOCK = "com.dbj.oc.termux.KEEPALIVE_SET_WAKELOCK"
+        const val ACTION_TOGGLE_WAKELOCK = "com.dbj.oc.termux.KEEPALIVE_TOGGLE_WAKELOCK"
         const val EXTRA_WAKELOCK = "wake_lock"
 
         const val CHANNEL_ID = "opencode_termux_keepalive_v1"
