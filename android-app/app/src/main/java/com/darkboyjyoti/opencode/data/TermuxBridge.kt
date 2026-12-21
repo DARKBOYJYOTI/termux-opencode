@@ -2,6 +2,7 @@ package com.darkboyjyoti.opencode.data
 
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import com.darkboyjyoti.opencode.BuildConfig
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -34,8 +35,8 @@ object TermuxBridge {
     private const val EXTRA_PENDING_INTENT = "com.termux.RUN_COMMAND_PENDING_INTENT"
 
     private const val BASH_PATH = "/data/data/com.termux/files/usr/bin/bash"
-    const val ALLOW_EXTERNAL_CMD =
-        "mkdir -p ~/.termux && touch ~/.termux/termux.properties && (grep -qE '^[[:space:]]*allow-external-apps[[:space:]]*=[[:space:]]*true([[:space:]]*#.*)?$' ~/.termux/termux.properties || (grep -qE '^[[:space:]]*#?[[:space:]]*allow-external-apps[[:space:]]*=' ~/.termux/termux.properties && sed -i -E 's/^[[:space:]]*#?[[:space:]]*allow-external-apps[[:space:]]*=.*/allow-external-apps = true/' ~/.termux/termux.properties || printf '\\nallow-external-apps = true\\n' >> ~/.termux/termux.properties)) && termux-reload-settings && echo 'External apps enabled! Returning to OpenCode...' && (am start --user 0 -n com.darkboyjyoti.opencode/.MainActivity >/dev/null 2>&1 || true)"
+    val ALLOW_EXTERNAL_CMD: String =
+        "mkdir -p ~/.termux && touch ~/.termux/termux.properties && (grep -qE '^[[:space:]]*allow-external-apps[[:space:]]*=[[:space:]]*true([[:space:]]*#.*)?$' ~/.termux/termux.properties || (grep -qE '^[[:space:]]*#?[[:space:]]*allow-external-apps[[:space:]]*=' ~/.termux/termux.properties && sed -i -E 's/^[[:space:]]*#?[[:space:]]*allow-external-apps[[:space:]]*=.*/allow-external-apps = true/' ~/.termux/termux.properties || printf '\\nallow-external-apps = true\\n' >> ~/.termux/termux.properties)) && termux-reload-settings && echo 'External apps enabled! Returning to OpenCode Termux...' && (am start --user 0 -n ${BuildConfig.APPLICATION_ID}/com.darkboyjyoti.opencode.MainActivity >/dev/null 2>&1 || true)"
 
     fun isTermuxInstalled(context: Context): Boolean {
         return try {
@@ -75,7 +76,7 @@ object TermuxBridge {
         checkOpenCodeStatus(context).status
 
     suspend fun checkOpenCodeStatus(context: Context): TermuxCheckInfo {
-        val action = "com.darkboyjyoti.opencode.TERMUX_CHECK_${System.currentTimeMillis()}"
+        val action = "${BuildConfig.APPLICATION_ID}.TERMUX_CHECK_${System.currentTimeMillis()}"
         val appCtx = context.applicationContext
         val result = withTimeoutOrNull(7000L) {
             suspendCancellableCoroutine<TermuxCheckInfo> { cont ->
@@ -205,7 +206,7 @@ object TermuxBridge {
                 VER=${'$'}(opencode --version 2>/dev/null | head -n 1)
                 _oc_bar 100 "OpenCode ready (${'$'}VER)! Returning to app..."
                 sleep 1.2
-                am start --user 0 -n com.darkboyjyoti.opencode/.MainActivity >/dev/null 2>&1 || true
+                am start --user 0 -n ${BuildConfig.APPLICATION_ID}/com.darkboyjyoti.opencode.MainActivity >/dev/null 2>&1 || true
               else
                 printf '\n\033[1;31mOpenCode binary not found after install.\033[0m\n'
                 read -rp 'Press Enter to close...' _

@@ -711,7 +711,7 @@ fun OnboardingWizardModal(
                                         .fillMaxWidth()
                                         .height(50.dp),
                                 ) {
-                                    Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
                                     Text("Copy Command & Open Termux", fontWeight = FontWeight.SemiBold)
                                 }

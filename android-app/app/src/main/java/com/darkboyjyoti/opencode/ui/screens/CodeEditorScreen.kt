@@ -2125,6 +2125,7 @@ fun CodeEditorScreen(state: AppUiState, vm: MainViewModel) {
                         TextButton(
                             onClick = {
                                 runCatching {
+                                    @Suppress("DEPRECATION")
                                     editorRef?.searcher?.replaceThis(replaceQuery)
                                     liveContent = editorRef?.text?.toString() ?: liveContent
                                 }

@@ -1093,7 +1093,7 @@ fun SessionDrawerRow(
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.CallSplit,
+                            imageVector = Icons.AutoMirrored.Rounded.CallSplit,
                             contentDescription = null,
                             tint = colors.primary,
                             modifier = Modifier.size(11.dp),
@@ -1231,6 +1231,7 @@ internal fun ConfigureEdgeToEdgeDialogWindow(dimAmount: Float = 0.55f) {
             window.navigationBarColor = android.graphics.Color.TRANSPARENT
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                 window.isNavigationBarContrastEnforced = false
+                @Suppress("DEPRECATION")
                 window.isStatusBarContrastEnforced = false
             }
             val attrs = window.attributes
@@ -2305,7 +2306,7 @@ fun FolderPickerScreen(
                 ) {
                     DropdownMenuItem(
                         text = { Text("New File", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
-                        leadingIcon = { Icon(Icons.Rounded.NoteAdd, null, tint = colors.primary, modifier = Modifier.size(18.dp)) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.NoteAdd, null, tint = colors.primary, modifier = Modifier.size(18.dp)) },
                         onClick = {
                             showNewMenu = false
                             newFileName = ""
@@ -3583,7 +3584,7 @@ fun FolderPickerScreen(
                                             )
                                             DropdownMenuItem(
                                                 text = { Text("Open with...", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
-                                                leadingIcon = { Icon(Icons.Rounded.OpenInNew, null, tint = colors.onSurface, modifier = Modifier.size(18.dp)) },
+                                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, tint = colors.onSurface, modifier = Modifier.size(18.dp)) },
                                                 onClick = {
                                                     menuExpandedPath = null
                                                     vm.openFileInBrowser(full, label, forceExternal = true, share = false)

@@ -1712,7 +1712,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
-                if (isCurrent && currentId != null) {
+                if (isCurrent) {
                     fallbackPollJob?.cancel()
                     scheduleMessageRefresh(currentId, clearStreamAfterLoad = true, markIdleAfterLoad = true)
                 }
@@ -4491,7 +4491,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val rawCfg = runCatching { api.getConfigRaw(effectiveDir()) }.getOrNull().orEmpty()
                 if (rawCfg.isNotBlank()) {
                     val jsonEl = runCatching {
-                        kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.parseToJsonElement(rawCfg)
+                        draftJson.parseToJsonElement(rawCfg)
                     }.getOrNull()
                     val obj = (jsonEl as? kotlinx.serialization.json.JsonObject)?.let { root ->
                         (root["data"] as? kotlinx.serialization.json.JsonObject) ?: root

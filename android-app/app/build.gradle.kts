@@ -10,7 +10,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.darkboyjyoti.opencode"
+        applicationId = "com.opencode.termux"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
