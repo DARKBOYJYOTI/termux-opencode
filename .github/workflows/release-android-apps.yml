@@ -1,0 +1,205 @@
+name: Release Android Apps (OpenCode Termux & Standalone)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release semver without leading v (e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
+      version_code:
+        description: "Monotonic Android versionCode integer (e.g. 1, 2, 3)"
+        required: true
+        default: "1"
+      prerelease:
+        description: "Mark as pre-release"
+        type: boolean
+        default: false
+      release_notes:
+        description: "Optional changelog notes"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-variant:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - variant: termux
+            branch: android-app
+            apk_prefix: OpenCode-Termux
+            fetch_proot: false
+          - variant: standalone
+            branch: android-standalone
+            apk_prefix: OpenCode-Standalone
+            fetch_proot: true
+    steps:
+      - name: Checkout ${{ matrix.branch }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+
+      - name: Fetch Google Sans Flex & JetBrains Mono fonts
+        run: |
+          mkdir -p android-app/app/src/main/res/font
+          curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/googlesansflex/GoogleSansFlex%5BROND%2Copsz%2Cslnt%2Cwdth%2Cwght%5D.ttf" \
+            -o android-app/app/src/main/res/font/google_sans_flex_variable.ttf
+          curl -fsSL "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/fonts/ttf/JetBrainsMono-Regular.ttf" \
+            -o android-app/app/src/main/res/font/jetbrains_mono_regular.ttf
+          curl -fsSL "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/fonts/ttf/JetBrainsMono-Medium.ttf" \
+            -o android-app/app/src/main/res/font/jetbrains_mono_medium.ttf
+          curl -fsSL "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/fonts/ttf/JetBrainsMono-SemiBold.ttf" \
+            -o android-app/app/src/main/res/font/jetbrains_mono_semibold.ttf
+          curl -fsSL "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/fonts/ttf/JetBrainsMono-Bold.ttf" \
+            -o android-app/app/src/main/res/font/jetbrains_mono_bold.ttf
+
+      - name: Fetch & patch embedded proot runtime (arm64-v8a)
+        if: matrix.fetch_proot == true
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq patchelf binutils
+          python3 - << 'PYEOF'
+          import gzip, os, shutil, subprocess, tempfile, urllib.request
+
+          REPO = "https://packages-cf.termux.dev/apt/termux-main"
+          IDX = f"{REPO}/dists/stable/main/binary-aarch64/Packages.gz"
+          req = urllib.request.Request(IDX, headers={"User-Agent": "Termux-APT"})
+          raw = gzip.decompress(urllib.request.urlopen(req, timeout=30).read()).decode("utf-8", "ignore")
+
+          pkgs = {}
+          for block in raw.split("\n\n"):
+              meta = dict(l.split(": ", 1) for l in block.splitlines() if ": " in l)
+              p = meta.get("Package")
+              if p in ("proot", "libtalloc", "libandroid-shmem") and "Filename" in meta:
+                  pkgs[p] = meta["Filename"]
+
+          assert len(pkgs) == 3, f"Missing packages: {pkgs}"
+          out_dir = "android-app/app/src/main/jniLibs/arm64-v8a"
+          os.makedirs(out_dir, exist_ok=True)
+
+          with tempfile.TemporaryDirectory() as tmp:
+              for name, rel in pkgs.items():
+                  deb = os.path.join(tmp, f"{name}.deb")
+                  url = f"{REPO}/{rel}"
+                  with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Termux-APT"}), timeout=60) as r, open(deb, "wb") as f:
+                      shutil.copyfileobj(r, f)
+                  ext = os.path.join(tmp, name)
+                  os.makedirs(ext, exist_ok=True)
+                  subprocess.check_call(["dpkg-deb", "-x", deb, ext])
+
+              usr_proot = os.path.join(tmp, "proot/data/data/com.termux/files/usr")
+              usr_talloc = os.path.join(tmp, "libtalloc/data/data/com.termux/files/usr")
+              usr_shmem = os.path.join(tmp, "libandroid-shmem/data/data/com.termux/files/usr")
+
+              shutil.copy2(os.path.join(usr_proot, "bin/proot"), os.path.join(out_dir, "libproot.so"))
+              shutil.copy2(os.path.join(usr_proot, "libexec/proot/loader"), os.path.join(out_dir, "libproot_loader.so"))
+              shutil.copy2(os.path.realpath(os.path.join(usr_talloc, "lib/libtalloc.so.2")), os.path.join(out_dir, "libtalloc.so"))
+              shutil.copy2(os.path.realpath(os.path.join(usr_shmem, "lib/libandroid-shmem.so")), os.path.join(out_dir, "libandroid-shmem.so"))
+
+              subprocess.check_call(["patchelf", "--set-soname", "libtalloc.so", os.path.join(out_dir, "libtalloc.so")])
+              subprocess.check_call(["patchelf", "--set-rpath", "$ORIGIN", os.path.join(out_dir, "libtalloc.so")])
+              subprocess.check_call(["patchelf", "--set-rpath", "$ORIGIN", os.path.join(out_dir, "libandroid-shmem.so")])
+              subprocess.check_call(["patchelf", "--replace-needed", "libtalloc.so.2", "libtalloc.so", os.path.join(out_dir, "libproot.so")])
+              subprocess.check_call(["patchelf", "--set-rpath", "$ORIGIN", os.path.join(out_dir, "libproot.so")])
+
+              for fn in sorted(os.listdir(out_dir)):
+                  os.chmod(os.path.join(out_dir, fn), 0o755)
+          PYEOF
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Decode Release Keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "ERROR: ANDROID_KEYSTORE_BASE64 secret is required for releases." >&2
+            exit 1
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      - name: Lint & Build Signed Release APK
+        working-directory: android-app
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          gradle lintDebug assembleRelease \
+            -PappVersionName="${{ inputs.version }}" \
+            -PappVersionCode="${{ inputs.version_code }}" \
+            --no-daemon --stacktrace
+
+      - name: Stage Named Release APK
+        run: |
+          mkdir -p release-assets
+          cp android-app/app/build/outputs/apk/release/app-release.apk \
+            "release-assets/${{ matrix.apk_prefix }}-v${{ inputs.version }}.apk"
+
+      - name: Upload Release Asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-apk-${{ matrix.variant }}
+          path: release-assets/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    needs: build-variant
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download Built APKs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-apk-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA-256 Checksums
+        working-directory: release-assets
+        run: |
+          sha256sum *.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="android-v${{ inputs.version }}"
+          TITLE="OpenCode Android v${{ inputs.version }} (Termux & Standalone)"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          cat << 'NOTES' | sed 's/^          //' > "$NOTES_FILE"
+          ## OpenCode Android v${{ inputs.version }}
+
+          | Edition | Package ID | APK |
+          | --- | --- | --- |
+          | **OpenCode Termux** | `com.dbj.oc.termux` | `OpenCode-Termux-v${{ inputs.version }}.apk` |
+          | **OpenCode Standalone** | `com.dbj.oc.standalone` | `OpenCode-Standalone-v${{ inputs.version }}.apk` |
+
+          Both apps can be installed side-by-side. Verify downloads against `SHA256SUMS.txt`.
+          NOTES
+          if [ -n "${{ inputs.release_notes }}" ]; then
+            printf "\n### What's New\n%s\n" "${{ inputs.release_notes }}" >> "$NOTES_FILE"
+          fi
+          if [ "${{ inputs.prerelease }}" = "true" ]; then
+            gh release create "$TAG" release-assets/*.apk release-assets/SHA256SUMS.txt \
+              --title "$TITLE" --notes-file "$NOTES_FILE" --prerelease
+          else
+            gh release create "$TAG" release-assets/*.apk release-assets/SHA256SUMS.txt \
+              --title "$TITLE" --notes-file "$NOTES_FILE"
+          fi

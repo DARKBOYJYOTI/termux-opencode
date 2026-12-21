@@ -11,6 +11,7 @@
 [![Android 12+](https://img.shields.io/badge/Android-12%2B%20(API%2031%2B)-3ddc84?style=flat-square)](./wiki.md#requirements)
 [![Termux AArch64](https://img.shields.io/badge/Termux-AArch64%20(arm64)-0a66c2?style=flat-square)](https://termux.dev)
 [![License: MIT](https://img.shields.io/badge/License-MIT-8b949e?style=flat-square)](./LICENSE)
+[![GitMCP](https://img.shields.io/endpoint?url=https://gitmcp.io/badge/DARKBOYJYOTI/termux-opencode)](https://gitmcp.io/DARKBOYJYOTI/termux-opencode)
 
 [Quick Install](#install-opencode-on-termux) · [Why Native Bionic](#why-this-build-instead-of-proot-or-the-official-binary) · [Upgrade](#upgrade) · [Wiki](./wiki.md) · [FAQ](#faq) · [Report an Issue](https://github.com/DARKBOYJYOTI/termux-opencode/issues/new)
 
@@ -50,6 +51,17 @@ The installer features a responsive Termux CLI with live progress indicators, ve
 > `opencode uninstall` first if you ever want Termux's stock package back).
 > Your data in
 > `~/.config/opencode` / `~/.local/share/opencode` is untouched.
+
+## Android & Desktop Apps (Repository Branches)
+
+This repository is organized into four clean, dedicated branches:
+
+| Branch | Edition | Package ID / Target | Description |
+| --- | --- | --- | --- |
+| `main` | **OpenCode Termux CLI** | Termux AArch64 (`.deb`) | Native Bionic CLI + TUI installer (`install.sh`) and unified release workflows |
+| [`android-app`](https://github.com/DARKBOYJYOTI/termux-opencode/tree/android-app) | **OpenCode Termux** | `com.dbj.oc.termux` | Kotlin/Compose Android client connecting to your Termux OpenCode engine or remote servers |
+| [`android-standalone`](https://github.com/DARKBOYJYOTI/termux-opencode/tree/android-standalone) | **OpenCode Standalone** | `com.dbj.oc.standalone` | Self-contained Android client with built-in Debian PRoot Linux engine, Cloudflare DoH proxy, and Shizuku support |
+| [`windows-desktop`](https://github.com/DARKBOYJYOTI/termux-opencode/tree/windows-desktop) | **OpenCode Windows** | Windows Desktop | Desktop client branch |
 
 ## Why this build instead of `proot` or the official binary
 
