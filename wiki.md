@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/i
 Install a specific v2 version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/install.sh | bash -s -- -v 2.6.4
+curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/install.sh | bash -s -- -v 2.6.6
 ```
 
 Force reinstall of the same version:

@@ -20,7 +20,7 @@
 Run **[OpenCode](https://opencode.ai) v2** natively on **Termux / Android (arm64 / AArch64)** with a single command.
 The runtime links directly against Android's Bionic `libc.so` and ships a CI-rebuilt Bionic `libopentui.so` (**0.9.18**) for the full terminal UI.
 
-**Latest release:** [opencode 2.6.4](https://github.com/DARKBOYJYOTI/termux-opencode/releases/latest) · Tested on Android 12 through Android 16 (Termux, AArch64).
+**Latest release:** [opencode 2.6.6](https://github.com/DARKBOYJYOTI/termux-opencode/releases/latest) · Tested on Android 12 through Android 16 (Termux, AArch64).
 
 ## Install OpenCode on Termux
 
