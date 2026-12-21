@@ -122,6 +122,7 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         AiPermissionManager.init(applicationContext)
+        com.darkboyjyoti.opencode.data.StandaloneDohProxy.ensureStartedAsync()
         intent?.getStringExtra(FeedbackManager.EXTRA_OPEN_SESSION_ID)
             ?.takeIf { it.isNotBlank() }
             ?.let { pendingNotificationSessionId.value = it }

@@ -235,6 +235,11 @@ class StandaloneRuntime(private val context: Context) {
         runCatching { Os.chmod(tmpDir.absolutePath, 0b111_111_111) }
         File(rootfsDir, "tmp").mkdirs()
 
+        val dohActive = StandaloneDohProxy.ensureStarted()
+        if (File(rootfsDir, "etc").exists()) {
+            ensureResolvConf(dohActive)
+        }
+
         val args = mutableListOf(
             prootBin.absolutePath,
             "--kill-on-exit",
@@ -242,11 +247,20 @@ class StandaloneRuntime(private val context: Context) {
             "-L",
             "--sysvipc",
             "-0",
-            "-r", rootfsDir.absolutePath,
-            "-b", "/dev",
-            "-b", "/proc",
-            "-b", "/sys",
-            "-b", "${tmpDir.absolutePath}:/dev/shm",
+        )
+        if (dohActive) {
+            // port_switch shifts loopback ports < 1024 by +2000 (127.0.0.1:53 -> 127.0.0.1:2053)
+            // so Debian DNS queries route transparently through StandaloneDohProxy (Cloudflare DoH).
+            args.add("-p")
+        }
+        args.addAll(
+            listOf(
+                "-r", rootfsDir.absolutePath,
+                "-b", "/dev",
+                "-b", "/proc",
+                "-b", "/sys",
+                "-b", "${tmpDir.absolutePath}:/dev/shm",
+            )
         )
         if (File("/dev/urandom").exists()) {
             args.addAll(listOf("-b", "/dev/urandom:/dev/random"))
@@ -519,13 +533,41 @@ class StandaloneRuntime(private val context: Context) {
         }
     }
 
-    fun ensureDebianConfig() {
+    private fun ensureResolvConf(dohActive: Boolean) {
         val etcDir = File(rootfsDir, "etc")
         etcDir.mkdirs()
         val resolv = File(etcDir, "resolv.conf")
-        if (!resolv.exists() || resolv.readText().isBlank()) {
-            resolv.writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
+        // Replace broken/dangling symlinks shipped in Debian rootfs tarballs
+        val isSymlink = runCatching { Os.readlink(resolv.absolutePath) }.isSuccess
+        if (isSymlink) {
+            runCatching { resolv.delete() }
         }
+        // Respect explicit user-managed resolv.conf if marked with '# custom'
+        val existing = runCatching { if (resolv.exists()) resolv.readText() else "" }.getOrDefault("")
+        if (existing.lineSequence().any { it.trim().equals("# custom", ignoreCase = true) }) {
+            return
+        }
+        // Linux glibc MAXNS = 3: keep exactly 3 nameservers (DoH loopback + Cloudflare IPv4 + IPv6)
+        val desired = if (dohActive) {
+            "# Managed by OpenCode Standalone (Cloudflare DoH + IPv4/IPv6)\n" +
+                "nameserver 127.0.0.1\n" +
+                "nameserver 1.1.1.1\n" +
+                "nameserver 2606:4700:4700::1111\n"
+        } else {
+            "# Managed by OpenCode Standalone (Cloudflare IPv4/IPv6)\n" +
+                "nameserver 1.1.1.1\n" +
+                "nameserver 1.0.0.1\n" +
+                "nameserver 2606:4700:4700::1111\n"
+        }
+        if (existing != desired) {
+            runCatching { resolv.writeText(desired) }
+        }
+    }
+
+    fun ensureDebianConfig() {
+        val etcDir = File(rootfsDir, "etc")
+        etcDir.mkdirs()
+        ensureResolvConf(StandaloneDohProxy.ensureStarted())
         val hosts = File(etcDir, "hosts")
         if (!hosts.exists() || !hosts.readText().contains("127.0.0.1")) {
             hosts.writeText("127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n")
