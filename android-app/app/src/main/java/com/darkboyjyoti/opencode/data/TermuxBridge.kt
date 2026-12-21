@@ -67,7 +67,7 @@ object TermuxBridge {
      * Checks inside Termux whether `opencode` is installed using Termux's PendingIntent result callback.
      */
     suspend fun checkOpenCodeInstalled(context: Context): TermuxCheckResult {
-        val action = "com.opencode.standalone.TERMUX_CHECK_${System.currentTimeMillis()}"
+        val action = "com.dbj.oc.standalone.TERMUX_CHECK_${System.currentTimeMillis()}"
         val appCtx = context.applicationContext
         val result = withTimeoutOrNull(4500L) {
             suspendCancellableCoroutine<TermuxCheckResult> { cont ->

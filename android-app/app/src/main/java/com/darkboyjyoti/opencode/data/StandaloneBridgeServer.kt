@@ -956,7 +956,7 @@ class StandaloneBridgeServer(private val context: Context) {
         }
         if (!checkGate(s, AiCapability.TERMUX_RUN, "Run Command in Termux", script, requireSystemPerm = true)) return
 
-        val action = "com.opencode.standalone.TERMUX_BRIDGE_${System.currentTimeMillis()}"
+        val action = "com.dbj.oc.standalone.TERMUX_BRIDGE_${System.currentTimeMillis()}"
         val appCtx = context.applicationContext
         val latch = CountDownLatch(1)
         val outRef = AtomicReference("")

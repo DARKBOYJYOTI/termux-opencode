@@ -1,4 +1,4 @@
-name: Build OpenCode Android App (Kotlin/Compose)
+name: Build OpenCode Standalone (Android)
 
 on:
   push:
@@ -127,12 +127,18 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle lintDebug assembleDebug assembleRelease --no-daemon --stacktrace
 
+      - name: Prepare named APKs
+        run: |
+          mkdir -p dist-apks
+          cp android-app/app/build/outputs/apk/debug/app-debug.apk dist-apks/OpenCode-Standalone-debug.apk
+          cp android-app/app/build/outputs/apk/release/app-release.apk dist-apks/OpenCode-Standalone-release.apk
+
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
-          name: opencode-android-apks
+          name: opencode-standalone-apks
           path: |
-            android-app/app/build/outputs/apk/debug/app-debug.apk
-            android-app/app/build/outputs/apk/release/app-release.apk
+            dist-apks/OpenCode-Standalone-debug.apk
+            dist-apks/OpenCode-Standalone-release.apk
           if-no-files-found: error
           retention-days: 14
