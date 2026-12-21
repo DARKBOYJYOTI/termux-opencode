@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalUnsignedTypes::class)
+
 package com.darkboyjyoti.opencode.data
 
 import android.content.Context
@@ -54,6 +56,7 @@ import java.util.concurrent.atomic.AtomicReference
  * and automatic fallback to Android's built-in offline TextToSpeech when offline or blocked.
  */
 object EdgeTtsManager {
+    private val json = Json { ignoreUnknownKeys = true }
 
     private const val PREFS_NAME = "opencode_tts_prefs"
     private const val KEY_ENGINE = "tts_engine"
@@ -300,7 +303,7 @@ object EdgeTtsManager {
     ): Result<String> {
         init(context)
         val parsed = runCatching {
-            val root = Json { ignoreUnknownKeys = true }.parseToJsonElement(jsonStr).jsonObject
+            val root = json.parseToJsonElement(jsonStr).jsonObject
             val segs = mutableListOf<EmotionAnalyzer.AnalyzedSegment>()
             val arr = root["segments"]?.jsonArray
             if (arr != null) {
@@ -510,7 +513,7 @@ object EdgeTtsManager {
                 executeWithSocketRetry(req)?.use { resp ->
                     if (!resp.isSuccessful) return@use null
                     val body = resp.body?.string().orEmpty()
-                    val root = Json { ignoreUnknownKeys = true }.parseToJsonElement(body).jsonObject
+                    val root = json.parseToJsonElement(body).jsonObject
                     // Search steps[].content[].data or outputs[].data
                     val b64 = root["steps"]?.jsonArray?.flatMap { step ->
                         step.jsonObject["content"]?.jsonArray.orEmpty()
@@ -552,7 +555,7 @@ object EdgeTtsManager {
                 executeWithSocketRetry(req)?.use { resp ->
                     if (!resp.isSuccessful) return@use null
                     val body = resp.body?.string().orEmpty()
-                    val root = Json { ignoreUnknownKeys = true }.parseToJsonElement(body).jsonObject
+                    val root = json.parseToJsonElement(body).jsonObject
                     val inlineObj = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
                         ?.get("content")?.jsonObject?.get("parts")?.jsonArray?.firstOrNull()?.jsonObject
                         ?.get("inlineData")?.jsonObject

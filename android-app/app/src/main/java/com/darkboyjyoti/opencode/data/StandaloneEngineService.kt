@@ -29,10 +29,10 @@ import java.io.InputStreamReader
 class StandaloneEngineService : Service() {
 
     companion object {
-        const val ACTION_START = "com.darkboyjyoti.opencode.standalone.START"
-        const val ACTION_STOP = "com.darkboyjyoti.opencode.standalone.STOP"
-        const val ACTION_SET_WAKELOCK = "com.darkboyjyoti.opencode.standalone.SET_WAKELOCK"
-        const val ACTION_TOGGLE_WAKELOCK = "com.darkboyjyoti.opencode.standalone.TOGGLE_WAKELOCK"
+        const val ACTION_START = "com.opencode.standalone.START"
+        const val ACTION_STOP = "com.opencode.standalone.STOP"
+        const val ACTION_SET_WAKELOCK = "com.opencode.standalone.SET_WAKELOCK"
+        const val ACTION_TOGGLE_WAKELOCK = "com.opencode.standalone.TOGGLE_WAKELOCK"
         const val EXTRA_PORT = "port"
         const val EXTRA_PASSWORD = "password"
         const val EXTRA_BIND_HOST = "bind_host"

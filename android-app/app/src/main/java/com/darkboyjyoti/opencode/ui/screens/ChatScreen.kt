@@ -2514,9 +2514,10 @@ fun ChatScreen(
                             Box(
                                 modifier = Modifier
                                     .clickable {
-                                        if (isMentionActive && activeMentionMatch != null) {
+                                        val mentionMatch = activeMentionMatch
+                                        if (mentionMatch != null) {
                                             textFieldState.setTextAndPlaceCursorAtEnd(
-                                                inputText.substring(0, activeMentionMatch.range.first),
+                                                inputText.substring(0, mentionMatch.range.first),
                                             )
                                         } else {
                                             val nextText = when {
