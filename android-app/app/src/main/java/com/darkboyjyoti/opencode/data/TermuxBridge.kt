@@ -35,7 +35,7 @@ object TermuxBridge {
 
     private const val BASH_PATH = "/data/data/com.termux/files/usr/bin/bash"
     const val ALLOW_EXTERNAL_CMD =
-        "mkdir -p ~/.termux && touch ~/.termux/termux.properties && (grep -qE '^[[:space:]]*allow-external-apps[[:space:]]*=[[:space:]]*true([[:space:]]*#.*)?$' ~/.termux/termux.properties || (grep -qE '^[[:space:]]*#?[[:space:]]*allow-external-apps[[:space:]]*=' ~/.termux/termux.properties && sed -i -E 's/^[[:space:]]*#?[[:space:]]*allow-external-apps[[:space:]]*=.*/allow-external-apps = true/' ~/.termux/termux.properties || printf '\\nallow-external-apps = true\\n' >> ~/.termux/termux.properties)) && termux-reload-settings && am start --user 0 -n com.darkboyjyoti.opencode/.MainActivity >/dev/null 2>&1"
+        "mkdir -p ~/.termux && touch ~/.termux/termux.properties && (grep -qE '^[[:space:]]*allow-external-apps[[:space:]]*=[[:space:]]*true([[:space:]]*#.*)?$' ~/.termux/termux.properties || (grep -qE '^[[:space:]]*#?[[:space:]]*allow-external-apps[[:space:]]*=' ~/.termux/termux.properties && sed -i -E 's/^[[:space:]]*#?[[:space:]]*allow-external-apps[[:space:]]*=.*/allow-external-apps = true/' ~/.termux/termux.properties || printf '\\nallow-external-apps = true\\n' >> ~/.termux/termux.properties)) && termux-reload-settings && echo 'External apps enabled! Returning to OpenCode...' && (am start --user 0 -n com.darkboyjyoti.opencode/.MainActivity >/dev/null 2>&1 || true)"
 
     fun isTermuxInstalled(context: Context): Boolean {
         return try {
@@ -77,7 +77,7 @@ object TermuxBridge {
     suspend fun checkOpenCodeStatus(context: Context): TermuxCheckInfo {
         val action = "com.darkboyjyoti.opencode.TERMUX_CHECK_${System.currentTimeMillis()}"
         val appCtx = context.applicationContext
-        val result = withTimeoutOrNull(4500L) {
+        val result = withTimeoutOrNull(7000L) {
             suspendCancellableCoroutine<TermuxCheckInfo> { cont ->
                 val receiver = object : BroadcastReceiver() {
                     override fun onReceive(c: Context?, intent: Intent?) {
@@ -86,10 +86,13 @@ object TermuxBridge {
                         val stdout = bundle?.getString("stdout").orEmpty()
                         val exitCode = bundle?.getInt("exitCode", -1) ?: -1
                         val ver = Regex("OPENCODE_OK:([^\\s\\r\\n]*)").find(stdout)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-                        val info = if (stdout.contains("OPENCODE_OK") || exitCode == 0) {
-                            TermuxCheckInfo(TermuxCheckResult.INSTALLED, ver)
-                        } else {
-                            TermuxCheckInfo(TermuxCheckResult.NOT_INSTALLED)
+                        val info = when {
+                            stdout.contains("OPENCODE_OK") || (stdout.contains("EXT_OK") && exitCode == 0) ->
+                                TermuxCheckInfo(TermuxCheckResult.INSTALLED, ver)
+                            stdout.contains("EXT_OK") || stdout.contains("OPENCODE_MISSING") ->
+                                TermuxCheckInfo(TermuxCheckResult.NOT_INSTALLED)
+                            else ->
+                                TermuxCheckInfo(TermuxCheckResult.EXTERNAL_APPS_DISABLED)
                         }
                         if (cont.isActive) cont.resume(info)
                     }
@@ -110,7 +113,7 @@ object TermuxBridge {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
                 val pendingIntent = PendingIntent.getBroadcast(appCtx, (System.currentTimeMillis() % 100000).toInt(), callbackIntent, flags)
 
-                val script = "export PATH=/data/data/com.termux/files/usr/bin:\$PATH; if command -v opencode >/dev/null 2>&1 || [ -x /data/data/com.termux/files/usr/bin/opencode ]; then VER=\$(opencode --version 2>/dev/null | head -n 1 | grep -oE '[0-9]+(\\.[0-9]+)+' | head -n 1); echo \"OPENCODE_OK:\${VER}\"; exit 0; else echo OPENCODE_MISSING; exit 1; fi"
+                val script = "export PATH=/data/data/com.termux/files/usr/bin:\$PATH; echo EXT_OK; if command -v opencode >/dev/null 2>&1 || [ -x /data/data/com.termux/files/usr/bin/opencode ]; then VER=\$(opencode --version 2>/dev/null | head -n 1 | grep -oE '[0-9]+(\\.[0-9]+)+' | head -n 1); echo \"OPENCODE_OK:\${VER}\"; exit 0; else echo OPENCODE_MISSING; exit 1; fi"
                 val launched = runCommand(
                     context = appCtx,
                     script = script,

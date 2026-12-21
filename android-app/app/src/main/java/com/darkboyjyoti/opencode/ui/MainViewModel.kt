@@ -619,7 +619,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val current = _state.value.setupStep
         if (pending != null && pending == current && (current == SetupStep.TERMUX_EXTERNAL_APPS || current == SetupStep.TERMUX_INSTALL)) {
             awaitingTermuxReturnStep = null
-            checkTermuxOpenCodeInstalled()
+            viewModelScope.launch {
+                // Allow termux-reload-settings a brief settle window before probing RUN_COMMAND
+                delay(450L)
+                checkTermuxOpenCodeInstalled(retryOnceOnExternalDisabled = true)
+            }
         }
     }
 
@@ -634,26 +638,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun checkTermuxOpenCodeInstalled() {
+    fun checkTermuxOpenCodeInstalled(retryOnceOnExternalDisabled: Boolean = false) {
         viewModelScope.launch {
             awaitingTermuxReturnStep = null
             _state.update { it.copy(setupStep = SetupStep.TERMUX_CHECKING) }
-            val info = TermuxBridge.checkOpenCodeStatus(getApplication())
+            var info = TermuxBridge.checkOpenCodeStatus(getApplication())
+            if (retryOnceOnExternalDisabled && info.status == TermuxCheckResult.EXTERNAL_APPS_DISABLED) {
+                delay(700L)
+                info = TermuxBridge.checkOpenCodeStatus(getApplication())
+            }
             when (info.status) {
                 TermuxCheckResult.INSTALLED -> _state.update {
                     it.copy(
                         setupStep = SetupStep.TERMUX_PASSWORD,
                         onboardingTermuxVersion = info.installedVersion,
+                        termuxExternalAppsDisabled = false,
+                        termuxOpenCodeInstalled = true,
                     )
                 }
                 TermuxCheckResult.NOT_INSTALLED -> _state.update {
                     it.copy(
                         setupStep = SetupStep.TERMUX_INSTALL,
                         onboardingTermuxVersion = "",
+                        termuxExternalAppsDisabled = false,
+                        termuxOpenCodeInstalled = false,
                     )
                 }
                 TermuxCheckResult.EXTERNAL_APPS_DISABLED -> _state.update {
-                    it.copy(setupStep = SetupStep.TERMUX_EXTERNAL_APPS)
+                    it.copy(
+                        setupStep = SetupStep.TERMUX_EXTERNAL_APPS,
+                        termuxExternalAppsDisabled = true,
+                    )
                 }
             }
         }

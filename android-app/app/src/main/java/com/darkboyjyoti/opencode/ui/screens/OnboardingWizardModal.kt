@@ -581,10 +581,43 @@ fun OnboardingWizardModal(
                                     color = colors.onBackground,
                                 )
                                 Text(
-                                    text = "Termux has allow-external-apps disabled right now. Run one safe command in Termux — it preserves all your existing termux.properties settings, reloads Termux, and automatically opens this app back.",
+                                    text = "Termux has allow-external-apps disabled right now. Copy & paste this one safe command in Termux — it updates ~/.termux/termux.properties, reloads Termux, returns here, and automatically checks if OpenCode is installed.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.onSurfaceVariant,
                                 )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Surface(
+                                        color = AmberWarn.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.4f)),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text(
+                                            text = "1. Enable External",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = AmberWarn,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                    Surface(
+                                        color = colors.surfaceVariant,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, colors.outline),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text(
+                                            text = "2. Check / Install OpenCode",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                }
 
                                 Surface(
                                     color = colors.surfaceVariant,

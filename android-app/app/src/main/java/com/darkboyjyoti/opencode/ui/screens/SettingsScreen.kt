@@ -560,13 +560,16 @@ fun SettingsScreen(
                                         ) {
                                             Text(installBtnLabel)
                                         }
-                                        OutlinedButton(
-                                            onClick = {
-                                                clipboard.setText(AnnotatedString(TermuxBridge.ALLOW_EXTERNAL_CMD))
-                                                TermuxBridge.openTermux(ctx)
-                                            },
-                                            modifier = Modifier.weight(1f),
-                                        ) { Text("Enable External") }
+                                        if (state.termuxExternalAppsDisabled && !isEngineConnected) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    clipboard.setText(AnnotatedString(TermuxBridge.ALLOW_EXTERNAL_CMD))
+                                                    vm.showToast("Command copied! Paste & press Enter in Termux")
+                                                    TermuxBridge.openTermux(ctx)
+                                                },
+                                                modifier = Modifier.weight(1f),
+                                            ) { Text("Enable External") }
+                                        }
                                     }
                                     if (!state.hasTermuxPermission) {
                                         OutlinedButton(onClick = onRequestTermuxPermission, modifier = Modifier.fillMaxWidth()) {
