@@ -2373,7 +2373,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshDiffs()
     }
 
-    fun refreshDiffs() {
+    fun refreshDiffs(contextLines: Int = 3) {
         viewModelScope.launch {
             _state.update { it.copy(isLoadingDiffs = true) }
             try {
@@ -2384,17 +2384,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val userMsgs = _state.value.messages.filter { it.type == "user" && !it.id.startsWith("local_") }
                     val firstId = userMsgs.firstOrNull()?.id
                     val lastId = userMsgs.lastOrNull()?.id
-                    // Fetch full session diff from first user turn -> latest user turn (instead of only the very last turn!)
-                    val full = if (firstId != null) {
-                        runCatching { api.getSessionDiff(sid, fromMessageId = firstId, toMessageId = lastId) }
-                            .getOrDefault(emptyList())
-                    } else emptyList()
+                    // Fetch full session diff across turns when >= 2 user turns exist; otherwise fetch default session diff
+                    val full = if (firstId != null && lastId != null && firstId != lastId) {
+                        runCatching {
+                            api.getSessionDiff(
+                                sessionId = sid,
+                                directory = dir,
+                                fromMessageId = firstId,
+                                toMessageId = lastId,
+                                contextLines = contextLines,
+                            )
+                        }.getOrDefault(emptyList())
+                    } else {
+                        emptyList()
+                    }
                     full.ifEmpty {
-                        runCatching { api.getSessionDiff(sid) }.getOrDefault(emptyList())
+                        runCatching {
+                            api.getSessionDiff(
+                                sessionId = sid,
+                                directory = dir,
+                                contextLines = contextLines,
+                            )
+                        }.getOrDefault(emptyList())
                     }
                 }
                 val vcsDiffDef = async {
-                    runCatching { api.getVcsDiff(directory = dir, mode = "git") }.getOrDefault(emptyList())
+                    runCatching {
+                        api.getVcsDiff(
+                            directory = dir,
+                            mode = "git",
+                            contextLines = contextLines,
+                        )
+                    }.getOrDefault(emptyList())
                 }
                 _state.update {
                     it.copy(

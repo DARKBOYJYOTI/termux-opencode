@@ -544,11 +544,13 @@ class OpenCodeApi(
 
     suspend fun getSessionDiff(
         sessionId: String,
+        directory: String? = null,
         fromMessageId: String? = null,
         toMessageId: String? = null,
         contextLines: Int = 3,
     ): List<FileDiffInfo> {
-        val q = mutableMapOf("context" to contextLines.toString())
+        val q = locQuery(directory).toMutableMap()
+        q["context"] = contextLines.toString()
         if (!fromMessageId.isNullOrBlank()) q["from"] = fromMessageId
         if (!toMessageId.isNullOrBlank()) q["to"] = toMessageId
         val el = executeJson(buildRequest("/api/session/$sessionId/diff", q).get().build()) ?: return emptyList()
@@ -1373,6 +1375,7 @@ class OpenCodeApi(
                             val input = state?.get("input")?.toString()?.take(400).orEmpty()
                             val error = extractStructuredError(state?.get("error"))
                             val outText = extractToolContent(state?.get("content"))
+                            val diffs = extractToolFileDiffs(tname, state)
                             ChatPart.ToolCall(
                                 id = tid,
                                 name = tname,
@@ -1380,6 +1383,7 @@ class OpenCodeApi(
                                 inputSummary = input,
                                 outputSummary = outText,
                                 error = error,
+                                fileDiffs = diffs,
                             )
                         }
                         else -> null
@@ -1470,5 +1474,83 @@ class OpenCodeApi(
             }.joinToString("\n")
             is JsonObject -> el["text"]?.jsonPrimitive?.contentOrNull ?: el.toString()
         }.take(1200)
+    }
+
+    private fun extractToolFileDiffs(toolName: String, state: JsonObject?): List<FileDiffInfo> {
+        if (state == null) return emptyList()
+        val metadata = state["metadata"] as? JsonObject
+        val result = mutableListOf<FileDiffInfo>()
+
+        // 1. Standard OpenCode v2 metadata.files array (edit, apply_patch, patch, write)
+        val filesArr = metadata?.get("files") as? JsonArray
+        if (filesArr != null) {
+            for (el in filesArr) {
+                val parsed = runCatching { json.decodeFromJsonElement<FileDiffInfo>(el) }.getOrNull()
+                if (parsed != null && (!parsed.patch.isNullOrBlank() || parsed.before != null || parsed.after != null)) {
+                    result.add(parsed)
+                }
+            }
+            if (result.isNotEmpty()) return result
+        }
+
+        // 2. Fallback: metadata.filediff object
+        val filediffObj = metadata?.get("filediff") as? JsonObject
+        if (filediffObj != null) {
+            val parsed = runCatching { json.decodeFromJsonElement<FileDiffInfo>(filediffObj) }.getOrNull()
+            if (parsed != null && (!parsed.patch.isNullOrBlank() || parsed.before != null || parsed.after != null)) {
+                return listOf(parsed)
+            }
+        }
+
+        // 3. Fallback: metadata.diff raw patch string
+        val rawDiff = metadata?.get("diff")?.jsonPrimitive?.contentOrNull
+        val inputObj = state["input"] as? JsonObject
+        val inputPath = inputObj?.get("filePath")?.jsonPrimitive?.contentOrNull
+            ?: inputObj?.get("path")?.jsonPrimitive?.contentOrNull
+            ?: metadata?.get("filePath")?.jsonPrimitive?.contentOrNull
+            ?: ""
+        if (!rawDiff.isNullOrBlank()) {
+            return listOf(
+                FileDiffInfo(
+                    file = inputPath.ifBlank { toolName },
+                    status = "modified",
+                    patch = rawDiff,
+                ),
+            )
+        }
+
+        // 4. Synthesize from edit / write tool input when server omits metadata.files
+        val lower = toolName.lowercase()
+        if (inputObj != null && (lower == "edit" || lower.endsWith("_edit"))) {
+            val oldStr = inputObj["oldString"]?.jsonPrimitive?.contentOrNull
+                ?: inputObj["old_string"]?.jsonPrimitive?.contentOrNull
+            val newStr = inputObj["newString"]?.jsonPrimitive?.contentOrNull
+                ?: inputObj["new_string"]?.jsonPrimitive?.contentOrNull
+            if (oldStr != null && newStr != null && (oldStr.isNotEmpty() || newStr.isNotEmpty())) {
+                return listOf(
+                    FileDiffInfo(
+                        file = inputPath.ifBlank { "edit" },
+                        status = "modified",
+                        before = oldStr,
+                        after = newStr,
+                    ),
+                )
+            }
+        }
+        if (inputObj != null && (lower == "write" || lower.endsWith("_write"))) {
+            val content = inputObj["content"]?.jsonPrimitive?.contentOrNull
+            if (!content.isNullOrEmpty() && inputPath.isNotBlank()) {
+                val lineCount = content.lineSequence().count()
+                return listOf(
+                    FileDiffInfo(
+                        file = inputPath,
+                        status = "added",
+                        after = content,
+                        additions = lineCount,
+                    ),
+                )
+            }
+        }
+        return emptyList()
     }
 }

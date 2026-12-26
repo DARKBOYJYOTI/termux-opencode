@@ -6341,6 +6341,24 @@ private fun ToolCallCard(
                 }
             }
             Spacer(Modifier.width(6.dp))
+            if (tool.fileDiffs.isNotEmpty()) {
+                val totalAdd = remember(tool.fileDiffs) { tool.fileDiffs.sumOf { it.additions } }
+                val totalDel = remember(tool.fileDiffs) { tool.fileDiffs.sumOf { it.deletions } }
+                if (totalAdd > 0 || totalDel > 0) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (totalAdd > 0) {
+                            Text("+$totalAdd", style = MaterialTheme.typography.labelSmall, color = EmeraldOk, fontWeight = FontWeight.SemiBold)
+                        }
+                        if (totalDel > 0) {
+                            Text("-$totalDel", style = MaterialTheme.typography.labelSmall, color = CoralError, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
+            }
             Text(tool.status, style = MaterialTheme.typography.labelSmall, color = statusColor)
             Icon(
                 Icons.Rounded.ExpandMore,
@@ -6356,9 +6374,38 @@ private fun ToolCallCard(
         ) {
             Column(
                 modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (tool.inputSummary.isNotBlank()) {
+                if (tool.fileDiffs.isNotEmpty()) {
+                    tool.fileDiffs.forEach { fileDiff ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(1.dp, colors.outline.copy(alpha = 0.7f), RoundedCornerShape(10.dp)),
+                        ) {
+                            if (tool.fileDiffs.size > 1) {
+                                Text(
+                                    text = fileDiff.displayPath,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.surfaceVariant)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                            OpenCodeDiffView(
+                                diff = fileDiff,
+                                viewMode = DiffViewMode.UNIFIED,
+                                initialMaxRows = 120,
+                            )
+                        }
+                    }
+                } else if (tool.inputSummary.isNotBlank()) {
                     val isQuestion = tool.name.equals("question", true) || tool.name.equals("ask", true)
                     val prettyQ = if (isQuestion) formatQuestionToolSummary(tool.inputSummary) else null
                     if (prettyQ != null) {
@@ -6370,7 +6417,7 @@ private fun ToolCallCard(
                 if (!tool.error.isNullOrBlank()) {
                     Text("Error: ${tool.error}", style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily), color = CoralError)
                 }
-                if (tool.outputSummary.isNotBlank()) {
+                if (tool.fileDiffs.isEmpty() && tool.outputSummary.isNotBlank()) {
                     Text(tool.outputSummary, style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily), color = colors.onSurface)
                 }
             }
