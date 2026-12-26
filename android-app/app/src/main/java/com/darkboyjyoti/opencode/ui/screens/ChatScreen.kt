@@ -692,7 +692,7 @@ fun ChatScreen(
     var activeTurnSessionId by remember { mutableStateOf(state.currentSession?.id) }
     var activeTurnUserOrdinal by remember { mutableIntStateOf(-1) }
     val activeTurnItemHeights = remember { mutableStateMapOf<String, Int>() }
-    var activeTurnMaxHeightPx by remember { mutableIntStateOf(0) }
+    var lastKnownActiveTurnHeightPx by remember { mutableIntStateOf(0) }
     var activeTurnTypingHeightPx by remember { mutableIntStateOf(0) }
     var activeExpandedGroupKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
     var activeExpandedStepItemKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
@@ -707,13 +707,13 @@ fun ChatScreen(
             activeTurnSessionId = null
             activeTurnUserOrdinal = -1
             activeTurnItemHeights.clear()
-            activeTurnMaxHeightPx = 0
+            lastKnownActiveTurnHeightPx = 0
             activeTurnTypingHeightPx = 0
         } else if (curSidForTurn != null && activeTurnSessionId != null && curSidForTurn != activeTurnSessionId) {
             activeTurnSessionId = curSidForTurn
             activeTurnUserOrdinal = -1
             activeTurnItemHeights.clear()
-            activeTurnMaxHeightPx = 0
+            lastKnownActiveTurnHeightPx = 0
             activeTurnTypingHeightPx = 0
         } else if (curSidForTurn != null && activeTurnSessionId == null) {
             activeTurnSessionId = curSidForTurn
@@ -760,28 +760,72 @@ fun ChatScreen(
     }
 
     var autoFollowEnabled by remember(state.currentSession?.id) { mutableStateOf(false) }
+    var userScrolledTowardBottom by remember(state.currentSession?.id) { mutableStateOf(false) }
 
-    // Pause auto-scroll immediately the moment the user drags upward into history.
+    // True only when real content actually touches the bottom edge (not when floating above blank canvas).
+    val isStrictlyAtContentBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total <= 1) return@derivedStateOf false
+            val sentinelIdx = (total - 2).coerceAtLeast(0)
+            val sentinelVisible = info.visibleItemsInfo.find { it.index == sentinelIdx } ?: return@derivedStateOf false
+            val contentEnd = info.viewportEndOffset - info.afterContentPadding
+            val distPx = (sentinelVisible.offset + sentinelVisible.size) - contentEnd
+            val tightPx = with(density) { 16.dp.roundToPx() }
+            distPx in -tightPx..tightPx
+        }
+    }
+
+    // Pause auto-scroll immediately on upward drag; track downward user drags to allow deliberate re-latch.
     val autoFollowNestedScroll = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.y > 0f) {
-                    autoFollowEnabled = false
+                if (source == NestedScrollSource.UserInput) {
+                    if (available.y > 0f) {
+                        autoFollowEnabled = false
+                        userScrolledTowardBottom = false
+                    } else if (available.y < 0f) {
+                        userScrolledTowardBottom = true
+                    }
                 }
                 return Offset.Zero
             }
         }
     }
 
-    // Re-enable smart auto-scroll when user submits a new prompt or scrolls back to the bottom while streaming.
+    // Never fight the user when they tap to expand Thinking / Tools drawers.
+    LaunchedEffect(activeExpandedGroupKey, activeExpandedStepItemKey) {
+        if (activeExpandedGroupKey != null || activeExpandedStepItemKey != null) {
+            autoFollowEnabled = false
+            userScrolledTowardBottom = false
+        }
+    }
+
+    // Re-enable smart auto-scroll on new prompt submit, or when user deliberately scrolls back to bottom edge.
     LaunchedEffect(userSubmitNonce) {
         if (userSubmitNonce > 0) {
             autoFollowEnabled = true
+            userScrolledTowardBottom = false
         }
     }
-    LaunchedEffect(isAtBottom, listState.isScrollInProgress, hasLiveItem) {
-        if (!listState.isScrollInProgress && isAtBottom && hasLiveItem) {
+    LaunchedEffect(
+        isStrictlyAtContentBottom,
+        listState.isScrollInProgress,
+        hasLiveItem,
+        activeExpandedGroupKey,
+        activeExpandedStepItemKey,
+    ) {
+        if (
+            !listState.isScrollInProgress &&
+            userScrolledTowardBottom &&
+            isStrictlyAtContentBottom &&
+            hasLiveItem &&
+            activeExpandedGroupKey == null &&
+            activeExpandedStepItemKey == null
+        ) {
             autoFollowEnabled = true
+            userScrolledTowardBottom = false
         }
     }
 
@@ -835,18 +879,32 @@ fun ChatScreen(
     }
 
     // Smart ChatGPT/Claude-style auto-scroll: once streaming output reaches the bottom edge,
-    // follow smoothly via scrollBy (zero jitter) until the user drags upward to pause.
+    // follow smoothly via single-step scrollBy (zero jitter, zero scrollToItem teleport) until user interacts.
     LaunchedEffect(
         autoFollowEnabled,
         hasLiveItem,
+        isWaitingImeCloseForSend,
         pacedStreamingText.length,
         pacedStreamingReasoning.length,
         state.messages.size,
         state.messages.lastOrNull()?.parts?.size,
     ) {
-        if (!autoFollowEnabled || !hasLiveItem || listState.isScrollInProgress) return@LaunchedEffect
+        if (
+            !autoFollowEnabled ||
+            !hasLiveItem ||
+            isWaitingImeCloseForSend ||
+            listState.isScrollInProgress ||
+            activeExpandedGroupKey != null ||
+            activeExpandedStepItemKey != null
+        ) return@LaunchedEffect
         withFrameNanos { }
-        if (!autoFollowEnabled || listState.isScrollInProgress) return@LaunchedEffect
+        if (
+            !autoFollowEnabled ||
+            isWaitingImeCloseForSend ||
+            listState.isScrollInProgress ||
+            activeExpandedGroupKey != null ||
+            activeExpandedStepItemKey != null
+        ) return@LaunchedEffect
         val info = listState.layoutInfo
         val total = info.totalItemsCount
         if (total <= 1) return@LaunchedEffect
@@ -860,8 +918,16 @@ fun ChatScreen(
             }
         } else {
             val lastVis = info.visibleItemsInfo.lastOrNull()
-            if (lastVis != null && lastVis.index < sentinelIdx) {
-                scrollToAbsoluteBottom(animate = false)
+            if (lastVis != null && lastVis.index == sentinelIdx - 1) {
+                val rem = (lastVis.offset + lastVis.size) - contentEnd
+                val maxSmoothDelta = info.viewportSize.height.coerceAtLeast(1)
+                if (rem in 3..maxSmoothDelta) {
+                    listState.scrollBy(rem.toFloat())
+                } else if (rem > maxSmoothDelta) {
+                    autoFollowEnabled = false
+                }
+            } else if (lastVis != null && lastVis.index < sentinelIdx - 1) {
+                autoFollowEnabled = false
             }
         }
     }
@@ -1276,10 +1342,10 @@ fun ChatScreen(
                                     sum
                                 }
                             }
-                            if (activeTurnUserIndex >= 0 && activeTurnRealHeightPx > activeTurnMaxHeightPx) {
-                                activeTurnMaxHeightPx = activeTurnRealHeightPx
+                            if (activeTurnUserIndex >= 0 && activeTurnRealHeightPx > 0 && lastKnownActiveTurnHeightPx != activeTurnRealHeightPx) {
+                                lastKnownActiveTurnHeightPx = activeTurnRealHeightPx
                             }
-                            val effectiveTurnHeightPx = maxOf(activeTurnRealHeightPx, activeTurnMaxHeightPx)
+                            val effectiveTurnHeightPx = if (activeTurnRealHeightPx > 0) activeTurnRealHeightPx else lastKnownActiveTurnHeightPx
                             val liveInnerViewportPx = (currentListViewportPx - topPaddingPx - baseBottomPaddingPx - bottomDockHeightPx).coerceAtLeast(0)
                             val fullInnerViewportPx = (fullListViewportPx - topPaddingPx - baseBottomPaddingPx - bottomDockHeightPx).coerceAtLeast(0)
                             val canvasTailSpacerPx = if (activeTurnUserIndex >= 0 && fullInnerViewportPx > 0) {
@@ -1305,7 +1371,7 @@ fun ChatScreen(
                                     if (targetRowIdx < 0) return@LaunchedEffect
                                     val targetOrdinal = rowsNow[targetRowIdx].userOrdinal
                                     activeTurnItemHeights.clear()
-                                    activeTurnMaxHeightPx = 0
+                                    lastKnownActiveTurnHeightPx = 0
                                     activeTurnTypingHeightPx = 0
                                     activeTurnUserOrdinal = targetOrdinal
                                     withFrameNanos { }
@@ -1623,6 +1689,8 @@ fun ChatScreen(
                                                     onSelectionFocusChanged = { focused ->
                                                         if (focused) {
                                                             activeSelectionKey = row.key
+                                                            autoFollowEnabled = false
+                                                            userScrolledTowardBottom = false
                                                         } else if (activeSelectionKey == row.key) {
                                                             activeSelectionKey = null
                                                         }
