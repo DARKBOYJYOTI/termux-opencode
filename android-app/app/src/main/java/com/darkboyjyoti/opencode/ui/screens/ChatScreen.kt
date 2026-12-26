@@ -762,7 +762,7 @@ fun ChatScreen(
     var autoFollowEnabled by remember(state.currentSession?.id) { mutableStateOf(false) }
     var userScrolledTowardBottom by remember(state.currentSession?.id) { mutableStateOf(false) }
 
-    // True only when real content actually touches the bottom edge (not when floating above blank canvas).
+    // True when real content reaches the bottom edge (including when Tools/Thinking drawer is expanded).
     val isStrictlyAtContentBottom by remember {
         derivedStateOf {
             val info = listState.layoutInfo
@@ -772,12 +772,13 @@ fun ChatScreen(
             val sentinelVisible = info.visibleItemsInfo.find { it.index == sentinelIdx } ?: return@derivedStateOf false
             val contentEnd = info.viewportEndOffset - info.afterContentPadding
             val distPx = (sentinelVisible.offset + sentinelVisible.size) - contentEnd
-            val tightPx = with(density) { 16.dp.roundToPx() }
-            distPx in -tightPx..tightPx
+            val tightPx = with(density) { 28.dp.roundToPx() }
+            (distPx in -tightPx..tightPx) || (!listState.canScrollForward && distPx >= -tightPx)
         }
     }
 
-    // Pause auto-scroll immediately on upward drag; track downward user drags to allow deliberate re-latch.
+    // Pause auto-scroll immediately the instant the user drags upward even slightly;
+    // track downward drags so reaching the bottom naturally re-latches smart auto-follow.
     val autoFollowNestedScroll = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -794,15 +795,16 @@ fun ChatScreen(
         }
     }
 
-    // Never fight the user when they tap to expand Thinking / Tools drawers.
-    LaunchedEffect(activeExpandedGroupKey, activeExpandedStepItemKey) {
-        if (activeExpandedGroupKey != null || activeExpandedStepItemKey != null) {
+    // Pause auto-follow when user opens a specific tool/thinking card to read its output;
+    // expanding the group list itself still allows smart auto-follow when at the bottom.
+    LaunchedEffect(activeExpandedStepItemKey) {
+        if (activeExpandedStepItemKey != null) {
             autoFollowEnabled = false
             userScrolledTowardBottom = false
         }
     }
 
-    // Re-enable smart auto-scroll on new prompt submit, or when user deliberately scrolls back to bottom edge.
+    // Re-enable smart auto-scroll on new prompt submit, or when user scrolls to the bottom while streaming.
     LaunchedEffect(userSubmitNonce) {
         if (userSubmitNonce > 0) {
             autoFollowEnabled = true
@@ -813,16 +815,12 @@ fun ChatScreen(
         isStrictlyAtContentBottom,
         listState.isScrollInProgress,
         hasLiveItem,
-        activeExpandedGroupKey,
-        activeExpandedStepItemKey,
     ) {
         if (
             !listState.isScrollInProgress &&
             userScrolledTowardBottom &&
             isStrictlyAtContentBottom &&
-            hasLiveItem &&
-            activeExpandedGroupKey == null &&
-            activeExpandedStepItemKey == null
+            hasLiveItem
         ) {
             autoFollowEnabled = true
             userScrolledTowardBottom = false
@@ -870,6 +868,7 @@ fun ChatScreen(
         } else {
             listState.scrollToItem(sentinelIdx, scrollOffset = 0)
         }
+        withFrameNanos { }
         val after = listState.layoutInfo
         val sv = after.visibleItemsInfo.find { it.index == sentinelIdx }
         if (sv != null) {
@@ -878,56 +877,39 @@ fun ChatScreen(
         }
     }
 
-    // Smart ChatGPT/Claude-style auto-scroll: once streaming output reaches the bottom edge,
-    // follow smoothly via single-step scrollBy (zero jitter, zero scrollToItem teleport) until user interacts.
-    LaunchedEffect(
-        autoFollowEnabled,
-        hasLiveItem,
-        isWaitingImeCloseForSend,
-        pacedStreamingText.length,
-        pacedStreamingReasoning.length,
-        state.messages.size,
-        state.messages.lastOrNull()?.parts?.size,
-    ) {
-        if (
-            !autoFollowEnabled ||
-            !hasLiveItem ||
-            isWaitingImeCloseForSend ||
-            listState.isScrollInProgress ||
-            activeExpandedGroupKey != null ||
-            activeExpandedStepItemKey != null
-        ) return@LaunchedEffect
-        withFrameNanos { }
-        if (
-            !autoFollowEnabled ||
-            isWaitingImeCloseForSend ||
-            listState.isScrollInProgress ||
-            activeExpandedGroupKey != null ||
-            activeExpandedStepItemKey != null
-        ) return@LaunchedEffect
-        val info = listState.layoutInfo
-        val total = info.totalItemsCount
-        if (total <= 1) return@LaunchedEffect
-        val sentinelIdx = (total - 2).coerceAtLeast(0)
-        val contentEnd = info.viewportEndOffset - info.afterContentPadding
-        val sv = info.visibleItemsInfo.find { it.index == sentinelIdx }
-        if (sv != null) {
-            val rem = (sv.offset + sv.size) - contentEnd
-            if (rem > 2) {
-                listState.scrollBy(rem.toFloat())
-            }
-        } else {
-            val lastVis = info.visibleItemsInfo.lastOrNull()
-            if (lastVis != null && lastVis.index == sentinelIdx - 1) {
-                val rem = (lastVis.offset + lastVis.size) - contentEnd
-                val maxSmoothDelta = info.viewportSize.height.coerceAtLeast(1)
-                if (rem in 3..maxSmoothDelta) {
-                    listState.scrollBy(rem.toFloat())
-                } else if (rem > maxSmoothDelta) {
-                    autoFollowEnabled = false
+    // Smart ChatGPT/Claude-style reactive auto-scroll: observes layoutInfo directly so EVERY
+    // bottom growth (streaming text, thinking steps, tool calls, expanded tool list, footer)
+    // follows smoothly via scrollBy until the user drags upward to pause.
+    LaunchedEffect(autoFollowEnabled, hasLiveItem, isWaitingImeCloseForSend) {
+        if (!autoFollowEnabled || !hasLiveItem || isWaitingImeCloseForSend) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total <= 1) return@snapshotFlow 0
+            val sentinelIdx = (total - 2).coerceAtLeast(0)
+            val contentEnd = info.viewportEndOffset - info.afterContentPadding
+            val sv = info.visibleItemsInfo.find { it.index == sentinelIdx }
+            if (sv != null) {
+                ((sv.offset + sv.size) - contentEnd).coerceAtLeast(0)
+            } else {
+                val lastVis = info.visibleItemsInfo.lastOrNull()
+                if (lastVis != null && lastVis.index == sentinelIdx - 1) {
+                    val rem = (lastVis.offset + lastVis.size) - contentEnd
+                    val maxSmoothDelta = info.viewportSize.height.coerceAtLeast(1)
+                    if (rem in 3..maxSmoothDelta) rem else 0
+                } else {
+                    0
                 }
-            } else if (lastVis != null && lastVis.index < sentinelIdx - 1) {
-                autoFollowEnabled = false
+            }
+        }.collect { remPx ->
+            if (
+                autoFollowEnabled &&
+                hasLiveItem &&
+                !isWaitingImeCloseForSend &&
+                !listState.isScrollInProgress &&
+                remPx > 2
+            ) {
+                listState.scrollBy(remPx.toFloat())
             }
         }
     }
@@ -989,7 +971,16 @@ fun ChatScreen(
                     val safeIdx = savedPos.first.coerceIn(0, maxIdx)
                     listState.scrollToItem(safeIdx, savedPos.second.coerceAtLeast(0))
                 } else if (activeTurnUserOrdinal < 0 && (state.messages.isNotEmpty() || hasLiveItem)) {
+                    if (bottomDockHeightPx == 0) {
+                        withTimeoutOrNull(350) {
+                            androidx.compose.runtime.snapshotFlow { bottomDockHeightPx }.first { it > 0 }
+                        }
+                    }
+                    withFrameNanos { }
                     scrollToAbsoluteBottom(animate = false)
+                    if (hasLiveItem) {
+                        autoFollowEnabled = true
+                    }
                 }
             }
         }
