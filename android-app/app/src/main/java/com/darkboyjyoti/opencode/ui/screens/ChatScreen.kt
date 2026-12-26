@@ -171,8 +171,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -755,12 +759,38 @@ fun ChatScreen(
         }
     }
 
+    var autoFollowEnabled by remember(state.currentSession?.id) { mutableStateOf(false) }
+
+    // Pause auto-scroll immediately the moment the user drags upward into history.
+    val autoFollowNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    autoFollowEnabled = false
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    // Re-enable smart auto-scroll when user submits a new prompt or scrolls back to the bottom while streaming.
+    LaunchedEffect(userSubmitNonce) {
+        if (userSubmitNonce > 0) {
+            autoFollowEnabled = true
+        }
+    }
+    LaunchedEffect(isAtBottom, listState.isScrollInProgress, hasLiveItem) {
+        if (!listState.isScrollInProgress && isAtBottom && hasLiveItem) {
+            autoFollowEnabled = true
+        }
+    }
+
     var scrollArrowVisible by remember { mutableStateOf(false) }
     LaunchedEffect(isAtBottom, listState.isScrollInProgress) {
         if (isAtBottom || listState.isScrollInProgress) {
             scrollArrowVisible = false
         } else {
-            delay(1_500L)
+            delay(180L)
             if (!isAtBottom && !listState.isScrollInProgress) {
                 scrollArrowVisible = true
             }
@@ -801,6 +831,38 @@ fun ChatScreen(
         if (sv != null) {
             val rem = (sv.offset + sv.size) - (after.viewportEndOffset - after.afterContentPadding)
             if (rem > 2) listState.scrollBy(rem.toFloat())
+        }
+    }
+
+    // Smart ChatGPT/Claude-style auto-scroll: once streaming output reaches the bottom edge,
+    // follow smoothly via scrollBy (zero jitter) until the user drags upward to pause.
+    LaunchedEffect(
+        autoFollowEnabled,
+        hasLiveItem,
+        pacedStreamingText.length,
+        pacedStreamingReasoning.length,
+        state.messages.size,
+        state.messages.lastOrNull()?.parts?.size,
+    ) {
+        if (!autoFollowEnabled || !hasLiveItem || listState.isScrollInProgress) return@LaunchedEffect
+        withFrameNanos { }
+        if (!autoFollowEnabled || listState.isScrollInProgress) return@LaunchedEffect
+        val info = listState.layoutInfo
+        val total = info.totalItemsCount
+        if (total <= 1) return@LaunchedEffect
+        val sentinelIdx = (total - 2).coerceAtLeast(0)
+        val contentEnd = info.viewportEndOffset - info.afterContentPadding
+        val sv = info.visibleItemsInfo.find { it.index == sentinelIdx }
+        if (sv != null) {
+            val rem = (sv.offset + sv.size) - contentEnd
+            if (rem > 2) {
+                listState.scrollBy(rem.toFloat())
+            }
+        } else {
+            val lastVis = info.visibleItemsInfo.lastOrNull()
+            if (lastVis != null && lastVis.index < sentinelIdx) {
+                scrollToAbsoluteBottom(animate = false)
+            }
         }
     }
 
@@ -1437,6 +1499,7 @@ fun ChatScreen(
                                 verticalArrangement = Arrangement.Top,
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .nestedScroll(autoFollowNestedScroll)
                                     .pointerInput(Unit) {
                                         awaitEachGesture {
                                             val down = awaitFirstDown(
@@ -1747,9 +1810,14 @@ fun ChatScreen(
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .size(42.dp)
-                                        .border(1.dp, colors.outline, CircleShape)
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (hasLiveItem) colors.primary.copy(alpha = 0.7f) else colors.outline,
+                                            shape = CircleShape,
+                                        )
                                         .clip(CircleShape)
                                         .clickable {
+                                            autoFollowEnabled = true
                                             scope.launch {
                                                 scrollToAbsoluteBottom(animate = true)
                                             }
@@ -1759,7 +1827,7 @@ fun ChatScreen(
                                         Icon(
                                             imageVector = Icons.Rounded.ArrowDownward,
                                             contentDescription = "Scroll to latest",
-                                            tint = colors.onSurface,
+                                            tint = if (hasLiveItem) colors.primary else colors.onSurface,
                                             modifier = Modifier.size(21.dp),
                                         )
                                     }
@@ -6130,6 +6198,7 @@ private fun InlineReasoningContent(
     val previewLine = remember(text) {
         text.trim().lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
     }
+    val lineCount = remember(text) { text.trim().lineSequence().count() }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -6149,7 +6218,7 @@ private fun InlineReasoningContent(
             Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Thinking",
+                    text = if (lineCount > 4) "Thinking · $lineCount lines" else "Thinking",
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.onSurface,
                     maxLines = 1,
@@ -6189,12 +6258,33 @@ private fun InlineReasoningContent(
                 ),
             ),
         ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggle() },
+            ) {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = if (lineCount > 6) 6.dp else 12.dp),
+                )
+                if (lineCount > 6) {
+                    HorizontalDivider(color = colors.outline.copy(alpha = 0.4f), thickness = 1.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Tap to collapse",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -6457,6 +6547,23 @@ private fun ToolCallCard(
                 }
                 if (tool.fileDiffs.isEmpty() && tool.outputSummary.isNotBlank()) {
                     Text(tool.outputSummary, style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily), color = colors.onSurface)
+                }
+                if (tool.fileDiffs.isNotEmpty() || tool.outputSummary.length > 260) {
+                    HorizontalDivider(color = colors.outline.copy(alpha = 0.4f), thickness = 1.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onToggle() }
+                            .padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Collapse",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
