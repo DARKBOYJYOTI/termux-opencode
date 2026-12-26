@@ -1,5 +1,6 @@
 package com.darkboyjyoti.opencode.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +25,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -656,6 +659,7 @@ private fun MarkdownBlockItem(block: MdBlock) {
                         }
                         val codeLines = remember(block.code) { block.code.lines() }
                         val isCollapsible = codeLines.size > 26
+                        var isCollapsed by remember(block.code) { mutableStateOf(false) }
                         var expanded by remember(block.code) { mutableStateOf(false) }
                         val displayedCode = remember(block.code, isCollapsible, expanded) {
                             if (isCollapsible && !expanded) codeLines.take(22).joinToString("\n")
@@ -677,6 +681,10 @@ private fun MarkdownBlockItem(block: MdBlock) {
                                 commentColor = colors.onSurfaceVariant.copy(alpha = 0.72f),
                             )
                         }
+                        val headerLabel = remember(block.lang, isVisualChart, codeLines.size) {
+                            val langLabel = block.lang.ifBlank { if (isVisualChart) "chart" else "code" }
+                            if (codeLines.size > 1) "$langLabel · ${codeLines.size} lines" else langLabel
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -685,75 +693,107 @@ private fun MarkdownBlockItem(block: MdBlock) {
                                 .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
                         ) {
                             DisableSelection {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(colors.secondaryContainer)
-                                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = block.lang.ifBlank { if (isVisualChart) "chart" else "code" },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.onSurfaceVariant,
-                                )
                                 Row(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            clipboard.setText(AnnotatedString(block.code))
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            copied = true
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        .fillMaxWidth()
+                                        .background(colors.secondaryContainer)
+                                        .clickable { isCollapsed = !isCollapsed }
+                                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                        contentDescription = if (copied) "Copied" else "Copy code",
-                                        tint = if (copied) colors.primary else colors.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        text = if (copied) "Copied" else "Copy",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (copied) colors.primary else colors.onSurfaceVariant,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ExpandMore,
+                                            contentDescription = if (isCollapsed) "Expand code" else "Collapse code",
+                                            tint = colors.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .rotate(if (isCollapsed) -90f else 0f),
+                                        )
+                                        Text(
+                                            text = headerLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                clipboard.setText(AnnotatedString(block.code))
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                copied = true
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                            contentDescription = if (copied) "Copied" else "Copy code",
+                                            tint = if (copied) colors.primary else colors.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = if (copied) "Copied" else "Copy",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (copied) colors.primary else colors.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
-                            }
-                            Text(
-                                text = highlighted,
-                                softWrap = false,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = MonoFontFamily,
-                                    fontSize = codeFontSize,
-                                    lineHeight = codeLineHeight,
-                                ),
-                                color = colors.onSurface,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(if (isVisualChart) 10.dp else 13.dp),
-                            )
-                            if (isCollapsible) {
-                                HorizontalDivider(color = colors.outline.copy(alpha = 0.5f), thickness = 1.dp)
-                                DisableSelection {
-                                    Box(
+                            AnimatedVisibility(visible = !isCollapsed) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = highlighted,
+                                        softWrap = false,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = MonoFontFamily,
+                                            fontSize = codeFontSize,
+                                            lineHeight = codeLineHeight,
+                                        ),
+                                        color = colors.onSurface,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable { expanded = !expanded }
-                                            .padding(vertical = 8.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = if (expanded) "Collapse code" else "Show all ${codeLines.size} lines",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = colors.primary,
-                                        )
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(if (isVisualChart) 10.dp else 13.dp),
+                                    )
+                                    if (isCollapsible) {
+                                        HorizontalDivider(color = colors.outline.copy(alpha = 0.5f), thickness = 1.dp)
+                                        DisableSelection {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = if (expanded) "Show less" else "Show all ${codeLines.size} lines",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = colors.primary,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable { expanded = !expanded }
+                                                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                                                )
+                                                Text(
+                                                    text = "Collapse",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = colors.onSurfaceVariant,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable { isCollapsed = true }
+                                                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
