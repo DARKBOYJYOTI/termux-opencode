@@ -4,29 +4,28 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.UnfoldLess
+import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material.icons.rounded.ViewColumn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,11 +48,13 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.darkboyjyoti.opencode.data.FileDiffInfo
 import com.darkboyjyoti.opencode.ui.AppScreen
 import com.darkboyjyoti.opencode.ui.AppUiState
 import com.darkboyjyoti.opencode.ui.MainViewModel
+import com.darkboyjyoti.opencode.ui.components.DiffStatBar
+import com.darkboyjyoti.opencode.ui.components.DiffViewMode
+import com.darkboyjyoti.opencode.ui.components.OpenCodeDiffView
 import com.darkboyjyoti.opencode.ui.components.RefreshingChromeButton
 import com.darkboyjyoti.opencode.ui.components.SkeletonCardList
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
@@ -68,9 +70,20 @@ fun SessionDiffScreen(
     val colors = MaterialTheme.colorScheme
     val clipboard = LocalClipboardManager.current
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Session Diff, 1 = Git Working Tree
+    var viewMode by remember { mutableStateOf(DiffViewMode.UNIFIED) }
+    var fullContext by remember { mutableStateOf(false) }
+    val expandedMap = remember { mutableStateMapOf<String, Boolean>() }
+
     val activeList = if (activeTab == 0) state.sessionDiffs else state.vcsDiffs
     val totalAdd = remember(activeList) { activeList.sumOf { it.additions } }
     val totalDel = remember(activeList) { activeList.sumOf { it.deletions } }
+
+    val allExpanded = remember(activeList, activeTab, expandedMap.toMap()) {
+        activeList.isNotEmpty() && activeList.indices.all { idx ->
+            val key = "${activeTab}_${idx}_${activeList[idx].displayPath}"
+            expandedMap[key] ?: (idx < 3)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -92,7 +105,10 @@ fun SessionDiffScreen(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Changes", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
                 if (activeList.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
                             text = "${activeList.size} file${if (activeList.size == 1) "" else "s"}",
                             style = MaterialTheme.typography.labelSmall,
@@ -115,7 +131,7 @@ fun SessionDiffScreen(
             }
             RefreshingChromeButton(
                 isRefreshing = state.isLoadingDiffs,
-                onClick = { vm.refreshDiffs() },
+                onClick = { vm.refreshDiffs(contextLines = if (fullContext) 9999 else 3) },
             )
         }
 
@@ -136,7 +152,7 @@ fun SessionDiffScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(colors.surfaceVariant)
                         .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
@@ -155,6 +171,48 @@ fun SessionDiffScreen(
                         modifier = Modifier.weight(1f),
                         onClick = { activeTab = 1 },
                     )
+                }
+
+                // Compact OpenCode-style review toolbar: Unified/Split + Context + Expand/Collapse all
+                if (activeList.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            DiffActionChip(
+                                label = if (viewMode == DiffViewMode.UNIFIED) "Unified" else "Split",
+                                icon = if (viewMode == DiffViewMode.UNIFIED) Icons.Rounded.ViewAgenda else Icons.Rounded.ViewColumn,
+                                active = viewMode == DiffViewMode.SPLIT,
+                                onClick = {
+                                    viewMode = if (viewMode == DiffViewMode.UNIFIED) DiffViewMode.SPLIT else DiffViewMode.UNIFIED
+                                },
+                            )
+                            DiffActionChip(
+                                label = if (fullContext) "Full file" else "3 lines",
+                                icon = null,
+                                active = fullContext,
+                                onClick = {
+                                    fullContext = !fullContext
+                                    vm.refreshDiffs(contextLines = if (fullContext) 9999 else 3)
+                                },
+                            )
+                        }
+                        DiffActionChip(
+                            label = if (allExpanded) "Collapse all" else "Expand all",
+                            icon = if (allExpanded) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
+                            active = false,
+                            onClick = {
+                                val next = !allExpanded
+                                activeList.forEachIndexed { idx, d ->
+                                    expandedMap["${activeTab}_${idx}_${d.displayPath}"] = next
+                                }
+                            },
+                        )
+                    }
                 }
 
                 when {
@@ -193,13 +251,17 @@ fun SessionDiffScreen(
                     else -> {
                         LazyColumn(
                             modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp),
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 24.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            itemsIndexed(activeList, key = { idx, d -> "${activeTab}_${idx}_${d.file.ifBlank { d.path }}" }) { idx, diff ->
+                            itemsIndexed(activeList, key = { idx, d -> "${activeTab}_${idx}_${d.displayPath}" }) { idx, diff ->
+                                val itemKey = "${activeTab}_${idx}_${diff.displayPath}"
+                                val expanded = expandedMap[itemKey] ?: (idx < 3)
                                 DiffFileCard(
                                     diff = diff,
-                                    initiallyExpanded = idx < 3,
+                                    expanded = expanded,
+                                    viewMode = viewMode,
+                                    onToggleExpand = { expandedMap[itemKey] = !expanded },
                                     onCopyPatch = { text ->
                                         clipboard.setText(AnnotatedString(text))
                                         vm.showToast("Diff copied")
@@ -211,6 +273,41 @@ fun SessionDiffScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DiffActionChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector?,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) colors.primaryContainer else colors.surfaceVariant)
+            .border(1.dp, if (active) colors.primary.copy(alpha = 0.45f) else colors.outline, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (active) colors.primary else colors.onSurfaceVariant,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (active) colors.primary else colors.onSurfaceVariant,
+        )
     }
 }
 
@@ -243,21 +340,24 @@ private fun DiffTabPill(
 @Composable
 private fun DiffFileCard(
     diff: FileDiffInfo,
-    initiallyExpanded: Boolean,
+    expanded: Boolean,
+    viewMode: DiffViewMode,
+    onToggleExpand: () -> Unit,
     onCopyPatch: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    var expanded by remember(diff.file, diff.path) { mutableStateOf(initiallyExpanded) }
-    val filePath = diff.file.ifBlank { diff.path }.ifBlank { "unknown" }
+    val filePath = diff.displayPath
     val fileName = filePath.substringAfterLast('/').substringAfterLast('\\')
     val dirPath = filePath.substringBeforeLast('/', "").takeIf { it != filePath }
         ?: filePath.substringBeforeLast('\\', "").takeIf { it != filePath }.orEmpty()
 
-    val (badgeText, badgeColor) = when (diff.status?.lowercase()) {
+    val (badgeText, badgeColor) = when (diff.normalizedStatus) {
         "added" -> "A" to EmeraldOk
         "deleted" -> "D" to CoralError
         else -> "M" to AmberWarn
     }
+
+    val copyableText = diff.patch?.takeIf { it.isNotBlank() } ?: diff.after.orEmpty()
 
     Surface(
         color = colors.surfaceVariant,
@@ -271,7 +371,7 @@ private fun DiffFileCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { expanded = !expanded }
+                    .clickable(onClick = onToggleExpand)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -316,77 +416,49 @@ private fun DiffFileCard(
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     if (diff.additions > 0) {
-                        Text("+${diff.additions}", style = MaterialTheme.typography.labelSmall, color = EmeraldOk, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "+${diff.additions}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldOk,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                     if (diff.deletions > 0) {
-                        Text("-${diff.deletions}", style = MaterialTheme.typography.labelSmall, color = CoralError, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "-${diff.deletions}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CoralError,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
+                    DiffStatBar(additions = diff.additions, deletions = diff.deletions)
                 }
-                if (!diff.patch.isNullOrBlank()) {
+                if (copyableText.isNotBlank()) {
                     IconButton(
-                        onClick = { onCopyPatch(diff.patch) },
+                        onClick = { onCopyPatch(copyableText) },
                         modifier = Modifier.size(28.dp),
                     ) {
-                        Icon(Icons.Rounded.ContentCopy, "Copy patch", tint = colors.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                        Icon(
+                            Icons.Rounded.ContentCopy,
+                            "Copy diff",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp),
+                        )
                     }
                 }
             }
 
-            // Syntax-colored unified diff patch lines
+            // OpenCode-grade syntax-colored diff with line numbers & intraline highlights
             AnimatedVisibility(visible = expanded) {
-                val patch = diff.patch.orEmpty()
-                if (patch.isBlank()) {
-                    Text(
-                        text = "Binary or empty diff",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
-                    )
-                } else {
-                    val lines = remember(patch) { patch.lines() }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.background)
-                            .horizontalScroll(rememberScrollState())
-                            .padding(vertical = 8.dp),
-                    ) {
-                        SelectionContainer {
-                            Column {
-                                lines.forEach { line ->
-                                    val (lineBg, lineColor) = when {
-                                        line.startsWith("+++") || line.startsWith("---") ->
-                                            Color.Transparent to colors.onSurfaceVariant
-                                        line.startsWith("@@") ->
-                                            colors.primary.copy(alpha = 0.12f) to colors.primary
-                                        line.startsWith("+") ->
-                                            EmeraldOk.copy(alpha = 0.14f) to EmeraldOk
-                                        line.startsWith("-") ->
-                                            CoralError.copy(alpha = 0.14f) to CoralError
-                                        else ->
-                                            Color.Transparent to colors.onSurface
-                                    }
-                                    Text(
-                                        text = line.ifEmpty { " " },
-                                        softWrap = false,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = MonoFontFamily,
-                                            fontSize = 11.5.sp,
-                                            lineHeight = 16.5.sp,
-                                        ),
-                                        color = lineColor,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(lineBg)
-                                            .padding(horizontal = 12.dp, vertical = 1.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                OpenCodeDiffView(
+                    diff = diff,
+                    viewMode = viewMode,
+                )
             }
         }
     }

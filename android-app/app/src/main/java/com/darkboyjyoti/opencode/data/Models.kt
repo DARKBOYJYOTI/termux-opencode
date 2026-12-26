@@ -157,14 +157,26 @@ data class PermissionRequest(
 @Serializable
 data class FileDiffInfo(
     val file: String = "",
+    val filePath: String = "",
     val path: String = "",
     val status: String? = null,
+    val type: String? = null,
     val before: String? = null,
     val after: String? = null,
     val patch: String? = null,
     val additions: Int = 0,
     val deletions: Int = 0,
-)
+) {
+    val displayPath: String
+        get() = file.ifBlank { filePath }.ifBlank { path }.ifBlank { "unknown" }
+
+    val normalizedStatus: String
+        get() = when ((status ?: type)?.lowercase()) {
+            "added", "add", "create", "created" -> "added"
+            "deleted", "delete", "remove", "removed" -> "deleted"
+            else -> "modified"
+        }
+}
 
 @Immutable
 @Serializable
@@ -191,6 +203,7 @@ sealed class ChatPart {
         val inputSummary: String = "",
         val outputSummary: String = "",
         val error: String? = null,
+        val fileDiffs: List<FileDiffInfo> = emptyList(),
     ) : ChatPart()
 }
 
