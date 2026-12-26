@@ -209,7 +209,9 @@ import com.darkboyjyoti.opencode.ui.AppUiState
 import com.darkboyjyoti.opencode.ui.ConnectionState
 import com.darkboyjyoti.opencode.ui.MainViewModel
 import com.darkboyjyoti.opencode.ui.SetupStep
+import com.darkboyjyoti.opencode.ui.components.DiffViewMode
 import com.darkboyjyoti.opencode.ui.components.MarkdownText
+import com.darkboyjyoti.opencode.ui.components.OpenCodeDiffView
 import com.darkboyjyoti.opencode.ui.components.VoiceInputController
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
 import com.darkboyjyoti.opencode.ui.theme.agentAccentColor
