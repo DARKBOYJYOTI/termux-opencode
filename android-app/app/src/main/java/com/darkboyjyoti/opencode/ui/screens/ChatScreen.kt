@@ -1161,11 +1161,26 @@ fun ChatScreen(
                                         !persistedReas.contains(liveReasTrim)
                                     ) {
                                         val lastReasIdx = mergedParts.indexOfLast { it is ChatPart.Reasoning }
+                                        val lastToolIdx = mergedParts.indexOfLast { it is ChatPart.ToolCall }
+                                        val lastTxtIdxCheck = mergedParts.indexOfLast { it is ChatPart.Text }
                                         val lastReasText = (mergedParts.getOrNull(lastReasIdx) as? ChatPart.Reasoning)?.text?.trim().orEmpty()
-                                        if (lastReasIdx >= 0 && lastReasText.isNotEmpty() && liveReasTrim.startsWith(lastReasText)) {
+                                        if (
+                                            lastReasIdx >= 0 &&
+                                            lastReasIdx > lastToolIdx &&
+                                            lastReasIdx > lastTxtIdxCheck &&
+                                            lastReasText.isNotEmpty() &&
+                                            liveReasTrim.startsWith(lastReasText)
+                                        ) {
                                             mergedParts[lastReasIdx] = ChatPart.Reasoning(pacedStreamingReasoning)
                                         } else {
-                                            mergedParts.add(ChatPart.Reasoning(pacedStreamingReasoning))
+                                            val unsavedReas = if (persistedReas.isNotEmpty() && liveReasTrim.startsWith(persistedReas)) {
+                                                liveReasTrim.removePrefix(persistedReas).trimStart()
+                                            } else {
+                                                pacedStreamingReasoning
+                                            }
+                                            if (unsavedReas.isNotBlank()) {
+                                                mergedParts.add(ChatPart.Reasoning(unsavedReas))
+                                            }
                                         }
                                     }
                                     val liveTxtTrim = pacedStreamingText.trim()
@@ -1175,11 +1190,24 @@ fun ChatScreen(
                                         !persistedTxt.contains(liveTxtTrim)
                                     ) {
                                         val lastTxtIdx = mergedParts.indexOfLast { it is ChatPart.Text }
+                                        val lastToolIdx = mergedParts.indexOfLast { it is ChatPart.ToolCall }
                                         val lastTxtText = (mergedParts.getOrNull(lastTxtIdx) as? ChatPart.Text)?.text?.trim().orEmpty()
-                                        if (lastTxtIdx >= 0 && lastTxtText.isNotEmpty() && liveTxtTrim.startsWith(lastTxtText)) {
+                                        if (
+                                            lastTxtIdx >= 0 &&
+                                            lastTxtIdx > lastToolIdx &&
+                                            lastTxtText.isNotEmpty() &&
+                                            liveTxtTrim.startsWith(lastTxtText)
+                                        ) {
                                             mergedParts[lastTxtIdx] = ChatPart.Text(pacedStreamingText)
                                         } else {
-                                            mergedParts.add(ChatPart.Text(pacedStreamingText))
+                                            val unsavedTxt = if (persistedTxt.isNotEmpty() && liveTxtTrim.startsWith(persistedTxt)) {
+                                                liveTxtTrim.removePrefix(persistedTxt).trimStart()
+                                            } else {
+                                                pacedStreamingText
+                                            }
+                                            if (unsavedTxt.isNotBlank()) {
+                                                mergedParts.add(ChatPart.Text(unsavedTxt))
+                                            }
                                         }
                                     }
                                     baseMessages.dropLast(1) + last.copy(
@@ -1592,6 +1620,20 @@ fun ChatScreen(
                                                     ) {
                                                         { vm.submitInput(lastUserPromptForTurn) }
                                                     } else null,
+                                                    onEditAndResend = if (
+                                                        msg.type == "user" &&
+                                                        !state.isCurrentSessionBusy &&
+                                                        !msg.id.startsWith("local_") &&
+                                                        state.currentSession != null
+                                                    ) {
+                                                        { cleanPrompt ->
+                                                            vm.undoToMessage(
+                                                                messageId = msg.id,
+                                                                messageText = cleanPrompt,
+                                                                revertFiles = true,
+                                                            )
+                                                        }
+                                                    } else null,
                                                 )
                                             }
                                             is ChatListRow.AssistantHeader -> {
@@ -1626,6 +1668,17 @@ fun ChatScreen(
                                                         expandedItemKey = activeExpandedStepItemKey,
                                                         onToggleItem = { iKey ->
                                                             activeExpandedStepItemKey = if (activeExpandedStepItemKey == iKey) null else iKey
+                                                        },
+                                                        isTurnStreaming = row.isTurnStreaming,
+                                                        onOpenSubagentSession = { subId ->
+                                                            state.currentSession?.id?.let { curId ->
+                                                                vm.saveSessionScrollPosition(
+                                                                    curId,
+                                                                    listState.firstVisibleItemIndex,
+                                                                    listState.firstVisibleItemScrollOffset,
+                                                                )
+                                                            }
+                                                            vm.openSessionById(subId)
                                                         },
                                                     )
                                                 }
@@ -4314,7 +4367,7 @@ private fun mergeConsecutiveAssistantTurns(messages: List<ChatMessage>): List<Ch
             val firstTok = group.mapNotNull { it.firstTokenMs.takeIf { t -> t > 0L } }.minOrNull() ?: first.firstTokenMs
             out.add(
                 last.copy(
-                    id = "turn_${first.id}",
+                    id = first.id,
                     createdMs = minCreated,
                     completedMs = maxCompleted,
                     firstTokenMs = firstTok,
@@ -4399,7 +4452,8 @@ private fun summarizeStepGroup(steps: List<ChatPart>): Pair<String, String?> {
     if (runningTool != null) {
         val preview = extractToolPreview(runningTool.name, runningTool.inputSummary)
         val title = if (!preview.isNullOrBlank()) "${runningTool.name} · $preview" else runningTool.name
-        return title to null
+        val stepBadge = if (tools.size > 1) "· step ${tools.size}" else null
+        return title to stepBadge
     }
     val failedTools = tools.filter { it.status == "error" }
     if (failedTools.isNotEmpty()) {
@@ -4442,12 +4496,15 @@ private fun InlineStepGroupRow(
     onToggle: () -> Unit,
     expandedItemKey: String?,
     onToggleItem: (String) -> Unit,
+    isTurnStreaming: Boolean = false,
+    onOpenSubagentSession: ((String) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val tools = remember(steps) { steps.filterIsInstance<ChatPart.ToolCall>() }
     val hasReasoning = remember(steps) { steps.any { it is ChatPart.Reasoning } }
     val hasError = remember(tools) { tools.any { it.status == "error" } }
     val isRunning = remember(tools) { tools.any { it.status == "running" || it.status == "streaming" } }
+    val isActiveLive = isRunning || isTurnStreaming
     val (summaryTitle, summaryBadge) = remember(steps) { summarizeStepGroup(steps) }
 
     val chevDeg by animateFloatAsState(
@@ -4471,7 +4528,7 @@ private fun InlineStepGroupRow(
                 contentAlignment = Alignment.Center,
             ) {
                 when {
-                    isRunning -> {
+                    isActiveLive -> {
                         ClaudeWaveDots(
                             color = colors.primary,
                             dotSize = 4.dp,
@@ -4510,10 +4567,10 @@ private fun InlineStepGroupRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = when {
                     hasError -> CoralError
-                    isRunning -> colors.primary
+                    isActiveLive -> colors.primary
                     else -> colors.onSurfaceVariant.copy(alpha = 0.92f)
                 },
-                fontWeight = if (isRunning) FontWeight.Medium else FontWeight.Normal,
+                fontWeight = if (isActiveLive) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
@@ -4577,6 +4634,7 @@ private fun InlineStepGroupRow(
                             tool = step,
                             expanded = expandedItemKey == itemKey,
                             onToggle = { onToggleItem(itemKey) },
+                            onOpenSubagentSession = onOpenSubagentSession,
                         )
                         else -> Unit
                     }
@@ -4604,6 +4662,7 @@ private fun MessageItem(
     onHeaderCollapsed: (() -> Unit)? = null,
     onRegenerate: (() -> Unit)? = null,
     onRetryError: (() -> Unit)? = null,
+    onEditAndResend: ((String) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     when (msg.type) {
@@ -4922,6 +4981,16 @@ private fun MessageItem(
                                 showSelectTextDialog = true
                             },
                         )
+                        if (onEditAndResend != null && cleanUserText.isNotBlank()) {
+                            DropdownMenuItem(
+                                text = { Text("Edit & resend", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                                leadingIcon = { Icon(Icons.Rounded.EditNote, null, tint = colors.primary, modifier = Modifier.size(19.dp)) },
+                                onClick = {
+                                    showContextMenu = false
+                                    onEditAndResend(cleanUserText)
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -5475,6 +5544,7 @@ private sealed interface ChatListRow {
         override val topSpacingDp: Dp,
         val segKey: String,
         val steps: List<ChatPart>,
+        val isTurnStreaming: Boolean = false,
     ) : ChatListRow {
         override val contentType: String = "assistant_steps"
         override val userOrdinal: Int = -1
@@ -5583,6 +5653,7 @@ private fun buildChatListRows(
                                     topSpacingDp = segTop,
                                     segKey = "${stableId}_seg_$segIdx",
                                     steps = seg.steps,
+                                    isTurnStreaming = msg.isStreaming && segIdx == segments.lastIndex,
                                 )
                             )
                         }
@@ -6298,11 +6369,19 @@ private fun InlineReasoningContent(
 private fun extractToolPreview(name: String, inputSummary: String): String? {
     if (inputSummary.isBlank()) return null
     val lower = name.lowercase()
+    fun findJsonStr(k: String): String? {
+        val m = Regex("\"$k\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"").find(inputSummary) ?: return null
+        return m.groupValues[1]
+            .replace("\\\"", "\"")
+            .replace("\\n", " ")
+            .replace("\\\\", "\\")
+            .trim()
+            .take(120)
+            .takeIf { it.isNotBlank() }
+    }
     if (lower == "question" || lower == "ask") {
-        val q = Regex("\"question\"\\s*:\\s*\"([^\"]{1,140})\"").find(inputSummary)?.groupValues?.get(1)
-        if (!q.isNullOrBlank()) return q.replace("\\n", " ").trim()
-        val header = Regex("\"header\"\\s*:\\s*\"([^\"]{1,80})\"").find(inputSummary)?.groupValues?.get(1)
-        if (!header.isNullOrBlank()) return header
+        findJsonStr("question")?.let { return it }
+        findJsonStr("header")?.let { return it }
     }
     val keys = when {
         "bash" in lower || "shell" in lower || "exec" in lower -> listOf("command", "cmd", "description")
@@ -6312,11 +6391,8 @@ private fun extractToolPreview(name: String, inputSummary: String): String? {
         else -> listOf("description", "command", "query", "path")
     }
     for (k in keys) {
-        val m = Regex("\"$k\"\\s*:\\s*\"([^\"]{1,120})\"").find(inputSummary)
-        if (m != null) {
-            val v = m.groupValues[1].replace("\\n", " ").trim()
-            if (v.isNotBlank()) return if ("bash" in lower || "shell" in lower) "$ $v" else v
-        }
+        val v = findJsonStr(k)
+        if (!v.isNullOrBlank()) return if ("bash" in lower || "shell" in lower) "$ $v" else v
     }
     return null
 }
@@ -6412,16 +6488,198 @@ private fun SubagentsStrip(
     }
 }
 
+private fun formatToolDurationCompact(durationMs: Long?): String? {
+    if (durationMs == null || durationMs <= 0L) return null
+    return if (durationMs < 1000L) "${durationMs}ms"
+    else String.format("%.1fs", durationMs / 1000.0)
+}
+
+@Composable
+private fun ToolCopyIconButton(
+    textToCopy: String,
+    contentDescription: String = "Copy",
+) {
+    val clipboard = LocalClipboardManager.current
+    val colors = MaterialTheme.colorScheme
+    var copied by remember(textToCopy) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500L)
+            copied = false
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(colors.surfaceVariant.copy(alpha = 0.85f))
+            .clickable {
+                clipboard.setText(AnnotatedString(textToCopy))
+                copied = true
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+            contentDescription = contentDescription,
+            tint = if (copied) EmeraldOk else colors.onSurfaceVariant,
+            modifier = Modifier.size(13.dp),
+        )
+    }
+}
+
+@Composable
+private fun ToolInputDetails(tool: ChatPart.ToolCall) {
+    val colors = MaterialTheme.colorScheme
+    val lower = tool.name.lowercase()
+    val isShell = "bash" in lower || "shell" in lower || "exec" in lower
+    val isQuestion = lower == "question" || lower == "ask"
+    if (isQuestion) {
+        val prettyQ = formatQuestionToolSummary(tool.inputSummary)
+        if (prettyQ != null) {
+            Text(prettyQ, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            return
+        }
+    }
+    if (tool.inputFields.isEmpty()) {
+        if (tool.inputSummary.isNotBlank()) {
+            Text(
+                text = "Input: ${tool.inputSummary}",
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                color = colors.onSurfaceVariant,
+            )
+        }
+        return
+    }
+    if (isShell) {
+        val cmd = tool.inputFields.firstOrNull { it.key == "command" || it.key == "cmd" }?.value
+        val desc = tool.inputFields.firstOrNull { it.key == "description" }?.value
+        if (!desc.isNullOrBlank()) {
+            Text(
+                text = desc,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+        if (!cmd.isNullOrBlank()) {
+            Surface(
+                color = colors.background,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, colors.outline.copy(alpha = 0.65f), RoundedCornerShape(10.dp)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "$ $cmd",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                        color = EmeraldOk,
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        softWrap = false,
+                    )
+                    ToolCopyIconButton(textToCopy = cmd, contentDescription = "Copy command")
+                }
+            }
+            return
+        }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.background.copy(alpha = 0.65f))
+            .border(1.dp, colors.outline.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        tool.inputFields.forEach { field ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Text(
+                    text = "${field.key}:",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurfaceVariant.copy(alpha = 0.8f),
+                )
+                Text(
+                    text = field.value,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                    color = colors.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolOutputBox(
+    output: String,
+    isError: Boolean = false,
+) {
+    val colors = MaterialTheme.colorScheme
+    val borderColor = if (isError) CoralError.copy(alpha = 0.45f) else colors.outline.copy(alpha = 0.6f)
+    val bgColor = if (isError) CoralError.copy(alpha = 0.08f) else colors.background
+    Surface(
+        color = bgColor,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, borderColor, RoundedCornerShape(10.dp)),
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp)
+                    .verticalScroll(rememberScrollState())
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = 10.dp, end = 40.dp, top = 8.dp, bottom = 8.dp),
+            ) {
+                Text(
+                    text = output,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                    color = if (isError) CoralError else colors.onSurface,
+                    softWrap = false,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp),
+            ) {
+                ToolCopyIconButton(
+                    textToCopy = output,
+                    contentDescription = if (isError) "Copy error" else "Copy output",
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun ToolCallCard(
     tool: ChatPart.ToolCall,
     expanded: Boolean,
     onToggle: () -> Unit,
+    onOpenSubagentSession: ((String) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val chevronDeg by animateFloatAsState(targetValue = if (expanded) 180f else 0f, animationSpec = tween(200), label = "tool_chev")
     val isRunning = tool.status == "running" || tool.status == "streaming"
     val preview = remember(tool.name, tool.inputSummary) { extractToolPreview(tool.name, tool.inputSummary) }
+    val durationLabel = remember(tool.durationMs) { formatToolDurationCompact(tool.durationMs) }
     val statusColor = when (tool.status) {
         "completed" -> EmeraldOk
         "error" -> CoralError
@@ -6493,6 +6751,14 @@ private fun ToolCallCard(
                     Spacer(Modifier.width(4.dp))
                 }
             }
+            if (durationLabel != null && !isRunning) {
+                Text(
+                    text = durationLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant.copy(alpha = 0.78f),
+                )
+                Spacer(Modifier.width(5.dp))
+            }
             Text(tool.status, style = MaterialTheme.typography.labelSmall, color = statusColor)
             Icon(
                 Icons.Rounded.ExpandMore,
@@ -6508,7 +6774,7 @@ private fun ToolCallCard(
         ) {
             Column(
                 modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (tool.fileDiffs.isNotEmpty()) {
                     tool.fileDiffs.forEach { fileDiff ->
@@ -6539,20 +6805,40 @@ private fun ToolCallCard(
                             )
                         }
                     }
-                } else if (tool.inputSummary.isNotBlank()) {
-                    val isQuestion = tool.name.equals("question", true) || tool.name.equals("ask", true)
-                    val prettyQ = if (isQuestion) formatQuestionToolSummary(tool.inputSummary) else null
-                    if (prettyQ != null) {
-                        Text(prettyQ, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    } else {
-                        Text("Input: ${tool.inputSummary}", style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily), color = colors.onSurfaceVariant)
-                    }
+                } else {
+                    ToolInputDetails(tool = tool)
                 }
                 if (!tool.error.isNullOrBlank()) {
-                    Text("Error: ${tool.error}", style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily), color = CoralError)
+                    ToolOutputBox(output = tool.error, isError = true)
                 }
                 if (tool.fileDiffs.isEmpty() && tool.outputSummary.isNotBlank()) {
-                    Text(tool.outputSummary, style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily), color = colors.onSurface)
+                    ToolOutputBox(output = tool.outputSummary, isError = false)
+                }
+                val childSid = tool.childSessionId
+                if (!childSid.isNullOrBlank() && onOpenSubagentSession != null) {
+                    Surface(
+                        color = colors.primaryContainer.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(1.dp, colors.primary.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .clickable { onOpenSubagentSession(childSid) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, null, tint = colors.primary, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = "Open Subagent",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primary,
+                            )
+                            Icon(Icons.Rounded.ChevronRight, null, tint = colors.primary, modifier = Modifier.size(15.dp))
+                        }
+                    }
                 }
                 if (tool.fileDiffs.isNotEmpty() || tool.outputSummary.length > 260) {
                     HorizontalDivider(color = colors.outline.copy(alpha = 0.4f), thickness = 1.dp)

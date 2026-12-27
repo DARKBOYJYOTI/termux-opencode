@@ -2054,6 +2054,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // Fetch only the latest page (limit = 25) and merge with any already-loaded older
             // messages so completing a turn NEVER dumps 175+ older messages into the top of the
             // LazyColumn (which caused a 1-frame jump/blink to older messages before snap-back).
+            // Snapshot liveStream BEFORE the HTTP fetch so mid-fetch tokens from a new step
+            // are preserved instead of wiped when clearStreamAfterLoad = true.
+            val streamBeforeLoad = _liveStream.value
             val page = runCatching { api.getSessionMessagesPage(sessionId, limit = 25, cursor = null) }.getOrNull()
             val msgs = page?.messages
             val sessionForms = runCatching { api.listPendingForms(sessionId) }.getOrNull()
@@ -2122,9 +2125,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 // Clear liveStream AFTER _state already contains the persisted assistant message
-                // so Compose never renders a 1-frame gap with empty text.
+                // so Compose never renders a 1-frame gap with empty text. On mid-turn refreshes,
+                // preserve any new deltas that arrived while the HTTP fetch was in flight.
                 if (shouldClearStream) {
-                    _liveStream.value = "" to ""
+                    if (shouldMarkIdle) {
+                        _liveStream.value = "" to ""
+                    } else {
+                        _liveStream.update { cur ->
+                            val remTxt = when {
+                                cur.first == streamBeforeLoad.first -> ""
+                                streamBeforeLoad.first.isNotEmpty() && cur.first.startsWith(streamBeforeLoad.first) ->
+                                    cur.first.removePrefix(streamBeforeLoad.first)
+                                else -> cur.first
+                            }
+                            val remReas = when {
+                                cur.second == streamBeforeLoad.second -> ""
+                                streamBeforeLoad.second.isNotEmpty() && cur.second.startsWith(streamBeforeLoad.second) ->
+                                    cur.second.removePrefix(streamBeforeLoad.second)
+                                else -> cur.second
+                            }
+                            remTxt to remReas
+                        }
+                    }
                 }
                 cachedPair?.let { pair ->
                     synchronized(sessionMessagesCache) {
@@ -2842,18 +2864,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             handleSlashCommand(text)
             return
         }
+        if (_state.value.isSending) return
         if (_state.value.stagedRevertMessageId != null) {
             _state.update { it.copy(stagedRevertMessageId = null) }
         }
 
         val draftKeyBefore = activeDraftKey()
+        _state.update { it.copy(isSending = true) }
         viewModelScope.launch {
             if (sseJob?.isActive != true) {
                 startSseLoop()
             }
             val hadSessionBefore = _state.value.currentSession != null
             val session = ensureActiveSession() ?: run {
-                _state.update { it.copy(pendingComposerInsert = text) }
+                _state.update { it.copy(isSending = false, pendingComposerInsert = text) }
                 return@launch
             }
             val rootSessionId = session.parentID?.takeIf { it.isNotBlank() } ?: session.id
@@ -2899,6 +2923,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { e ->
                     _state.update { it.copy(
                         isSending = false,
+                        messages = it.messages.filterNot { m -> m.id == optimistic.id },
                         errorMessage = "Send failed: ${e.message}",
                         pendingComposerInsert = text,
                         pendingAttachments = attachments + it.pendingAttachments,
