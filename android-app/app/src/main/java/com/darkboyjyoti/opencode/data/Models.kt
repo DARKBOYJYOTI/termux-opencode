@@ -196,6 +196,12 @@ sealed class ChatPart {
     data class Reasoning(val text: String) : ChatPart()
 
     @Immutable
+    data class ToolInputField(
+        val key: String,
+        val value: String,
+    )
+
+    @Immutable
     data class ToolCall(
         val id: String,
         val name: String,
@@ -204,6 +210,9 @@ sealed class ChatPart {
         val outputSummary: String = "",
         val error: String? = null,
         val fileDiffs: List<FileDiffInfo> = emptyList(),
+        val inputFields: List<ToolInputField> = emptyList(),
+        val durationMs: Long? = null,
+        val childSessionId: String? = null,
     ) : ChatPart()
 }
 

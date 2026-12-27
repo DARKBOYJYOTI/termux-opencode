@@ -1372,10 +1372,25 @@ class OpenCodeApi(
                             val tname = p["name"]?.jsonPrimitive?.contentOrNull ?: "tool"
                             val state = p["state"]?.jsonObject
                             val status = state?.get("status")?.jsonPrimitive?.contentOrNull ?: "running"
-                            val input = state?.get("input")?.toString()?.take(400).orEmpty()
+                            val inputObj = state?.get("input") as? JsonObject
+                            val input = state?.get("input")?.toString()?.take(1200).orEmpty()
                             val error = extractStructuredError(state?.get("error"))
                             val outText = extractToolContent(state?.get("content"))
                             val diffs = extractToolFileDiffs(tname, state)
+                            val inputFields = extractToolInputFields(inputObj, hasFileDiffs = diffs.isNotEmpty())
+                            val timeObj = state?.get("time") as? JsonObject
+                            val startMs = timeObj?.get("start")?.jsonPrimitive?.doubleOrNull?.toLong()
+                            val endMs = timeObj?.get("end")?.jsonPrimitive?.doubleOrNull?.toLong()
+                            val durationMs = if (startMs != null && endMs != null && endMs > startMs) {
+                                endMs - startMs
+                            } else {
+                                timeObj?.get("duration")?.jsonPrimitive?.doubleOrNull?.toLong()?.takeIf { it > 0L }
+                            }
+                            val metaObj = state?.get("metadata") as? JsonObject
+                            val childSid = (
+                                metaObj?.get("sessionId")?.jsonPrimitive?.contentOrNull
+                                    ?: metaObj?.get("sessionID")?.jsonPrimitive?.contentOrNull
+                                )?.takeIf { it.isNotBlank() }
                             ChatPart.ToolCall(
                                 id = tid,
                                 name = tname,
@@ -1384,6 +1399,9 @@ class OpenCodeApi(
                                 outputSummary = outText,
                                 error = error,
                                 fileDiffs = diffs,
+                                inputFields = inputFields,
+                                durationMs = durationMs,
+                                childSessionId = childSid,
                             )
                         }
                         else -> null
@@ -1464,6 +1482,42 @@ class OpenCodeApi(
         }
     }
 
+    private fun extractToolInputFields(
+        inputObj: JsonObject?,
+        hasFileDiffs: Boolean,
+    ): List<ChatPart.ToolInputField> {
+        if (inputObj == null || inputObj.isEmpty()) return emptyList()
+        val priorityOrder = listOf(
+            "command", "cmd", "description", "filePath", "path", "file",
+            "pattern", "query", "url", "subagent_type", "prompt", "header", "question",
+        )
+        val skipWhenDiff = setOf("content", "oldString", "newString", "old_string", "new_string", "patch")
+        val seen = HashSet<String>(inputObj.size)
+        val out = ArrayList<ChatPart.ToolInputField>(inputObj.size.coerceAtMost(8))
+
+        fun addKey(k: String) {
+            if (!seen.add(k)) return
+            if (hasFileDiffs && k in skipWhenDiff) return
+            val vEl = inputObj[k] ?: return
+            val raw = when (vEl) {
+                is JsonPrimitive -> vEl.contentOrNull ?: vEl.toString()
+                else -> vEl.toString()
+            }.trim()
+            if (raw.isBlank()) return
+            val capped = if (raw.length > 500) raw.take(497) + "..." else raw
+            out.add(ChatPart.ToolInputField(key = k, value = capped))
+        }
+
+        for (k in priorityOrder) {
+            if (inputObj.containsKey(k)) addKey(k)
+        }
+        for (k in inputObj.keys) {
+            if (out.size >= 8) break
+            addKey(k)
+        }
+        return out
+    }
+
     private fun extractToolContent(el: JsonElement?): String {
         if (el == null) return ""
         return when (el) {
@@ -1473,7 +1527,7 @@ class OpenCodeApi(
                     ?: (item as? JsonPrimitive)?.contentOrNull
             }.joinToString("\n")
             is JsonObject -> el["text"]?.jsonPrimitive?.contentOrNull ?: el.toString()
-        }.take(1200)
+        }.take(4000)
     }
 
     private fun extractToolFileDiffs(toolName: String, state: JsonObject?): List<FileDiffInfo> {
