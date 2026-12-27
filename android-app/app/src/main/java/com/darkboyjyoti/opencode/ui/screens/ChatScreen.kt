@@ -797,10 +797,13 @@ fun ChatScreen(
 
     // Pause auto-follow when user opens a specific tool/thinking card to read its output;
     // expanding the group list itself still allows smart auto-follow when at the bottom.
+    // Closing the card while already at the bottom during a live turn resumes smart auto-follow.
     LaunchedEffect(activeExpandedStepItemKey) {
         if (activeExpandedStepItemKey != null) {
             autoFollowEnabled = false
             userScrolledTowardBottom = false
+        } else if (hasLiveItem && isStrictlyAtContentBottom) {
+            autoFollowEnabled = true
         }
     }
 
@@ -878,8 +881,8 @@ fun ChatScreen(
     }
 
     // Smart ChatGPT/Claude-style reactive auto-scroll: observes layoutInfo directly so EVERY
-    // bottom growth (streaming text, thinking steps, tool calls, expanded tool list, footer)
-    // follows smoothly via scrollBy until the user drags upward to pause.
+    // bottom growth (streaming text, thinking steps, tool calls, expanded tool list, multi-row
+    // tool refreshes, footer) follows smoothly until the user drags upward to pause.
     LaunchedEffect(autoFollowEnabled, hasLiveItem, isWaitingImeCloseForSend) {
         if (!autoFollowEnabled || !hasLiveItem || isWaitingImeCloseForSend) return@LaunchedEffect
         androidx.compose.runtime.snapshotFlow {
@@ -893,23 +896,58 @@ fun ChatScreen(
                 ((sv.offset + sv.size) - contentEnd).coerceAtLeast(0)
             } else {
                 val lastVis = info.visibleItemsInfo.lastOrNull()
-                if (lastVis != null && lastVis.index == sentinelIdx - 1) {
-                    val rem = (lastVis.offset + lastVis.size) - contentEnd
-                    val maxSmoothDelta = info.viewportSize.height.coerceAtLeast(1)
-                    if (rem in 3..maxSmoothDelta) rem else 0
+                if (lastVis != null && lastVis.index < sentinelIdx) {
+                    if (lastVis.index == sentinelIdx - 1) {
+                        val rem = (lastVis.offset + lastVis.size) - contentEnd
+                        val maxSmoothDelta = info.viewportSize.height.coerceAtLeast(1)
+                        when {
+                            rem in 3..maxSmoothDelta -> rem
+                            rem > maxSmoothDelta -> -1
+                            else -> 0
+                        }
+                    } else {
+                        -1
+                    }
                 } else {
                     0
                 }
             }
-        }.collect { remPx ->
+        }.collect { deltaOrAction ->
             if (
                 autoFollowEnabled &&
                 hasLiveItem &&
                 !isWaitingImeCloseForSend &&
-                !listState.isScrollInProgress &&
-                remPx > 2
+                !listState.isScrollInProgress
             ) {
-                listState.scrollBy(remPx.toFloat())
+                if (deltaOrAction == -1) {
+                    scrollToAbsoluteBottom(animate = false)
+                } else if (deltaOrAction > 2) {
+                    listState.scrollBy(deltaOrAction.toFloat())
+                }
+            }
+        }
+    }
+
+    // Trailing settle when a live turn finishes (hasLiveItem: true -> false) so the final
+    // tool output or AssistantFooter arriving on the last refresh is never left cut off.
+    var wasLiveForAutoFollow by remember(state.currentSession?.id) { mutableStateOf(false) }
+    LaunchedEffect(hasLiveItem, autoFollowEnabled, isWaitingImeCloseForSend) {
+        if (hasLiveItem) {
+            wasLiveForAutoFollow = true
+        } else if (wasLiveForAutoFollow) {
+            wasLiveForAutoFollow = false
+            if (autoFollowEnabled && !isWaitingImeCloseForSend) {
+                withFrameNanos { }
+                delay(60L)
+                withFrameNanos { }
+                if (autoFollowEnabled && !listState.isScrollInProgress && !isStrictlyAtContentBottom) {
+                    scrollToAbsoluteBottom(animate = true)
+                }
+                delay(240L)
+                withFrameNanos { }
+                if (autoFollowEnabled && !listState.isScrollInProgress && !isStrictlyAtContentBottom) {
+                    scrollToAbsoluteBottom(animate = true)
+                }
             }
         }
     }
@@ -978,6 +1016,9 @@ fun ChatScreen(
                     }
                     withFrameNanos { }
                     scrollToAbsoluteBottom(animate = false)
+                    if (hasLiveItem) {
+                        autoFollowEnabled = true
+                    }
                     if (hasLiveItem) {
                         autoFollowEnabled = true
                     }
@@ -4491,38 +4532,43 @@ private fun InlineStepGroupRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            when {
-                isRunning -> {
-                    ClaudeWaveDots(
-                        color = colors.primary,
-                        dotSize = 4.dp,
-                        spacing = 2.5.dp,
-                        travelDistance = 2.5.dp,
-                    )
-                }
-                hasError -> {
-                    Icon(
-                        imageVector = Icons.Rounded.Error,
-                        contentDescription = null,
-                        tint = CoralError,
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
-                !hasReasoning && tools.isNotEmpty() -> {
-                    Icon(
-                        imageVector = Icons.Rounded.Terminal,
-                        contentDescription = null,
-                        tint = colors.onSurfaceVariant.copy(alpha = 0.78f),
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
-                else -> {
-                    Icon(
-                        imageVector = Icons.Rounded.Schedule,
-                        contentDescription = null,
-                        tint = colors.onSurfaceVariant.copy(alpha = 0.75f),
-                        modifier = Modifier.size(15.dp),
-                    )
+            Box(
+                modifier = Modifier.width(18.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    isRunning -> {
+                        ClaudeWaveDots(
+                            color = colors.primary,
+                            dotSize = 4.dp,
+                            spacing = 2.5.dp,
+                            travelDistance = 2.5.dp,
+                        )
+                    }
+                    hasError -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Error,
+                            contentDescription = null,
+                            tint = CoralError,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    !hasReasoning && tools.isNotEmpty() -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Terminal,
+                            contentDescription = null,
+                            tint = colors.onSurfaceVariant.copy(alpha = 0.78f),
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    else -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = colors.onSurfaceVariant.copy(alpha = 0.75f),
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 }
             }
             Text(
@@ -5744,10 +5790,13 @@ private fun AssistantMessageHeader(
     }
     val isWorking = msg.isStreaming || stepsHasRunningTool
     val hasActiveInlineStep = isDeepInterleaved && stepsHasRunningTool
+    // When inline steps already exist below the header, keep the header text calm instead of
+    // flashing "(Thinking)" on/off in the brief gap between consecutive tools, while still
+    // showing the subtle wave indicator if the model is thinking between steps.
     val showHeaderWave = isWorking && !hasActiveInlineStep
-    val rightStatusText = remember(liveActivityLabel, failedToolLabel, stepsCountLabel, isDeepInterleaved, hasActiveInlineStep) {
+    val rightStatusText = remember(liveActivityLabel, failedToolLabel, stepsCountLabel, isDeepInterleaved, hasActiveInlineStep, allSteps.isEmpty()) {
         when {
-            !hasActiveInlineStep && liveActivityLabel != null -> "($liveActivityLabel)"
+            !hasActiveInlineStep && (!isDeepInterleaved || allSteps.isEmpty()) && liveActivityLabel != null -> "($liveActivityLabel)"
             !isDeepInterleaved && failedToolLabel != null -> "· $failedToolLabel"
             !isDeepInterleaved && stepsCountLabel != null -> "· $stepsCountLabel"
             else -> null
@@ -5798,10 +5847,8 @@ private fun AssistantMessageHeader(
             androidx.compose.animation.AnimatedContent(
                 targetState = rightStatusText,
                 transitionSpec = {
-                    (fadeIn(tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
-                        androidx.compose.animation.slideInVertically(tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { it / 3 }) togetherWith
-                        (fadeOut(tween(130, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
-                            androidx.compose.animation.slideOutVertically(tween(160, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { -it / 3 })
+                    fadeIn(tween(150, easing = androidx.compose.animation.core.FastOutSlowInEasing)) togetherWith
+                        fadeOut(tween(120, easing = androidx.compose.animation.core.FastOutSlowInEasing))
                 },
                 label = "header_activity_anim_flat",
             ) { statusTxt ->
