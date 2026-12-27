@@ -1131,90 +1131,18 @@ fun ChatScreen(
                                 liveMergedIntoLast,
                                 pacedStreamingReasoning,
                                 pacedStreamingText,
+                                state.isCurrentSessionBusy,
                             ) {
-                                if (!liveMergedIntoLast) {
-                                    if (!hasLiveItem) {
-                                        baseMessages
-                                    } else {
-                                        val liveParts = buildList {
-                                            if (pacedStreamingReasoning.isNotEmpty()) add(ChatPart.Reasoning(pacedStreamingReasoning))
-                                            if (pacedStreamingText.isNotEmpty()) add(ChatPart.Text(pacedStreamingText))
-                                        }
-                                        baseMessages + ChatMessage(
-                                            id = "active_assistant_turn",
-                                            type = "assistant",
-                                            agent = liveAgent,
-                                            modelId = state.resolvedModelLabel,
-                                            parts = liveParts,
-                                            isStreaming = true,
-                                        )
-                                    }
-                                } else {
-                                    val last = baseMessages.last()
-                                    val persistedReas = last.parts.filterIsInstance<ChatPart.Reasoning>().joinToString("") { it.text }.trim()
-                                    val persistedTxt = last.parts.filterIsInstance<ChatPart.Text>().joinToString("") { it.text }.trim()
-                                    val mergedParts = last.parts.toMutableList()
-                                    val liveReasTrim = pacedStreamingReasoning.trim()
-                                    if (
-                                        liveReasTrim.isNotEmpty() &&
-                                        persistedReas != liveReasTrim &&
-                                        !persistedReas.contains(liveReasTrim)
-                                    ) {
-                                        val lastReasIdx = mergedParts.indexOfLast { it is ChatPart.Reasoning }
-                                        val lastToolIdx = mergedParts.indexOfLast { it is ChatPart.ToolCall }
-                                        val lastTxtIdxCheck = mergedParts.indexOfLast { it is ChatPart.Text }
-                                        val lastReasText = (mergedParts.getOrNull(lastReasIdx) as? ChatPart.Reasoning)?.text?.trim().orEmpty()
-                                        if (
-                                            lastReasIdx >= 0 &&
-                                            lastReasIdx > lastToolIdx &&
-                                            lastReasIdx > lastTxtIdxCheck &&
-                                            lastReasText.isNotEmpty() &&
-                                            liveReasTrim.startsWith(lastReasText)
-                                        ) {
-                                            mergedParts[lastReasIdx] = ChatPart.Reasoning(pacedStreamingReasoning)
-                                        } else {
-                                            val unsavedReas = if (persistedReas.isNotEmpty() && liveReasTrim.startsWith(persistedReas)) {
-                                                liveReasTrim.removePrefix(persistedReas).trimStart()
-                                            } else {
-                                                pacedStreamingReasoning
-                                            }
-                                            if (unsavedReas.isNotBlank()) {
-                                                mergedParts.add(ChatPart.Reasoning(unsavedReas))
-                                            }
-                                        }
-                                    }
-                                    val liveTxtTrim = pacedStreamingText.trim()
-                                    if (
-                                        liveTxtTrim.isNotEmpty() &&
-                                        persistedTxt != liveTxtTrim &&
-                                        !persistedTxt.contains(liveTxtTrim)
-                                    ) {
-                                        val lastTxtIdx = mergedParts.indexOfLast { it is ChatPart.Text }
-                                        val lastToolIdx = mergedParts.indexOfLast { it is ChatPart.ToolCall }
-                                        val lastTxtText = (mergedParts.getOrNull(lastTxtIdx) as? ChatPart.Text)?.text?.trim().orEmpty()
-                                        if (
-                                            lastTxtIdx >= 0 &&
-                                            lastTxtIdx > lastToolIdx &&
-                                            lastTxtText.isNotEmpty() &&
-                                            liveTxtTrim.startsWith(lastTxtText)
-                                        ) {
-                                            mergedParts[lastTxtIdx] = ChatPart.Text(pacedStreamingText)
-                                        } else {
-                                            val unsavedTxt = if (persistedTxt.isNotEmpty() && liveTxtTrim.startsWith(persistedTxt)) {
-                                                liveTxtTrim.removePrefix(persistedTxt).trimStart()
-                                            } else {
-                                                pacedStreamingText
-                                            }
-                                            if (unsavedTxt.isNotBlank()) {
-                                                mergedParts.add(ChatPart.Text(unsavedTxt))
-                                            }
-                                        }
-                                    }
-                                    baseMessages.dropLast(1) + last.copy(
-                                        parts = mergedParts,
-                                        isStreaming = state.isCurrentSessionBusy,
-                                    )
-                                }
+                                mergeDisplayMessagesWithLiveStream(
+                                    baseMessages = baseMessages,
+                                    hasLiveItem = hasLiveItem,
+                                    liveMergedIntoLast = liveMergedIntoLast,
+                                    liveAgent = liveAgent,
+                                    resolvedModelLabel = state.resolvedModelLabel,
+                                    pacedStreamingReasoning = pacedStreamingReasoning,
+                                    pacedStreamingText = pacedStreamingText,
+                                    isCurrentSessionBusy = state.isCurrentSessionBusy,
+                                )
                             }
                             val showTypingIndicator = false
 
