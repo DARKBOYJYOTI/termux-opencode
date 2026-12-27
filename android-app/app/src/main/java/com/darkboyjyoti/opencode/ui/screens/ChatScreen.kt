@@ -1575,9 +1575,9 @@ fun ChatScreen(
                                                         },
                                                         isTurnStreaming = row.isTurnStreaming,
                                                         onOpenSubagentSession = { subId ->
-                                                            state.currentSession?.id?.let { curId ->
+                                                            if (!curSessionIdForNav.isNullOrBlank()) {
                                                                 vm.saveSessionScrollPosition(
-                                                                    curId,
+                                                                    curSessionIdForNav,
                                                                     listState.firstVisibleItemIndex,
                                                                     listState.firstVisibleItemScrollOffset,
                                                                 )
