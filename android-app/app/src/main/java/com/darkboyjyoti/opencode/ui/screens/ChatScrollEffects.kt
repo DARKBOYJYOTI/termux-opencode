@@ -13,9 +13,97 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import com.darkboyjyoti.opencode.data.ChatMessage
+import com.darkboyjyoti.opencode.data.ChatPart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+
+internal fun mergeDisplayMessagesWithLiveStream(
+    baseMessages: List<ChatMessage>,
+    hasLiveItem: Boolean,
+    liveMergedIntoLast: Boolean,
+    liveAgent: String,
+    resolvedModelLabel: String?,
+    pacedStreamingReasoning: String,
+    pacedStreamingText: String,
+    isCurrentSessionBusy: Boolean,
+): List<ChatMessage> {
+    if (!liveMergedIntoLast) {
+        if (!hasLiveItem) return baseMessages
+        val liveParts = buildList {
+            if (pacedStreamingReasoning.isNotEmpty()) add(ChatPart.Reasoning(pacedStreamingReasoning))
+            if (pacedStreamingText.isNotEmpty()) add(ChatPart.Text(pacedStreamingText))
+        }
+        return baseMessages + ChatMessage(
+            id = "active_assistant_turn",
+            type = "assistant",
+            agent = liveAgent,
+            modelId = resolvedModelLabel,
+            parts = liveParts,
+            isStreaming = true,
+        )
+    }
+    val last = baseMessages.last()
+    val persistedReas = last.parts.filterIsInstance<ChatPart.Reasoning>().joinToString("") { it.text }.trim()
+    val persistedTxt = last.parts.filterIsInstance<ChatPart.Text>().joinToString("") { it.text }.trim()
+    val mergedParts = last.parts.toMutableList()
+
+    val liveReasTrim = pacedStreamingReasoning.trim()
+    if (liveReasTrim.isNotEmpty() && persistedReas != liveReasTrim && !persistedReas.contains(liveReasTrim)) {
+        val lastReasIdx = mergedParts.indexOfLast { it is ChatPart.Reasoning }
+        val lastToolIdx = mergedParts.indexOfLast { it is ChatPart.ToolCall }
+        val lastTxtIdxCheck = mergedParts.indexOfLast { it is ChatPart.Text }
+        val lastReasText = (mergedParts.getOrNull(lastReasIdx) as? ChatPart.Reasoning)?.text?.trim().orEmpty()
+        if (
+            lastReasIdx >= 0 &&
+            lastReasIdx > lastToolIdx &&
+            lastReasIdx > lastTxtIdxCheck &&
+            lastReasText.isNotEmpty() &&
+            liveReasTrim.startsWith(lastReasText)
+        ) {
+            mergedParts[lastReasIdx] = ChatPart.Reasoning(pacedStreamingReasoning)
+        } else {
+            val unsavedReas = if (persistedReas.isNotEmpty() && liveReasTrim.startsWith(persistedReas)) {
+                liveReasTrim.removePrefix(persistedReas).trimStart()
+            } else {
+                pacedStreamingReasoning
+            }
+            if (unsavedReas.isNotBlank()) {
+                mergedParts.add(ChatPart.Reasoning(unsavedReas))
+            }
+        }
+    }
+
+    val liveTxtTrim = pacedStreamingText.trim()
+    if (liveTxtTrim.isNotEmpty() && persistedTxt != liveTxtTrim && !persistedTxt.contains(liveTxtTrim)) {
+        val lastTxtIdx = mergedParts.indexOfLast { it is ChatPart.Text }
+        val lastToolIdx = mergedParts.indexOfLast { it is ChatPart.ToolCall }
+        val lastTxtText = (mergedParts.getOrNull(lastTxtIdx) as? ChatPart.Text)?.text?.trim().orEmpty()
+        if (
+            lastTxtIdx >= 0 &&
+            lastTxtIdx > lastToolIdx &&
+            lastTxtText.isNotEmpty() &&
+            liveTxtTrim.startsWith(lastTxtText)
+        ) {
+            mergedParts[lastTxtIdx] = ChatPart.Text(pacedStreamingText)
+        } else {
+            val unsavedTxt = if (persistedTxt.isNotEmpty() && liveTxtTrim.startsWith(persistedTxt)) {
+                liveTxtTrim.removePrefix(persistedTxt).trimStart()
+            } else {
+                pacedStreamingText
+            }
+            if (unsavedTxt.isNotBlank()) {
+                mergedParts.add(ChatPart.Text(unsavedTxt))
+            }
+        }
+    }
+
+    return baseMessages.dropLast(1) + last.copy(
+        parts = mergedParts,
+        isStreaming = isCurrentSessionBusy,
+    )
+}
 
 internal fun computeAutoFollowAction(info: LazyListLayoutInfo): Int {
     val total = info.totalItemsCount
