@@ -1,5 +1,6 @@
 package com.darkboyjyoti.opencode.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -7,6 +8,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,33 +16,49 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,6 +69,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +80,7 @@ import com.darkboyjyoti.opencode.data.SessionInfo
 import com.darkboyjyoti.opencode.ui.components.DiffViewMode
 import com.darkboyjyoti.opencode.ui.components.OpenCodeDiffView
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
+import com.darkboyjyoti.opencode.ui.theme.ClaudeAccent
 import com.darkboyjyoti.opencode.ui.theme.CoralError
 import com.darkboyjyoti.opencode.ui.theme.EmeraldOk
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
@@ -663,6 +683,632 @@ internal fun ToolCallCard(
                             color = colors.onSurfaceVariant,
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+internal fun toolCategoryIcon(toolName: String): androidx.compose.ui.graphics.vector.ImageVector {
+    val lower = toolName.lowercase()
+    return when {
+        "bash" in lower || "shell" in lower || "exec" in lower -> Icons.Rounded.Terminal
+        "edit" in lower || "write" in lower || "patch" in lower -> Icons.Rounded.EditNote
+        "read" in lower || "view" in lower || "file" in lower -> Icons.Rounded.Description
+        "search" in lower || "grep" in lower || "glob" in lower || "find" in lower -> Icons.Rounded.Search
+        "task" in lower || "agent" in lower || "subagent" in lower -> Icons.Rounded.AutoAwesome
+        else -> Icons.Rounded.Build
+    }
+}
+
+private fun extractActivityReasoningHeadline(raw: String): String {
+    val line = raw.lineSequence()
+        .map { it.trim() }
+        .map { it.removePrefix("#").removePrefix("#").removePrefix("#").trim() }
+        .map { it.trim('*', '_', '`', '>', '-', ' ') }
+        .firstOrNull { it.length >= 4 }
+        ?: return "Thinking"
+    val firstSentence = line.split(Regex("(?<=[.!?])\\s+")).firstOrNull()?.trim().orEmpty().ifBlank { line }
+    return if (firstSentence.length > 88) firstSentence.take(85).trimEnd() + "…" else firstSentence
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ClaudeActivityBottomSheet(
+    steps: List<ChatPart>,
+    isTurnStreaming: Boolean,
+    onDismiss: () -> Unit,
+    onOpenSubagentSession: ((String) -> Unit)? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    val tools = remember(steps) { steps.filterIsInstance<ChatPart.ToolCall>() }
+    val hasRunningTool = remember(tools) { tools.any { it.status == "running" || it.status == "streaming" } }
+    val isLive = isTurnStreaming || hasRunningTool
+
+    var selectedToolIndex by remember { mutableStateOf<Int?>(null) }
+    var expandedReasoningIndices by remember {
+        mutableStateOf(
+            if (steps.size == 1 && steps.firstOrNull() is ChatPart.Reasoning) setOf(0) else emptySet()
+        )
+    }
+
+    val activeSelectedTool = selectedToolIndex?.let { idx ->
+        steps.getOrNull(idx) as? ChatPart.ToolCall
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(colors.onSurfaceVariant.copy(alpha = 0.28f)),
+                )
+            }
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding(),
+        ) {
+            // Claude-style clean top bar: Close / Back on left, centered title, live indicator on right
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                IconButton(
+                    onClick = {
+                        if (activeSelectedTool != null) {
+                            selectedToolIndex = null
+                        } else {
+                            onDismiss()
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.CenterStart),
+                ) {
+                    Icon(
+                        imageVector = if (activeSelectedTool != null) {
+                            Icons.AutoMirrored.Rounded.ArrowBack
+                        } else {
+                            Icons.Rounded.Close
+                        },
+                        contentDescription = if (activeSelectedTool != null) "Back to summary" else "Close",
+                        tint = colors.onSurface,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+
+                val headerTitle = activeSelectedTool?.name ?: "Summary"
+                Text(
+                    text = headerTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 52.dp),
+                )
+
+                if (isLive && activeSelectedTool == null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 12.dp),
+                    ) {
+                        ClaudeWaveDots(
+                            color = colors.primary,
+                            dotSize = 4.dp,
+                            spacing = 2.5.dp,
+                            travelDistance = 2.5.dp,
+                        )
+                    }
+                }
+            }
+
+            AnimatedContent(
+                targetState = activeSelectedTool,
+                transitionSpec = {
+                    fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                },
+                label = "activity_sheet_nav",
+            ) { detailTool ->
+                if (detailTool != null) {
+                    ActivityToolDetailContent(
+                        tool = detailTool,
+                        onOpenSubagentSession = if (onOpenSubagentSession != null) {
+                            { subId ->
+                                onDismiss()
+                                onOpenSubagentSession(subId)
+                            }
+                        } else null,
+                    )
+                } else {
+                    val showTrailingThinkingNode = isTurnStreaming && !hasRunningTool &&
+                        steps.lastOrNull() !is ChatPart.Reasoning
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 160.dp, max = 560.dp)
+                            .nestedScroll(rememberConsumeVerticalScroll()),
+                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
+                    ) {
+                        itemsIndexed(
+                            items = steps,
+                            key = { idx, step ->
+                                when (step) {
+                                    is ChatPart.ToolCall -> "tool_${idx}_${step.name}"
+                                    is ChatPart.Reasoning -> "reason_$idx"
+                                    else -> "step_$idx"
+                                }
+                            },
+                        ) { idx, step ->
+                            val isFirst = idx == 0
+                            val isLast = idx == steps.lastIndex && !showTrailingThinkingNode
+                            when (step) {
+                                is ChatPart.Reasoning -> {
+                                    val isLatestLiveThought = isTurnStreaming && !hasRunningTool && idx == steps.lastIndex
+                                    val isExpanded = idx in expandedReasoningIndices
+                                    ActivityTimelineReasoningRow(
+                                        text = step.text,
+                                        expanded = isExpanded,
+                                        isLive = isLatestLiveThought,
+                                        showTopLine = !isFirst,
+                                        showBottomLine = !isLast,
+                                        onToggle = {
+                                            expandedReasoningIndices = if (isExpanded) {
+                                                expandedReasoningIndices - idx
+                                            } else {
+                                                expandedReasoningIndices + idx
+                                            }
+                                        },
+                                    )
+                                }
+                                is ChatPart.ToolCall -> {
+                                    ActivityTimelineToolRow(
+                                        tool = step,
+                                        showTopLine = !isFirst,
+                                        showBottomLine = !isLast,
+                                        onClick = { selectedToolIndex = idx },
+                                    )
+                                }
+                                else -> Unit
+                            }
+                        }
+
+                        if (showTrailingThinkingNode) {
+                            item(key = "live_thinking_tail") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(IntrinsicSize.Min),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    ActivityTimelineRail(
+                                        showTopLine = steps.isNotEmpty(),
+                                        showBottomLine = false,
+                                        nodeContent = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(ClaudeAccent),
+                                            )
+                                        },
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(start = 10.dp, top = 7.dp, bottom = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = "Thinking",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                        ClaudeWaveDots(
+                                            color = ClaudeAccent,
+                                            dotSize = 3.5.dp,
+                                            spacing = 2.dp,
+                                            travelDistance = 2.dp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivityTimelineRail(
+    showTopLine: Boolean,
+    showBottomLine: Boolean,
+    nodeContent: @Composable () -> Unit,
+) {
+    val lineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+    Column(
+        modifier = Modifier
+            .width(24.dp)
+            .fillMaxHeight(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(1.5.dp)
+                .height(10.dp)
+                .background(if (showTopLine) lineColor else androidx.compose.ui.graphics.Color.Transparent),
+        )
+        Box(
+            modifier = Modifier.size(18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            nodeContent()
+        }
+        Box(
+            modifier = Modifier
+                .width(1.5.dp)
+                .weight(1f)
+                .background(if (showBottomLine) lineColor else androidx.compose.ui.graphics.Color.Transparent),
+        )
+    }
+}
+
+@Composable
+private fun ActivityTimelineReasoningRow(
+    text: String,
+    expanded: Boolean,
+    isLive: Boolean,
+    showTopLine: Boolean,
+    showBottomLine: Boolean,
+    onToggle: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val headline = remember(text) { extractActivityReasoningHeadline(text) }
+    val lineCount = remember(text) { text.trim().lineSequence().count() }
+    val chevronDeg by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(180),
+        label = "sheet_reason_chev",
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        verticalAlignment = Alignment.Top,
+    ) {
+        ActivityTimelineRail(
+            showTopLine = showTopLine,
+            showBottomLine = showBottomLine,
+            nodeContent = {
+                Box(
+                    modifier = Modifier
+                        .size(if (isLive) 8.dp else 7.dp)
+                        .clip(CircleShape)
+                        .background(if (isLive) ClaudeAccent else colors.onSurfaceVariant.copy(alpha = 0.65f)),
+                )
+            },
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 10.dp, bottom = 12.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onToggle() }
+                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = headline,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (isLive) colors.onSurface else colors.onSurface.copy(alpha = 0.9f),
+                    maxLines = if (expanded) 4 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (lineCount > 1) {
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "Collapse" else "Expand",
+                        tint = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .size(18.dp)
+                            .rotate(chevronDeg),
+                    )
+                }
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn(tween(140)) + expandVertically(tween(180), expandFrom = Alignment.Top),
+                exit = fadeOut(tween(100)) + shrinkVertically(tween(140), shrinkTowards = Alignment.Top),
+            ) {
+                Surface(
+                    color = colors.surfaceVariant.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = text.trim(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 38.dp, top = 10.dp, bottom = 10.dp),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(6.dp),
+                        ) {
+                            ToolCopyIconButton(textToCopy = text.trim(), contentDescription = "Copy thought")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivityTimelineToolRow(
+    tool: ChatPart.ToolCall,
+    showTopLine: Boolean,
+    showBottomLine: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val isRunning = tool.status == "running" || tool.status == "streaming"
+    val isError = tool.status == "error"
+    val preview = remember(tool.name, tool.inputSummary) { extractToolPreview(tool.name, tool.inputSummary) }
+    val durationLabel = remember(tool.durationMs) { formatToolDurationCompact(tool.durationMs) }
+    val totalAdd = remember(tool.fileDiffs) { tool.fileDiffs.sumOf { it.additions } }
+    val totalDel = remember(tool.fileDiffs) { tool.fileDiffs.sumOf { it.deletions } }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        verticalAlignment = Alignment.Top,
+    ) {
+        ActivityTimelineRail(
+            showTopLine = showTopLine,
+            showBottomLine = showBottomLine,
+            nodeContent = {
+                when {
+                    isRunning -> ClaudeWaveDots(
+                        color = AmberWarn,
+                        dotSize = 3.2.dp,
+                        spacing = 1.8.dp,
+                        travelDistance = 1.8.dp,
+                    )
+                    isError -> Icon(
+                        imageVector = Icons.Rounded.Error,
+                        contentDescription = null,
+                        tint = CoralError,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    else -> Icon(
+                        imageVector = toolCategoryIcon(tool.name),
+                        contentDescription = null,
+                        tint = colors.onSurface.copy(alpha = 0.82f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            },
+        )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 10.dp, bottom = 10.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { onClick() }
+                .padding(vertical = 6.dp, horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = tool.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = if (isError) CoralError else colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!preview.isNullOrBlank()) {
+                    Text(
+                        text = preview,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (totalAdd > 0 || totalDel > 0) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (totalAdd > 0) {
+                        Text("+$totalAdd", style = MaterialTheme.typography.labelSmall, color = EmeraldOk, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (totalDel > 0) {
+                        Text("-$totalDel", style = MaterialTheme.typography.labelSmall, color = CoralError, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+            if (isRunning) {
+                Text(
+                    text = "running",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AmberWarn,
+                )
+            } else if (durationLabel != null) {
+                Text(
+                    text = durationLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = "Inspect tool",
+                tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActivityToolDetailContent(
+    tool: ChatPart.ToolCall,
+    onOpenSubagentSession: ((String) -> Unit)? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    val durationLabel = remember(tool.durationMs) { formatToolDurationCompact(tool.durationMs) }
+    val statusColor = when (tool.status) {
+        "completed" -> EmeraldOk
+        "error" -> CoralError
+        else -> AmberWarn
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 180.dp, max = 560.dp)
+            .verticalScroll(rememberScrollState())
+            .nestedScroll(rememberConsumeVerticalScroll())
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = toolCategoryIcon(tool.name),
+                contentDescription = null,
+                tint = statusColor,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = tool.status.replaceFirstChar { it.uppercase() },
+                style = MaterialTheme.typography.labelMedium,
+                color = statusColor,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (durationLabel != null) {
+                Text(
+                    text = "· $durationLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            if (tool.fileDiffs.isNotEmpty()) {
+                val totalAdd = remember(tool.fileDiffs) { tool.fileDiffs.sumOf { it.additions } }
+                val totalDel = remember(tool.fileDiffs) { tool.fileDiffs.sumOf { it.deletions } }
+                Spacer(Modifier.weight(1f))
+                if (totalAdd > 0) {
+                    Text("+$totalAdd", style = MaterialTheme.typography.labelSmall, color = EmeraldOk, fontWeight = FontWeight.SemiBold)
+                }
+                if (totalDel > 0) {
+                    Text("-$totalDel", style = MaterialTheme.typography.labelSmall, color = CoralError, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        if (tool.fileDiffs.isNotEmpty()) {
+            tool.fileDiffs.forEach { fileDiff ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, colors.outline.copy(alpha = 0.7f), RoundedCornerShape(12.dp)),
+                ) {
+                    if (tool.fileDiffs.size > 1) {
+                        Text(
+                            text = fileDiff.displayPath,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.surfaceVariant)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                    OpenCodeDiffView(
+                        diff = fileDiff,
+                        viewMode = DiffViewMode.UNIFIED,
+                        initialMaxRows = 160,
+                    )
+                }
+            }
+        } else {
+            ToolInputDetails(tool = tool)
+        }
+
+        if (!tool.error.isNullOrBlank()) {
+            ToolOutputBox(output = tool.error, isError = true)
+        }
+        if (tool.fileDiffs.isEmpty() && tool.outputSummary.isNotBlank()) {
+            ToolOutputBox(output = tool.outputSummary, isError = false)
+        }
+
+        val childSid = tool.childSessionId
+        if (!childSid.isNullOrBlank() && onOpenSubagentSession != null) {
+            Surface(
+                color = colors.primaryContainer.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(1.dp, colors.primary.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                    .clickable { onOpenSubagentSession(childSid) },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, null, tint = colors.primary, modifier = Modifier.size(15.dp))
+                    Text(
+                        text = "Open Subagent",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primary,
+                    )
+                    Icon(Icons.Rounded.ChevronRight, null, tint = colors.primary, modifier = Modifier.size(16.dp))
                 }
             }
         }

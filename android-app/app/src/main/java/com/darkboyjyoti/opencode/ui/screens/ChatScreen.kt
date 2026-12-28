@@ -236,8 +236,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 private val CHAT_LIST_TOP_PADDING = 16.dp
 private val CHAT_LIST_ITEM_SPACING = 20.dp
-private val CHAT_LIST_BASE_BOTTOM_PADDING = 14.dp
-private val CHAT_BOTTOM_SNAP_THRESHOLD = 56.dp
+private val CHAT_LIST_BASE_BOTTOM_PADDING = 24.dp
+private val CHAT_BOTTOM_SNAP_THRESHOLD = 72.dp
 private val SKILL_MENTION_REGEX = Regex("(?:^|\\s)@([^\\s@]*)$")
 private val LINKED_MENTION_REGEX = Regex("(?:^|\\s)@([^\\s@]+)")
 
@@ -694,8 +694,7 @@ fun ChatScreen(
     val activeTurnItemHeights = remember { mutableStateMapOf<String, Int>() }
     var lastKnownActiveTurnHeightPx by remember { mutableIntStateOf(0) }
     var activeTurnTypingHeightPx by remember { mutableIntStateOf(0) }
-    var activeExpandedGroupKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
-    var activeExpandedStepItemKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
+    var activeActivitySheetKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
     var imePushedUpPx by remember(state.currentSession?.id) { mutableIntStateOf(0) }
     var isWaitingImeCloseForSend by remember { mutableStateOf(false) }
 
@@ -792,18 +791,6 @@ fun ChatScreen(
                 }
                 return Offset.Zero
             }
-        }
-    }
-
-    // Pause auto-follow when user opens a specific tool/thinking card to read its output;
-    // expanding the group list itself still allows smart auto-follow when at the bottom.
-    // Closing the card while already at the bottom during a live turn resumes smart auto-follow.
-    LaunchedEffect(activeExpandedStepItemKey) {
-        if (activeExpandedStepItemKey != null) {
-            autoFollowEnabled = false
-            userScrolledTowardBottom = false
-        } else if (hasLiveItem && isStrictlyAtContentBottom) {
-            autoFollowEnabled = true
         }
     }
 
@@ -1507,15 +1494,12 @@ fun ChatScreen(
                                                         vm.selectSession(sub)
                                                     },
                                                     onHeaderCollapsed = null,
-                                                    expandedGroupKey = activeExpandedGroupKey,
+                                                    expandedGroupKey = null,
                                                     onToggleGroup = { gKey ->
-                                                        activeExpandedGroupKey = if (activeExpandedGroupKey == gKey) null else gKey
-                                                        activeExpandedStepItemKey = null
+                                                        activeActivitySheetKey = gKey
                                                     },
-                                                    expandedStepItemKey = activeExpandedStepItemKey,
-                                                    onToggleStepItem = { iKey ->
-                                                        activeExpandedStepItemKey = if (activeExpandedStepItemKey == iKey) null else iKey
-                                                    },
+                                                    expandedStepItemKey = null,
+                                                    onToggleStepItem = {},
                                                     onRegenerate = null,
                                                     onRetryError = if (
                                                         msg.type == "error" &&
@@ -1548,14 +1532,8 @@ fun ChatScreen(
                                                     isDeepInterleaved = row.isDeepInterleaved,
                                                     allSteps = row.allSteps,
                                                     hasNormalTextReply = row.hasNormalTextReply,
-                                                    expandedGroupKey = activeExpandedGroupKey,
-                                                    onToggleGroup = { gKey ->
-                                                        activeExpandedGroupKey = if (activeExpandedGroupKey == gKey) null else gKey
-                                                        activeExpandedStepItemKey = null
-                                                    },
-                                                    expandedStepItemKey = activeExpandedStepItemKey,
-                                                    onToggleStepItem = { iKey ->
-                                                        activeExpandedStepItemKey = if (activeExpandedStepItemKey == iKey) null else iKey
+                                                    onOpenActivity = { gKey ->
+                                                        activeActivitySheetKey = gKey
                                                     },
                                                 )
                                             }
@@ -1564,26 +1542,10 @@ fun ChatScreen(
                                                     InlineStepGroupRow(
                                                         steps = row.steps,
                                                         stateKey = row.segKey,
-                                                        expanded = activeExpandedGroupKey == row.segKey,
-                                                        onToggle = {
-                                                            activeExpandedGroupKey = if (activeExpandedGroupKey == row.segKey) null else row.segKey
-                                                            activeExpandedStepItemKey = null
-                                                        },
-                                                        expandedItemKey = activeExpandedStepItemKey,
-                                                        onToggleItem = { iKey ->
-                                                            activeExpandedStepItemKey = if (activeExpandedStepItemKey == iKey) null else iKey
+                                                        onOpenSheet = {
+                                                            activeActivitySheetKey = row.segKey
                                                         },
                                                         isTurnStreaming = row.isTurnStreaming,
-                                                        onOpenSubagentSession = { subId ->
-                                                            if (!curSessionIdForNav.isNullOrBlank()) {
-                                                                vm.saveSessionScrollPosition(
-                                                                    curSessionIdForNav,
-                                                                    listState.firstVisibleItemIndex,
-                                                                    listState.firstVisibleItemScrollOffset,
-                                                                )
-                                                            }
-                                                            vm.openSessionById(subId)
-                                                        },
                                                     )
                                                 }
                                             }
@@ -1786,6 +1748,43 @@ fun ChatScreen(
                                             tint = if (hasLiveItem) colors.primary else colors.onSurface,
                                             modifier = Modifier.size(21.dp),
                                         )
+                                    }
+                                }
+                            }
+
+                            // Claude-style Live Activity Bottom Sheet (0px chat reflow on open/close)
+                            val openSheetKey = activeActivitySheetKey
+                            if (openSheetKey != null) {
+                                val resolvedSheetData = remember(openSheetKey, chatRows) {
+                                    chatRows.firstNotNullOfOrNull { r ->
+                                        when (r) {
+                                            is ChatListRow.AssistantSteps ->
+                                                if (r.segKey == openSheetKey) (r.steps to r.isTurnStreaming) else null
+                                            is ChatListRow.AssistantHeader ->
+                                                if ("${r.msg.id}_header" == openSheetKey) (r.allSteps to r.msg.isStreaming) else null
+                                            else -> null
+                                        }
+                                    }
+                                }
+                                if (resolvedSheetData != null && resolvedSheetData.first.isNotEmpty()) {
+                                    ClaudeActivityBottomSheet(
+                                        steps = resolvedSheetData.first,
+                                        isTurnStreaming = resolvedSheetData.second,
+                                        onDismiss = { activeActivitySheetKey = null },
+                                        onOpenSubagentSession = { subId ->
+                                            if (!curSessionIdForNav.isNullOrBlank()) {
+                                                vm.saveSessionScrollPosition(
+                                                    curSessionIdForNav,
+                                                    listState.firstVisibleItemIndex,
+                                                    listState.firstVisibleItemScrollOffset,
+                                                )
+                                            }
+                                            vm.openSessionById(subId)
+                                        },
+                                    )
+                                } else {
+                                    LaunchedEffect(openSheetKey) {
+                                        activeActivitySheetKey = null
                                     }
                                 }
                             }
@@ -4334,7 +4333,7 @@ private fun extractReasoningHeadline(raw: String): String? {
         .map { it.trim() }
         .map { it.removePrefix("#").removePrefix("#").removePrefix("#").trim() }
         .map { it.trim('*', '_', '`', '>', '-', ' ') }
-        .firstOrNull { it.length >= 4 }
+        .firstOrNull { it.length >= 12 }
         ?: return null
     val firstSentence = line.split(Regex("(?<=[.!?])\\s+")).firstOrNull()?.trim().orEmpty().ifBlank { line }
     return if (firstSentence.length > 72) firstSentence.take(69).trimEnd() + "…" else firstSentence
@@ -4386,155 +4385,118 @@ private fun summarizeStepGroup(steps: List<ChatPart>): Pair<String, String?> {
 private fun InlineStepGroupRow(
     steps: List<ChatPart>,
     stateKey: String,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    expandedItemKey: String?,
-    onToggleItem: (String) -> Unit,
+    onOpenSheet: () -> Unit,
     isTurnStreaming: Boolean = false,
-    onOpenSubagentSession: ((String) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val tools = remember(steps) { steps.filterIsInstance<ChatPart.ToolCall>() }
-    val hasReasoning = remember(steps) { steps.any { it is ChatPart.Reasoning } }
     val hasError = remember(tools) { tools.any { it.status == "error" } }
     val isRunning = remember(tools) { tools.any { it.status == "running" || it.status == "streaming" } }
     val isActiveLive = isRunning || isTurnStreaming
     val (summaryTitle, summaryBadge) = remember(steps) { summarizeStepGroup(steps) }
 
-    val chevDeg by animateFloatAsState(
-        targetValue = if (expanded) 90f else 0f,
-        animationSpec = tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-        label = "inline_step_chev",
-    )
+    var liveElapsedSec by remember(stateKey) { mutableIntStateOf(0) }
+    LaunchedEffect(stateKey, isActiveLive) {
+        if (isActiveLive) {
+            while (true) {
+                delay(1000L)
+                liveElapsedSec += 1
+            }
+        }
+    }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .clickable { onToggle() }
-                .padding(vertical = 5.dp, horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+    val displayBadge = remember(summaryBadge, isActiveLive, liveElapsedSec) {
+        when {
+            !summaryBadge.isNullOrBlank() -> summaryBadge
+            isActiveLive && liveElapsedSec > 0 -> "${liveElapsedSec}s"
+            else -> null
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onOpenSheet() }
+            .padding(vertical = 6.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier.width(18.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier = Modifier.width(18.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                when {
-                    isActiveLive -> {
-                        ClaudeWaveDots(
-                            color = colors.primary,
-                            dotSize = 4.dp,
-                            spacing = 2.5.dp,
-                            travelDistance = 2.5.dp,
-                        )
-                    }
-                    hasError -> {
-                        Icon(
-                            imageVector = Icons.Rounded.Error,
-                            contentDescription = null,
-                            tint = CoralError,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
-                    !hasReasoning && tools.isNotEmpty() -> {
-                        Icon(
-                            imageVector = Icons.Rounded.Terminal,
-                            contentDescription = null,
-                            tint = colors.onSurfaceVariant.copy(alpha = 0.78f),
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
-                    else -> {
-                        Icon(
-                            imageVector = Icons.Rounded.Schedule,
-                            contentDescription = null,
-                            tint = colors.onSurfaceVariant.copy(alpha = 0.75f),
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
+            when {
+                isActiveLive -> {
+                    ClaudeWaveDots(
+                        color = ClaudeAccent,
+                        dotSize = 3.8.dp,
+                        spacing = 2.2.dp,
+                        travelDistance = 2.2.dp,
+                    )
+                }
+                hasError -> {
+                    Icon(
+                        imageVector = Icons.Rounded.Error,
+                        contentDescription = null,
+                        tint = CoralError,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                tools.isNotEmpty() -> {
+                    Icon(
+                        imageVector = toolCategoryIcon(tools.last().name),
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant.copy(alpha = 0.78f),
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                else -> {
+                    Icon(
+                        imageVector = Icons.Rounded.Schedule,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier.size(15.dp),
+                    )
                 }
             }
+        }
+        androidx.compose.animation.AnimatedContent(
+            targetState = summaryTitle,
+            transitionSpec = {
+                fadeIn(tween(150, easing = androidx.compose.animation.core.FastOutSlowInEasing)) togetherWith
+                    fadeOut(tween(110, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+            },
+            modifier = Modifier.weight(1f, fill = false),
+            label = "claude_step_row_title",
+        ) { titleText ->
             Text(
-                text = summaryTitle,
+                text = titleText,
                 style = MaterialTheme.typography.bodySmall,
                 color = when {
                     hasError -> CoralError
-                    isActiveLive -> colors.primary
-                    else -> colors.onSurfaceVariant.copy(alpha = 0.92f)
+                    isActiveLive -> colors.onSurface.copy(alpha = 0.88f)
+                    else -> colors.onSurfaceVariant.copy(alpha = 0.9f)
                 },
                 fontWeight = if (isActiveLive) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (!summaryBadge.isNullOrBlank()) {
-                Text(
-                    text = summaryBadge,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant.copy(alpha = 0.7f),
-                    maxLines = 1,
-                )
-            }
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = if (expanded) "Hide step" else "Show step",
-                tint = colors.onSurfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier
-                    .size(15.dp)
-                    .rotate(chevDeg),
             )
         }
-
-        AnimatedVisibility(
-            visible = expanded,
-            enter = fadeIn(tween(160, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
-                expandVertically(
-                    expandFrom = Alignment.Top,
-                    animationSpec = androidx.compose.animation.core.spring(
-                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
-                    ),
-                ),
-            exit = fadeOut(tween(130, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
-                shrinkVertically(
-                    shrinkTowards = Alignment.Top,
-                    animationSpec = androidx.compose.animation.core.spring(
-                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
-                    ),
-                ),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 4.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.surfaceVariant.copy(alpha = 0.52f))
-                    .border(1.dp, colors.outline.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                steps.forEachIndexed { idx, step ->
-                    val itemKey = "${stateKey}_item_$idx"
-                    when (step) {
-                        is ChatPart.Reasoning -> InlineReasoningContent(
-                            text = step.text,
-                            expanded = expandedItemKey == itemKey,
-                            onToggle = { onToggleItem(itemKey) },
-                        )
-                        is ChatPart.ToolCall -> ToolCallCard(
-                            tool = step,
-                            expanded = expandedItemKey == itemKey,
-                            onToggle = { onToggleItem(itemKey) },
-                            onOpenSubagentSession = onOpenSubagentSession,
-                        )
-                        else -> Unit
-                    }
-                }
-            }
+        if (!displayBadge.isNullOrBlank()) {
+            Text(
+                text = displayBadge,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant.copy(alpha = 0.68f),
+                maxLines = 1,
+            )
         }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = "View activity summary",
+            tint = colors.onSurfaceVariant.copy(alpha = 0.62f),
+            modifier = Modifier.size(16.dp),
+        )
     }
 }
 
@@ -5172,10 +5134,8 @@ private fun MessageItem(
                                 InlineStepGroupRow(
                                     steps = seg.steps,
                                     stateKey = segKey,
-                                    expanded = expandedGroupKey == segKey,
-                                    onToggle = { onToggleGroup(segKey) },
-                                    expandedItemKey = expandedStepItemKey,
-                                    onToggleItem = onToggleStepItem,
+                                    onOpenSheet = { onToggleGroup(segKey) },
+                                    isTurnStreaming = msg.isStreaming,
                                 )
                             }
                             is TurnSegment.Text -> MarkdownText(markdown = seg.text)
@@ -5632,10 +5592,7 @@ private fun AssistantMessageHeader(
     isDeepInterleaved: Boolean,
     allSteps: List<ChatPart>,
     hasNormalTextReply: Boolean,
-    expandedGroupKey: String?,
-    onToggleGroup: (String) -> Unit,
-    expandedStepItemKey: String?,
-    onToggleStepItem: (String) -> Unit,
+    onOpenActivity: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val matchedModel = remember(msg.modelId, models) {
@@ -5658,12 +5615,6 @@ private fun AssistantMessageHeader(
     val stepsHasError = failedTools.isNotEmpty()
     val stepsHasRunningTool = allSteps.filterIsInstance<ChatPart.ToolCall>().any { it.status == "running" || it.status == "streaming" }
     val headerGroupKey = "${msg.id}_header"
-    val headerStepsExpanded = expandedGroupKey == headerGroupKey
-    val headerChevDeg by animateFloatAsState(
-        targetValue = if (headerStepsExpanded) 90f else 0f,
-        animationSpec = tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-        label = "header_steps_chev_flat",
-    )
     val liveActivityLabel = remember(allSteps, msg.isStreaming, hasNormalTextReply) {
         val toolCalls = allSteps.filterIsInstance<ChatPart.ToolCall>()
         val runningTool = toolCalls.lastOrNull { it.status == "running" || it.status == "streaming" }
@@ -5688,154 +5639,97 @@ private fun AssistantMessageHeader(
         }
     }
     val isWorking = msg.isStreaming || stepsHasRunningTool
-    val hasActiveInlineStep = isDeepInterleaved && stepsHasRunningTool
-    // When inline steps already exist below the header, keep the header text calm instead of
-    // flashing "(Thinking)" on/off in the brief gap between consecutive tools, while still
-    // showing the subtle wave indicator if the model is thinking between steps.
-    val showHeaderWave = isWorking && !hasActiveInlineStep
-    val rightStatusText = remember(liveActivityLabel, failedToolLabel, stepsCountLabel, isDeepInterleaved, hasActiveInlineStep, allSteps.isEmpty()) {
+    // When inline activity rows exist below the header, keep the header clean and calm
+    // (agent + model only) so we never duplicate "(Thinking)" or wave dots on two stacked lines.
+    val hasInlineStepsBelow = isDeepInterleaved && allSteps.isNotEmpty()
+    val showHeaderWave = isWorking && !hasInlineStepsBelow
+    val rightStatusText = remember(liveActivityLabel, failedToolLabel, stepsCountLabel, isDeepInterleaved, hasInlineStepsBelow) {
         when {
-            !hasActiveInlineStep && (!isDeepInterleaved || allSteps.isEmpty()) && liveActivityLabel != null -> "($liveActivityLabel)"
+            hasInlineStepsBelow -> null
+            (!isDeepInterleaved || allSteps.isEmpty()) && liveActivityLabel != null -> "($liveActivityLabel)"
             !isDeepInterleaved && failedToolLabel != null -> "· $failedToolLabel"
             !isDeepInterleaved && stepsCountLabel != null -> "· $stepsCountLabel"
             else -> null
         }
     }
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = 4.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .then(
+                if (hasHeaderSteps) {
+                    Modifier.clickable { onOpenActivity(headerGroupKey) }
+                } else Modifier
+            )
+            .padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .then(
-                    if (hasHeaderSteps) {
-                        Modifier.clickable { onToggleGroup(headerGroupKey) }
-                    } else Modifier
-                )
-                .padding(vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(agentAccentColor(msg.agent))
-            )
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(agentAccentColor(msg.agent))
+        )
+        Text(
+            text = msg.agent ?: "opencode",
+            style = MaterialTheme.typography.labelSmall,
+            color = agentAccentColor(msg.agent),
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+        displayModelName?.let {
             Text(
-                text = msg.agent ?: "opencode",
+                text = "· $it",
                 style = MaterialTheme.typography.labelSmall,
-                color = agentAccentColor(msg.agent),
-                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurfaceVariant,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
-            displayModelName?.let {
+        }
+        androidx.compose.animation.AnimatedContent(
+            targetState = rightStatusText,
+            transitionSpec = {
+                fadeIn(tween(150, easing = androidx.compose.animation.core.FastOutSlowInEasing)) togetherWith
+                    fadeOut(tween(120, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+            },
+            label = "header_activity_anim_flat",
+        ) { statusTxt ->
+            if (statusTxt != null) {
                 Text(
-                    text = "· $it",
+                    text = statusTxt,
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
+                    color = when {
+                        stepsHasError -> CoralError
+                        statusTxt.startsWith("(") -> colors.primary
+                        else -> colors.onSurfaceVariant.copy(alpha = 0.9f)
+                    },
+                    fontWeight = if (statusTxt.startsWith("(")) FontWeight.Medium else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-            }
-            androidx.compose.animation.AnimatedContent(
-                targetState = rightStatusText,
-                transitionSpec = {
-                    fadeIn(tween(150, easing = androidx.compose.animation.core.FastOutSlowInEasing)) togetherWith
-                        fadeOut(tween(120, easing = androidx.compose.animation.core.FastOutSlowInEasing))
-                },
-                label = "header_activity_anim_flat",
-            ) { statusTxt ->
-                if (statusTxt != null) {
-                    Text(
-                        text = statusTxt,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = when {
-                            stepsHasError -> CoralError
-                            statusTxt.startsWith("(") -> colors.primary
-                            else -> colors.onSurfaceVariant.copy(alpha = 0.9f)
-                        },
-                        fontWeight = if (statusTxt.startsWith("(")) FontWeight.Medium else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 165.dp),
-                    )
-                }
-            }
-            if (showHeaderWave) {
-                Spacer(Modifier.width(3.dp))
-                ClaudeWaveDots(
-                    color = colors.primary,
-                    dotSize = 4.dp,
-                    spacing = 2.5.dp,
-                    travelDistance = 2.5.dp,
-                )
-            }
-            if (hasHeaderSteps) {
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = if (headerStepsExpanded) "Hide steps" else "Show steps",
-                    tint = colors.onSurfaceVariant.copy(alpha = 0.85f),
-                    modifier = Modifier
-                        .size(16.dp)
-                        .rotate(headerChevDeg),
+                    modifier = Modifier.widthIn(max = 165.dp),
                 )
             }
         }
-
+        if (showHeaderWave) {
+            Spacer(Modifier.width(3.dp))
+            ClaudeWaveDots(
+                color = colors.primary,
+                dotSize = 4.dp,
+                spacing = 2.5.dp,
+                travelDistance = 2.5.dp,
+            )
+        }
         if (hasHeaderSteps) {
-            AnimatedVisibility(
-                visible = headerStepsExpanded,
-                enter = fadeIn(tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
-                    expandVertically(
-                        expandFrom = Alignment.Top,
-                        animationSpec = androidx.compose.animation.core.spring(
-                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
-                        ),
-                    ),
-                exit = fadeOut(tween(140, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
-                    shrinkVertically(
-                        shrinkTowards = Alignment.Top,
-                        animationSpec = androidx.compose.animation.core.spring(
-                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
-                        ),
-                    ),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.surfaceVariant.copy(alpha = 0.52f))
-                        .border(1.dp, colors.outline.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    allSteps.forEachIndexed { idx, step ->
-                        val itemKey = "${headerGroupKey}_item_$idx"
-                        when (step) {
-                            is ChatPart.Reasoning -> InlineReasoningContent(
-                                text = step.text,
-                                expanded = expandedStepItemKey == itemKey,
-                                onToggle = { onToggleStepItem(itemKey) },
-                            )
-                            is ChatPart.ToolCall -> ToolCallCard(
-                                tool = step,
-                                expanded = expandedStepItemKey == itemKey,
-                                onToggle = { onToggleStepItem(itemKey) },
-                            )
-                            else -> Unit
-                        }
-                    }
-                }
-            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = "View activity summary",
+                tint = colors.onSurfaceVariant.copy(alpha = 0.85f),
+                modifier = Modifier.size(16.dp),
+            )
         }
     }
 }
