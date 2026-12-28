@@ -1263,6 +1263,7 @@ internal fun PickerModalDialog(
     title: String,
     badge: String? = null,
     dismissOnClickOutside: Boolean = true,
+    headerActions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
     onDismiss: () -> Unit,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
@@ -1365,6 +1366,7 @@ internal fun PickerModalDialog(
                                 color = colors.onSurfaceVariant,
                             )
                         }
+                        headerActions()
                         Box(
                             modifier = Modifier
                                 .size(32.dp)
@@ -3864,8 +3866,45 @@ fun PluginsManagerSheet(state: AppUiState, vm: MainViewModel) {
         )
     }
 
+    val updatesAvailableCount = remember(state.plugins) {
+        state.plugins.count { !it.isLocal && it.hasUpdate }
+    }
     PickerModalDialog(
         title = "Plugins",
+        headerActions = {
+            IconButton(
+                onClick = { vm.refreshPlugins() },
+                enabled = !state.isLoadingPlugins && !state.pluginActionBusy,
+                modifier = Modifier.size(32.dp),
+            ) {
+                if (state.isLoadingPlugins) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 1.8.dp,
+                        color = colors.primary,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh plugins",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            IconButton(
+                onClick = { vm.checkPluginUpdates() },
+                enabled = !state.pluginActionBusy && !state.isLoadingPlugins,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdateAlt,
+                    contentDescription = "Check plugin updates",
+                    tint = if (updatesAvailableCount > 0) colors.primary else colors.onSurfaceVariant,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+        },
         onDismiss = { vm.closePluginsManager() },
     ) {
         // Install bar
@@ -3898,38 +3937,22 @@ fun PluginsManagerSheet(state: AppUiState, vm: MainViewModel) {
             }
         }
 
-        // Action row: Refresh / Check / Update All
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(
-                onClick = { vm.refreshPlugins() },
-                enabled = !state.isLoadingPlugins && !state.pluginActionBusy,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Refresh", maxLines = 1, style = MaterialTheme.typography.labelMedium)
-            }
-            OutlinedButton(
-                onClick = { vm.checkPluginUpdates() },
-                enabled = !state.pluginActionBusy,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("Check", maxLines = 1, style = MaterialTheme.typography.labelMedium)
-            }
-            OutlinedButton(
+        // Show compact Update All chip only when 2+ updates are available
+        if (updatesAvailableCount >= 2) {
+            FilledTonalButton(
                 onClick = { vm.updatePlugin(null) },
                 enabled = !state.pluginActionBusy,
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.height(34.dp),
             ) {
                 Icon(Icons.Rounded.SystemUpdateAlt, null, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Update", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Update all ($updatesAvailableCount)",
+                    maxLines = 1,
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
         }
 
@@ -3961,8 +3984,9 @@ fun PluginsManagerSheet(state: AppUiState, vm: MainViewModel) {
         HorizontalDivider(color = colors.outline)
 
         // Installed / Configured Plugins List
+        val loadFailed = state.pluginStatusMessage?.startsWith("Could not load plugins", ignoreCase = true) == true
         when {
-            state.isLoadingPlugins -> {
+            state.isLoadingPlugins && state.plugins.isEmpty() -> {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
                     horizontalArrangement = Arrangement.Center,
@@ -3971,6 +3995,32 @@ fun PluginsManagerSheet(state: AppUiState, vm: MainViewModel) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.primary)
                     Spacer(Modifier.width(10.dp))
                     Text("Loading plugins...", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+            }
+            state.plugins.isEmpty() && loadFailed -> {
+                Surface(
+                    color = colors.surfaceVariant.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Couldn't load plugins.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { vm.refreshPlugins() },
+                            enabled = !state.isLoadingPlugins && !state.pluginActionBusy,
+                        ) {
+                            Text("Retry", maxLines = 1)
+                        }
+                    }
                 }
             }
             state.plugins.isEmpty() -> {
@@ -4034,15 +4084,16 @@ fun PluginsManagerSheet(state: AppUiState, vm: MainViewModel) {
                                         )
                                     }
                                 }
+                                val canUpdatePlugin = !plugin.isLocal && plugin.hasUpdate
                                 IconButton(
                                     onClick = { vm.updatePlugin(plugin.id) },
-                                    enabled = !state.pluginActionBusy,
+                                    enabled = canUpdatePlugin && !state.pluginActionBusy,
                                     modifier = Modifier.size(32.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.SystemUpdateAlt,
-                                        contentDescription = "Update plugin",
-                                        tint = colors.onSurfaceVariant,
+                                        contentDescription = if (canUpdatePlugin) "Update available" else "No update available",
+                                        tint = if (canUpdatePlugin) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.28f),
                                         modifier = Modifier.size(17.dp),
                                     )
                                 }
