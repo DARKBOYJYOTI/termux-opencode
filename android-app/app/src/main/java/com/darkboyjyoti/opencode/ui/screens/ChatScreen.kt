@@ -1080,7 +1080,11 @@ fun ChatScreen(
                                 state.messages.indexOfFirst { it.id == rid }
                             }
                             val visibleMessages = remember(state.messages, revertCutoffIdx) {
-                                if (revertCutoffIdx >= 0) state.messages.subList(0, revertCutoffIdx) else state.messages
+                                val sliced = if (revertCutoffIdx >= 0) state.messages.subList(0, revertCutoffIdx) else state.messages
+                                sliced.filterNot { msg ->
+                                    msg.type != "user" && msg.type != "assistant" &&
+                                        msg.text.trimStart().startsWith("Instructions updated:", ignoreCase = true)
+                                }
                             }
                             val revertedCount = if (revertCutoffIdx >= 0) state.messages.size - revertCutoffIdx else 0
                             val baseMessages = remember(visibleMessages) {
@@ -3903,7 +3907,7 @@ private fun AnimatedStopButton(onClick: () -> Unit) {
             Icon(
                 imageVector = Icons.Rounded.Stop,
                 contentDescription = "Stop",
-                tint = colors.onSurface,
+                tint = CoralError,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -4394,6 +4398,22 @@ private fun InlineStepGroupRow(
     isTurnStreaming: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
+    if (steps.isEmpty() && isTurnStreaming) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ClaudeWaveDots(
+                color = colors.primary,
+                dotSize = 4.dp,
+                spacing = 2.5.dp,
+                travelDistance = 2.5.dp,
+            )
+        }
+        return
+    }
     val tools = remember(steps) { steps.filterIsInstance<ChatPart.ToolCall>() }
     val hasError = remember(tools) { tools.any { it.status == "error" } }
     val isRunning = remember(tools) { tools.any { it.status == "running" || it.status == "streaming" } }
@@ -5500,6 +5520,18 @@ private fun buildChatListRows(
                     )
                 )
 
+                if (msg.isStreaming && segments.isEmpty()) {
+                    built.add(
+                        ChatListRow.AssistantSteps(
+                            key = "asst_step_${stableId}_0",
+                            topSpacingDp = 6.dp,
+                            segKey = "${stableId}_seg_0",
+                            steps = emptyList(),
+                            isTurnStreaming = true,
+                        )
+                    )
+                }
+
                 segments.forEachIndexed { segIdx, seg ->
                     val segTop = if (segIdx == 0) 6.dp else 10.dp
                     when (seg) {
@@ -5620,18 +5652,6 @@ private fun AssistantMessageHeader(
     val stepsHasError = failedTools.isNotEmpty()
     val stepsHasRunningTool = allSteps.filterIsInstance<ChatPart.ToolCall>().any { it.status == "running" || it.status == "streaming" }
     val headerGroupKey = "${msg.id}_header"
-    val liveActivityLabel = remember(allSteps, msg.isStreaming, hasNormalTextReply) {
-        val toolCalls = allSteps.filterIsInstance<ChatPart.ToolCall>()
-        val runningTool = toolCalls.lastOrNull { it.status == "running" || it.status == "streaming" }
-        when {
-            runningTool != null -> {
-                val preview = extractToolPreview(runningTool.name, runningTool.inputSummary)
-                if (!preview.isNullOrBlank()) "${runningTool.name} · $preview" else runningTool.name
-            }
-            msg.isStreaming && !hasNormalTextReply -> "Thinking"
-            else -> null
-        }
-    }
     val stepsCountLabel = remember(allSteps) {
         if (allSteps.isEmpty()) null
         else {
@@ -5644,14 +5664,29 @@ private fun AssistantMessageHeader(
         }
     }
     val isWorking = msg.isStreaming || stepsHasRunningTool
-    // When inline activity rows exist below the header, keep the header clean and calm
-    // (agent + model only) so we never duplicate "(Thinking)" or wave dots on two stacked lines.
+    val agentDisplayName = remember(msg.agent) {
+        val raw = msg.agent?.trim().orEmpty().ifBlank { "OpenCode" }
+        raw.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+    }
+    // Live header stays calm (no hardcoded "(Thinking)", no jumping "•••"):
+    // a soft, slow shimmer sweep on the header text signals active work without clutter.
+    val shimmerAlpha = if (isWorking) {
+        val shimmerTrans = androidx.compose.animation.core.rememberInfiniteTransition(label = "hdr_shimmer")
+        val phase by shimmerTrans.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = tween(1600, easing = androidx.compose.animation.core.LinearEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+            ),
+            label = "hdr_shimmer_alpha",
+        )
+        0.55f + (phase * 0.45f)
+    } else 1f
     val hasInlineStepsBelow = isDeepInterleaved && allSteps.isNotEmpty()
-    val showHeaderWave = isWorking && !hasInlineStepsBelow
-    val rightStatusText = remember(liveActivityLabel, failedToolLabel, stepsCountLabel, isDeepInterleaved, hasInlineStepsBelow) {
+    val rightStatusText = remember(failedToolLabel, stepsCountLabel, isDeepInterleaved, hasInlineStepsBelow, isWorking) {
         when {
-            hasInlineStepsBelow -> null
-            (!isDeepInterleaved || allSteps.isEmpty()) && liveActivityLabel != null -> "($liveActivityLabel)"
+            hasInlineStepsBelow || isWorking -> null
             !isDeepInterleaved && failedToolLabel != null -> "· $failedToolLabel"
             !isDeepInterleaved && stepsCountLabel != null -> "· $stepsCountLabel"
             else -> null
@@ -5676,12 +5711,12 @@ private fun AssistantMessageHeader(
             modifier = Modifier
                 .size(8.dp)
                 .clip(CircleShape)
-                .background(agentAccentColor(msg.agent))
+                .background(agentAccentColor(msg.agent).copy(alpha = shimmerAlpha))
         )
         Text(
-            text = msg.agent ?: "opencode",
+            text = agentDisplayName,
             style = MaterialTheme.typography.labelSmall,
-            color = agentAccentColor(msg.agent),
+            color = agentAccentColor(msg.agent).copy(alpha = shimmerAlpha),
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
         )
@@ -5689,7 +5724,7 @@ private fun AssistantMessageHeader(
             Text(
                 text = "· $it",
                 style = MaterialTheme.typography.labelSmall,
-                color = colors.onSurfaceVariant,
+                color = colors.onSurfaceVariant.copy(alpha = shimmerAlpha),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
@@ -5707,26 +5742,13 @@ private fun AssistantMessageHeader(
                 Text(
                     text = statusTxt,
                     style = MaterialTheme.typography.labelSmall,
-                    color = when {
-                        stepsHasError -> CoralError
-                        statusTxt.startsWith("(") -> colors.primary
-                        else -> colors.onSurfaceVariant.copy(alpha = 0.9f)
-                    },
-                    fontWeight = if (statusTxt.startsWith("(")) FontWeight.Medium else FontWeight.Normal,
+                    color = if (stepsHasError) CoralError else colors.onSurfaceVariant.copy(alpha = 0.9f),
+                    fontWeight = FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = 165.dp),
                 )
             }
-        }
-        if (showHeaderWave) {
-            Spacer(Modifier.width(3.dp))
-            ClaudeWaveDots(
-                color = colors.primary,
-                dotSize = 4.dp,
-                spacing = 2.5.dp,
-                travelDistance = 2.5.dp,
-            )
         }
         if (hasHeaderSteps) {
             Icon(
