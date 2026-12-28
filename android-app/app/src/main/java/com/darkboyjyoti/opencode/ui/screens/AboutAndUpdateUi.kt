@@ -2,6 +2,13 @@ package com.darkboyjyoti.opencode.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,11 +18,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -31,6 +40,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.NewReleases
@@ -57,6 +67,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
@@ -69,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.darkboyjyoti.opencode.BuildConfig
+import com.darkboyjyoti.opencode.R
 import com.darkboyjyoti.opencode.data.AppUpdateManager
 import com.darkboyjyoti.opencode.ui.AppUiState
 import com.darkboyjyoti.opencode.ui.AppUpdatePhase
@@ -118,17 +133,22 @@ fun AboutSubPage(
     ) {
         Box(
             modifier = Modifier
-                .size(56.dp)
+                .size(64.dp)
                 .clip(RoundedCornerShape(18.dp))
-                .background(colors.primary.copy(alpha = 0.12f))
-                .border(1.dp, colors.primary.copy(alpha = 0.28f), RoundedCornerShape(18.dp)),
+                .border(1.dp, colors.outline.copy(alpha = 0.45f), RoundedCornerShape(18.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Terminal,
+            Image(
+                painter = painterResource(id = R.drawable.ic_launcher_background),
                 contentDescription = null,
-                tint = colors.primary,
-                modifier = Modifier.size(28.dp),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Image(
+                painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                contentDescription = AppUpdateManager.appDisplayName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
             )
         }
         Text(
@@ -142,6 +162,53 @@ fun AboutSubPage(
             style = MaterialTheme.typography.bodySmall,
             color = colors.onSurfaceVariant,
         )
+        val heartTransition = rememberInfiniteTransition(label = "made_with_heart")
+        val heartAlpha by heartTransition.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "heart_alpha",
+        )
+        val heartScale by heartTransition.animateFloat(
+            initialValue = 0.90f,
+            targetValue = 1.12f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "heart_scale",
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = "Made with ",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant.copy(alpha = 0.85f),
+            )
+            Icon(
+                imageVector = Icons.Rounded.Favorite,
+                contentDescription = "love",
+                tint = Color(0xFFFF5A6E),
+                modifier = Modifier
+                    .size(14.dp)
+                    .graphicsLayer {
+                        alpha = heartAlpha
+                        scaleX = heartScale
+                        scaleY = heartScale
+                    },
+            )
+            Text(
+                text = " by Jyoti Karmakar",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = colors.onSurfaceVariant.copy(alpha = 0.92f),
+            )
+        }
     }
 
     // ── 2. App Updates (GitHub Releases) ───────────────────────────────────────
@@ -174,35 +241,6 @@ fun AboutSubPage(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(
-                        text = "Auto-check on startup",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.onSurface,
-                    )
-                    Text(
-                        text = "Check GitHub Releases on launch",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Switch(
-                    checked = state.settings.autoCheckAppUpdates,
-                    onCheckedChange = { vm.setAutoCheckAppUpdates(it) },
-                    colors = claudeSwitchColors(),
-                )
-            }
-
-            HorizontalDivider(color = colors.outline.copy(alpha = 0.3f))
-
             val statusText = when (upd.phase) {
                 AppUpdatePhase.CHECKING -> "Checking GitHub Releases..."
                 AppUpdatePhase.UPDATE_AVAILABLE -> "Update available: ${upd.updateInfo?.versionTag ?: ""}"
@@ -225,13 +263,15 @@ fun AboutSubPage(
                 fontWeight = if (upd.phase == AppUpdatePhase.UPDATE_AVAILABLE || upd.phase == AppUpdatePhase.READY_TO_INSTALL) {
                     FontWeight.SemiBold
                 } else FontWeight.Normal,
+                textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
             )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.Center,
             ) {
                 Button(
                     onClick = {
@@ -243,36 +283,26 @@ fun AboutSubPage(
                     },
                     enabled = upd.phase != AppUpdatePhase.CHECKING,
                     shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 9.dp),
+                    modifier = Modifier.wrapContentWidth(),
                 ) {
                     if (upd.phase == AppUpdatePhase.CHECKING) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(15.dp),
                             strokeWidth = 2.dp,
                             color = colors.onPrimary,
                         )
                         Spacer(Modifier.width(8.dp))
                         Text("Checking...")
                     } else if (upd.updateInfo != null && (upd.phase == AppUpdatePhase.UPDATE_AVAILABLE || upd.phase == AppUpdatePhase.READY_TO_INSTALL)) {
-                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(if (upd.phase == AppUpdatePhase.READY_TO_INSTALL) "Install Update" else "View Update")
                     } else {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Check for Updates")
                     }
-                }
-
-                OutlinedButton(
-                    onClick = { openUrl(AppUpdateManager.RELEASES_URL) },
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    Text("Releases")
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                 }
             }
         }
@@ -342,17 +372,7 @@ fun AboutSubPage(
         }
     }
 
-    // ── 4. Subtle Footer Metadata ──────────────────────────────────────────────
-    Text(
-        text = "${BuildConfig.APPLICATION_ID} · Build ${BuildConfig.VERSION_CODE}",
-        style = MaterialTheme.typography.labelSmall,
-        fontFamily = MonoFontFamily,
-        color = colors.onSurfaceVariant.copy(alpha = 0.65f),
-        textAlign = TextAlign.Center,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp, bottom = 8.dp),
-    )
+
 
     // ── Detail Modal Dialog for Help / ToS / Privacy / Credits ─────────────────
     val activeDialog = openDialog

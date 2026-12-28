@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.composed
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -30,14 +38,17 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +72,50 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
 import kotlinx.coroutines.delay
+
+
+val LocalOpenDrawer = compositionLocalOf<(() -> Unit)?> { null }
+
+private fun Modifier.horizontalScrollOrOpenDrawer(
+    scrollState: ScrollState,
+    onOpenDrawer: (() -> Unit)?,
+): Modifier = composed {
+    if (onOpenDrawer == null) {
+        return@composed this.horizontalScroll(scrollState)
+    }
+    val thresholdPx = with(LocalDensity.current) { 52.dp.toPx() }
+    val overscrollX = remember(scrollState) { mutableFloatStateOf(0f) }
+    val connection = remember(scrollState, onOpenDrawer, thresholdPx) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                if (scrollState.value == 0 && available.x > 0f && consumed.x == 0f) {
+                    overscrollX.floatValue += available.x
+                    if (overscrollX.floatValue >= thresholdPx) {
+                        overscrollX.floatValue = 0f
+                        onOpenDrawer()
+                    }
+                } else if (consumed.x != 0f || scrollState.value > 0 || available.x < 0f) {
+                    overscrollX.floatValue = 0f
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                overscrollX.floatValue = 0f
+                return Velocity.Zero
+            }
+        }
+    }
+    this
+        .nestedScroll(connection)
+        .horizontalScroll(scrollState)
+}
+
 
 @Immutable
 internal sealed class MdBlock {
@@ -759,7 +814,7 @@ private fun MarkdownBlockItem(block: MdBlock) {
                                         color = colors.onSurface,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState())
+                                            .horizontalScrollOrOpenDrawer(rememberScrollState(), LocalOpenDrawer.current)
                                             .padding(if (isVisualChart) 10.dp else 13.dp),
                                     )
                                     if (isCollapsible) {
@@ -833,7 +888,7 @@ private fun MarkdownTable(
             .clip(RoundedCornerShape(14.dp))
             .background(colors.surfaceVariant)
             .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
-            .horizontalScroll(rememberScrollState()),
+            .horizontalScrollOrOpenDrawer(rememberScrollState(), LocalOpenDrawer.current),
     ) {
         Column {
             // Header row
