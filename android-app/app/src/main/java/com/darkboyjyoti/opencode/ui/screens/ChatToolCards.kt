@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,18 +63,22 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,7 +88,6 @@ import com.darkboyjyoti.opencode.data.SessionInfo
 import com.darkboyjyoti.opencode.ui.components.DiffViewMode
 import com.darkboyjyoti.opencode.ui.components.OpenCodeDiffView
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
-import com.darkboyjyoti.opencode.ui.theme.ClaudeAccent
 import com.darkboyjyoti.opencode.ui.theme.CoralError
 import com.darkboyjyoti.opencode.ui.theme.EmeraldOk
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
@@ -724,7 +728,10 @@ internal fun ClaudeActivityBottomSheet(
     onOpenSubagentSession: ((String) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val density = LocalDensity.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    val summaryListState = rememberLazyListState()
+    var summaryHeightPx by remember { mutableIntStateOf(0) }
     val tools = remember(steps) { steps.filterIsInstance<ChatPart.ToolCall>() }
     val hasRunningTool = remember(tools) { tools.any { it.status == "running" || it.status == "streaming" } }
     val isLive = isTurnStreaming || hasRunningTool
@@ -824,117 +831,136 @@ internal fun ClaudeActivityBottomSheet(
                 }
             }
 
-            AnimatedContent(
-                targetState = activeSelectedTool,
-                transitionSpec = {
-                    fadeIn(tween(150)) togetherWith fadeOut(tween(120))
-                },
-                label = "activity_sheet_nav",
-            ) { detailTool ->
-                if (detailTool != null) {
-                    ActivityToolDetailContent(
-                        tool = detailTool,
-                        onOpenSubagentSession = if (onOpenSubagentSession != null) {
-                            { subId ->
-                                onDismiss()
-                                onOpenSubagentSession(subId)
-                            }
-                        } else null,
-                    )
-                } else {
-                    val showTrailingThinkingNode = isTurnStreaming && !hasRunningTool &&
-                        steps.lastOrNull() !is ChatPart.Reasoning
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 160.dp, max = 560.dp)
-                            .nestedScroll(rememberActivitySheetConsumeScroll()),
-                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
-                    ) {
-                        itemsIndexed(
-                            items = steps,
-                            key = { idx, step ->
-                                when (step) {
-                                    is ChatPart.ToolCall -> "tool_${idx}_${step.name}"
-                                    is ChatPart.Reasoning -> "reason_$idx"
-                                    else -> "step_$idx"
-                                }
-                            },
-                        ) { idx, step ->
-                            val isFirst = idx == 0
-                            val isLast = idx == steps.lastIndex && !showTrailingThinkingNode
-                            when (step) {
-                                is ChatPart.Reasoning -> {
-                                    val isLatestLiveThought = isTurnStreaming && !hasRunningTool && idx == steps.lastIndex
-                                    val isExpanded = idx in expandedReasoningIndices
-                                    ActivityTimelineReasoningRow(
-                                        text = step.text,
-                                        expanded = isExpanded,
-                                        isLive = isLatestLiveThought,
-                                        showTopLine = !isFirst,
-                                        showBottomLine = !isLast,
-                                        onToggle = {
-                                            expandedReasoningIndices = if (isExpanded) {
-                                                expandedReasoningIndices - idx
-                                            } else {
-                                                expandedReasoningIndices + idx
-                                            }
-                                        },
-                                    )
-                                }
-                                is ChatPart.ToolCall -> {
-                                    ActivityTimelineToolRow(
-                                        tool = step,
-                                        showTopLine = !isFirst,
-                                        showBottomLine = !isLast,
-                                        onClick = { selectedToolIndex = idx },
-                                    )
-                                }
-                                else -> Unit
+            val preservedHeightDp = with(density) { summaryHeightPx.toDp() }.coerceIn(180.dp, 560.dp)
+            Box(modifier = Modifier.fillMaxWidth()) {
+                val showTrailingThinkingNode = isTurnStreaming && !hasRunningTool &&
+                    steps.lastOrNull() !is ChatPart.Reasoning
+                LazyColumn(
+                    state = summaryListState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 160.dp, max = 560.dp)
+                        .onSizeChanged { sz ->
+                            if (activeSelectedTool == null && sz.height > summaryHeightPx) {
+                                summaryHeightPx = sz.height
+                            } else if (activeSelectedTool == null && sz.height > 0 && summaryHeightPx == 0) {
+                                summaryHeightPx = sz.height
                             }
                         }
+                        .alpha(if (activeSelectedTool == null) 1f else 0f)
+                        .nestedScroll(rememberActivitySheetConsumeScroll()),
+                    userScrollEnabled = activeSelectedTool == null,
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
+                ) {
+                    itemsIndexed(
+                        items = steps,
+                        key = { idx, step ->
+                            when (step) {
+                                is ChatPart.ToolCall -> "tool_${idx}_${step.name}"
+                                is ChatPart.Reasoning -> "reason_$idx"
+                                else -> "step_$idx"
+                            }
+                        },
+                    ) { idx, step ->
+                        val isFirst = idx == 0
+                        val isLast = idx == steps.lastIndex && !showTrailingThinkingNode
+                        when (step) {
+                            is ChatPart.Reasoning -> {
+                                val isLatestLiveThought = isTurnStreaming && !hasRunningTool && idx == steps.lastIndex
+                                val isExpanded = idx in expandedReasoningIndices
+                                ActivityTimelineReasoningRow(
+                                    text = step.text,
+                                    expanded = isExpanded,
+                                    isLive = isLatestLiveThought,
+                                    showTopLine = !isFirst,
+                                    showBottomLine = !isLast,
+                                    onToggle = {
+                                        expandedReasoningIndices = if (isExpanded) {
+                                            expandedReasoningIndices - idx
+                                        } else {
+                                            expandedReasoningIndices + idx
+                                        }
+                                    },
+                                )
+                            }
+                            is ChatPart.ToolCall -> {
+                                ActivityTimelineToolRow(
+                                    tool = step,
+                                    showTopLine = !isFirst,
+                                    showBottomLine = !isLast,
+                                    onClick = { selectedToolIndex = idx },
+                                )
+                            }
+                            else -> Unit
+                        }
+                    }
 
-                        if (showTrailingThinkingNode) {
-                            item(key = "live_thinking_tail") {
+                    if (showTrailingThinkingNode) {
+                        item(key = "live_thinking_tail") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                ActivityTimelineRail(
+                                    showTopLine = steps.isNotEmpty(),
+                                    showBottomLine = false,
+                                    nodeContent = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.primary),
+                                        )
+                                    },
+                                )
                                 Row(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(IntrinsicSize.Min),
-                                    verticalAlignment = Alignment.Top,
+                                        .weight(1f)
+                                        .padding(start = 10.dp, top = 7.dp, bottom = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    ActivityTimelineRail(
-                                        showTopLine = steps.isNotEmpty(),
-                                        showBottomLine = false,
-                                        nodeContent = {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(ClaudeAccent),
-                                            )
-                                        },
+                                    Text(
+                                        text = "Thinking",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onSurfaceVariant,
                                     )
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .padding(start = 10.dp, top = 7.dp, bottom = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(
-                                            text = "Thinking",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = colors.onSurfaceVariant,
-                                        )
-                                        ClaudeWaveDots(
-                                            color = ClaudeAccent,
-                                            dotSize = 3.5.dp,
-                                            spacing = 2.dp,
-                                            travelDistance = 2.dp,
-                                        )
-                                    }
+                                    ClaudeWaveDots(
+                                        color = colors.primary,
+                                        dotSize = 3.5.dp,
+                                        spacing = 2.dp,
+                                        travelDistance = 2.dp,
+                                    )
                                 }
                             }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = activeSelectedTool != null,
+                    enter = fadeIn(tween(150)),
+                    exit = fadeOut(tween(120)),
+                ) {
+                    val detailTool = activeSelectedTool
+                    if (detailTool != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = preservedHeightDp, max = 560.dp)
+                                .background(colors.surface),
+                        ) {
+                            ActivityToolDetailContent(
+                                tool = detailTool,
+                                onOpenSubagentSession = if (onOpenSubagentSession != null) {
+                                    { subId ->
+                                        onDismiss()
+                                        onOpenSubagentSession(subId)
+                                    }
+                                } else null,
+                            )
                         }
                     }
                 }
@@ -1009,7 +1035,7 @@ private fun ActivityTimelineReasoningRow(
                     modifier = Modifier
                         .size(if (isLive) 8.dp else 7.dp)
                         .clip(CircleShape)
-                        .background(if (isLive) ClaudeAccent else colors.onSurfaceVariant.copy(alpha = 0.65f)),
+                        .background(if (isLive) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.65f)),
                 )
             },
         )

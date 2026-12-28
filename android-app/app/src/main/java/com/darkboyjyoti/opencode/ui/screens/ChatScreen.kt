@@ -219,7 +219,6 @@ import com.darkboyjyoti.opencode.ui.components.OpenCodeDiffView
 import com.darkboyjyoti.opencode.ui.components.VoiceInputController
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
 import com.darkboyjyoti.opencode.ui.theme.agentAccentColor
-import com.darkboyjyoti.opencode.ui.theme.ClaudeAccent
 import com.darkboyjyoti.opencode.ui.theme.CoralError
 import com.darkboyjyoti.opencode.ui.theme.EmeraldOk
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
@@ -1722,7 +1721,7 @@ fun ChatScreen(
                                     .padding(bottom = 12.dp + bottomDockHeightDp),
                             ) {
                                 Surface(
-                                    color = colors.surfaceVariant,
+                                    color = colors.surface,
                                     shape = CircleShape,
                                     shadowElevation = 4.dp,
                                     modifier = Modifier
@@ -1730,7 +1729,7 @@ fun ChatScreen(
                                         .size(42.dp)
                                         .border(
                                             width = 1.dp,
-                                            color = if (hasLiveItem) colors.primary.copy(alpha = 0.7f) else colors.outline,
+                                            color = colors.outline,
                                             shape = CircleShape,
                                         )
                                         .clip(CircleShape)
@@ -1745,7 +1744,7 @@ fun ChatScreen(
                                         Icon(
                                             imageVector = Icons.Rounded.ArrowDownward,
                                             contentDescription = "Scroll to latest",
-                                            tint = if (hasLiveItem) colors.primary else colors.onSurface,
+                                            tint = colors.onSurface,
                                             modifier = Modifier.size(21.dp),
                                         )
                                     }
@@ -3217,68 +3216,74 @@ fun ChatScreen(
                             }
                         }
 
-                        // Compact Session Context & Percentage strip right below the Model row
+                        // Always-mounted Session Context strip (muted dummy state on New Chat for 0px blink/reflow)
                         val latestContextMsg = remember(state.messages) {
                             state.messages.lastOrNull { it.type == "assistant" && it.totalTokens > 0 }
                         }
                         val usedContextTokens = latestContextMsg?.totalTokens ?: 0
+                        val hasContextData = state.connection == ConnectionState.CONNECTED && usedContextTokens > 0
                         val contextLimit = state.activeContextLimit.coerceAtLeast(1)
-                        val contextPctFloat = if (usedContextTokens > 0) {
+                        val contextPctFloat = if (hasContextData) {
                             (usedContextTokens.toFloat() / contextLimit.toFloat()).coerceIn(0f, 1f)
                         } else 0f
                         val contextPctInt = (contextPctFloat * 100f).toInt()
                         val animatedContextFraction by animateFloatAsState(
-                            targetValue = contextPctFloat.coerceAtLeast(0.02f),
+                            targetValue = if (hasContextData) contextPctFloat.coerceAtLeast(0.02f) else 0f,
                             animationSpec = tween(250),
                             label = "composerContextBar",
                         )
+                        val animatedContextAlpha by animateFloatAsState(
+                            targetValue = if (hasContextData) 1f else 0.42f,
+                            animationSpec = tween(220),
+                            label = "composerContextAlpha",
+                        )
                         val contextBarColor = when {
+                            !hasContextData -> colors.outline.copy(alpha = 0.35f)
                             contextPctInt >= 85 -> CoralError
                             contextPctInt >= 70 -> AmberWarn
                             else -> colors.primary
                         }
-                        AnimatedVisibility(
-                            visible = state.connection == ConnectionState.CONNECTED && usedContextTokens > 0,
-                            enter = fadeIn(tween(150)) + expandVertically(tween(180)),
-                            exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .alpha(animatedContextAlpha)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = hasContextData) { showContextInfoDialog = true }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Row(
+                            Text(
+                                text = "Context",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant.copy(alpha = 0.78f),
+                            )
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { showContextInfoDialog = true }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    .weight(1f)
+                                    .height(3.5.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(colors.outline.copy(alpha = 0.28f)),
                             ) {
-                                Text(
-                                    text = "Context",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.onSurfaceVariant.copy(alpha = 0.78f),
-                                )
                                 Box(
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .fillMaxWidth(animatedContextFraction)
                                         .height(3.5.dp)
                                         .clip(RoundedCornerShape(99.dp))
-                                        .background(colors.outline.copy(alpha = 0.28f)),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(animatedContextFraction)
-                                            .height(3.5.dp)
-                                            .clip(RoundedCornerShape(99.dp))
-                                            .background(contextBarColor),
-                                    )
-                                }
-                                Text(
-                                    text = "${formatTokenCount(usedContextTokens)} / ${formatTokenCount(contextLimit)} · $contextPctInt%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (contextPctInt >= 70) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (contextPctInt >= 70) contextBarColor else colors.onSurfaceVariant,
-                                    maxLines = 1,
+                                        .background(contextBarColor),
                                 )
                             }
+                            Text(
+                                text = if (hasContextData) {
+                                    "${formatTokenCount(usedContextTokens)} / ${formatTokenCount(contextLimit)} · $contextPctInt%"
+                                } else {
+                                    "0 / ${formatTokenCount(contextLimit)} · 0%"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (hasContextData && contextPctInt >= 70) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (hasContextData && contextPctInt >= 70) contextBarColor else colors.onSurfaceVariant,
+                                maxLines = 1,
+                            )
                         }
                     }
                 }
@@ -4429,7 +4434,7 @@ private fun InlineStepGroupRow(
             when {
                 isActiveLive -> {
                     ClaudeWaveDots(
-                        color = ClaudeAccent,
+                        color = colors.primary,
                         dotSize = 3.8.dp,
                         spacing = 2.2.dp,
                         travelDistance = 2.2.dp,
