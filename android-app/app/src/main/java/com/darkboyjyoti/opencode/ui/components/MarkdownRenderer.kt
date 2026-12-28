@@ -9,6 +9,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlin.math.abs
 import androidx.compose.foundation.layout.Arrangement
@@ -73,39 +75,59 @@ import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
 import kotlinx.coroutines.delay
 
 
-val LocalOpenDrawer = compositionLocalOf<(() -> Unit)?> { null }
+class DrawerDragController(
+    val onDragDelta: (Float) -> Unit,
+    val onDragEnd: (Float) -> Unit,
+)
+
+val LocalDrawerDrag = compositionLocalOf<DrawerDragController?> { null }
 
 private fun Modifier.horizontalScrollOrOpenDrawer(
     scrollState: ScrollState,
-    onOpenDrawer: (() -> Unit)?,
+    drawerDrag: DrawerDragController?,
 ): Modifier = composed {
-    if (onOpenDrawer == null) {
+    if (drawerDrag == null) {
         return@composed this.horizontalScroll(scrollState)
     }
-    val thresholdPx = with(LocalDensity.current) { 52.dp.toPx() }
+    val slopPx = with(LocalDensity.current) { 10.dp.toPx() }
     this
-        .pointerInput(scrollState, onOpenDrawer, thresholdPx) {
+        .pointerInput(scrollState, drawerDrag, slopPx) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val startedAtLeftEdge = scrollState.value == 0
                 if (!startedAtLeftEdge) return@awaitEachGesture
                 val startX = down.position.x
                 val startY = down.position.y
-                var triggered = false
-                while (true) {
-                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                    if (event.changes.size > 1) break
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    if (!change.pressed) break
-                    val dx = change.position.x - startX
-                    val dy = change.position.y - startY
-                    if (!triggered && dx >= thresholdPx && abs(dx) > abs(dy) * 1.4f && scrollState.value == 0) {
-                        triggered = true
-                        onOpenDrawer()
+                var draggingDrawer = false
+                val velocityTracker = VelocityTracker()
+                velocityTracker.addPosition(down.uptimeMillis, down.position)
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                        if (event.changes.size > 1) break
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        val dx = change.position.x - startX
+                        val dy = change.position.y - startY
+                        if (!draggingDrawer) {
+                            if (scrollState.value > 0 || (abs(dy) > slopPx * 1.6f && abs(dy) > abs(dx))) {
+                                break
+                            }
+                            if (dx > slopPx && abs(dx) > abs(dy) * 1.3f && scrollState.value == 0) {
+                                draggingDrawer = true
+                                change.consume()
+                                drawerDrag.onDragDelta(dx)
+                            }
+                        } else {
+                            val deltaX = change.positionChange().x
+                            change.consume()
+                            drawerDrag.onDragDelta(deltaX)
+                        }
                     }
-                    // If user began scrolling the table right (dx < 0), stop watching for sidebar open.
-                    if (scrollState.value > 0 || (abs(dy) > thresholdPx && abs(dy) > abs(dx))) {
-                        break
+                } finally {
+                    if (draggingDrawer) {
+                        drawerDrag.onDragEnd(velocityTracker.calculateVelocity().x)
                     }
                 }
             }
@@ -811,7 +833,7 @@ private fun MarkdownBlockItem(block: MdBlock) {
                                         color = colors.onSurface,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .horizontalScrollOrOpenDrawer(rememberScrollState(), LocalOpenDrawer.current)
+                                            .horizontalScrollOrOpenDrawer(rememberScrollState(), LocalDrawerDrag.current)
                                             .padding(if (isVisualChart) 10.dp else 13.dp),
                                     )
                                     if (isCollapsible) {
@@ -885,7 +907,7 @@ private fun MarkdownTable(
             .clip(RoundedCornerShape(14.dp))
             .background(colors.surfaceVariant)
             .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
-            .horizontalScrollOrOpenDrawer(rememberScrollState(), LocalOpenDrawer.current),
+            .horizontalScrollOrOpenDrawer(rememberScrollState(), LocalDrawerDrag.current),
     ) {
         Column {
             // Header row
