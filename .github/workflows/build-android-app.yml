@@ -1,4 +1,4 @@
-name: Build OpenCode Termux (Android)
+name: Build DuetTone (Android)
 
 on:
   push:
@@ -72,15 +72,15 @@ jobs:
       - name: Prepare named APKs
         run: |
           mkdir -p dist-apks
-          cp android-app/app/build/outputs/apk/debug/app-debug.apk dist-apks/OpenCode-Termux-debug.apk
-          cp android-app/app/build/outputs/apk/release/app-release.apk dist-apks/OpenCode-Termux-release.apk
+          cp android-app/app/build/outputs/apk/debug/app-debug.apk dist-apks/DuetTone-debug.apk
+          cp android-app/app/build/outputs/apk/release/app-release.apk dist-apks/DuetTone-release.apk
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
-          name: opencode-termux-apks
+          name: duettone-apks
           path: |
-            dist-apks/OpenCode-Termux-debug.apk
-            dist-apks/OpenCode-Termux-release.apk
+            dist-apks/DuetTone-debug.apk
+            dist-apks/DuetTone-release.apk
           if-no-files-found: error
           retention-days: 14
