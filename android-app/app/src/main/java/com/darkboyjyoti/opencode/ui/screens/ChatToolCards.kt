@@ -2,13 +2,18 @@ package com.darkboyjyoti.opencode.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -738,14 +743,27 @@ internal fun ClaudeActivityBottomSheet(
     val isLive = isTurnStreaming || hasRunningTool
 
     var selectedToolIndex by remember { mutableStateOf<Int?>(null) }
-    var expandedReasoningIndices by remember {
-        mutableStateOf<Set<Int>>(
-            if (steps.size == 1 && steps.firstOrNull() is ChatPart.Reasoning) setOf(0) else emptySet()
+    var lastSelectedTool by remember { mutableStateOf<ChatPart.ToolCall?>(null) }
+    var expandedReasoningIndex by remember {
+        mutableStateOf<Int?>(
+            if (steps.size == 1 && steps.firstOrNull() is ChatPart.Reasoning) 0 else null
         )
     }
 
     val activeSelectedTool = selectedToolIndex?.let { idx ->
         steps.getOrNull(idx) as? ChatPart.ToolCall
+    }
+    LaunchedEffect(activeSelectedTool) {
+        if (activeSelectedTool != null) {
+            lastSelectedTool = activeSelectedTool
+        }
+    }
+    LaunchedEffect(expandedReasoningIndex) {
+        val idx = expandedReasoningIndex
+        if (idx != null && idx in steps.indices && activeSelectedTool == null) {
+            delay(150)
+            summaryListState.animateScrollToItem(idx)
+        }
     }
 
     ModalBottomSheet(
@@ -791,30 +809,48 @@ internal fun ClaudeActivityBottomSheet(
                     },
                     modifier = Modifier.align(Alignment.CenterStart),
                 ) {
-                    Icon(
-                        imageVector = if (activeSelectedTool != null) {
-                            Icons.AutoMirrored.Rounded.ArrowBack
-                        } else {
-                            Icons.Rounded.Close
+                    AnimatedContent(
+                        targetState = activeSelectedTool != null,
+                        transitionSpec = {
+                            fadeIn(tween(160, easing = FastOutSlowInEasing)) togetherWith
+                                fadeOut(tween(110))
                         },
-                        contentDescription = if (activeSelectedTool != null) "Back to summary" else "Close",
-                        tint = colors.onSurface,
-                        modifier = Modifier.size(22.dp),
-                    )
+                        label = "sheet_nav_icon",
+                    ) { inDetail ->
+                        Icon(
+                            imageVector = if (inDetail) {
+                                Icons.AutoMirrored.Rounded.ArrowBack
+                            } else {
+                                Icons.Rounded.Close
+                            },
+                            contentDescription = if (inDetail) "Back to summary" else "Close",
+                            tint = colors.onSurface,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
 
                 val headerTitle = activeSelectedTool?.name ?: "Summary"
-                Text(
-                    text = headerTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                AnimatedContent(
+                    targetState = headerTitle,
+                    transitionSpec = {
+                        fadeIn(tween(170, easing = FastOutSlowInEasing)) togetherWith
+                            fadeOut(tween(110))
+                    },
+                    label = "sheet_header_title",
                     modifier = Modifier
                         .align(Alignment.Center)
                         .padding(horizontal = 52.dp),
-                )
+                ) { titleText ->
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
                 if (isLive && activeSelectedTool == null) {
                     Box(
@@ -833,7 +869,16 @@ internal fun ClaudeActivityBottomSheet(
             }
 
             val preservedHeightDp = with(density) { summaryHeightPx.toDp() }.coerceIn(180.dp, 560.dp)
-            Box(modifier = Modifier.fillMaxWidth()) {
+            val summaryListAlpha by animateFloatAsState(
+                targetValue = if (activeSelectedTool == null) 1f else 0f,
+                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                label = "sheet_summary_alpha",
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(tween(220, easing = FastOutSlowInEasing)),
+            ) {
                 val showTrailingThinkingNode = isTurnStreaming && !hasRunningTool &&
                     steps.lastOrNull() !is ChatPart.Reasoning
                 LazyColumn(
@@ -848,7 +893,7 @@ internal fun ClaudeActivityBottomSheet(
                                 summaryHeightPx = sz.height
                             }
                         }
-                        .alpha(if (activeSelectedTool == null) 1f else 0f)
+                        .alpha(summaryListAlpha)
                         .nestedScroll(rememberActivitySheetConsumeScroll()),
                     userScrollEnabled = activeSelectedTool == null,
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
@@ -868,7 +913,7 @@ internal fun ClaudeActivityBottomSheet(
                         when (step) {
                             is ChatPart.Reasoning -> {
                                 val isLatestLiveThought = isTurnStreaming && !hasRunningTool && idx == steps.lastIndex
-                                val isExpanded = idx in expandedReasoningIndices
+                                val isExpanded = expandedReasoningIndex == idx
                                 ActivityTimelineReasoningRow(
                                     text = step.text,
                                     expanded = isExpanded,
@@ -876,11 +921,7 @@ internal fun ClaudeActivityBottomSheet(
                                     showTopLine = !isFirst,
                                     showBottomLine = !isLast,
                                     onToggle = {
-                                        expandedReasoningIndices = if (isExpanded) {
-                                            expandedReasoningIndices - idx
-                                        } else {
-                                            expandedReasoningIndices + idx
-                                        }
+                                        expandedReasoningIndex = if (isExpanded) null else idx
                                     },
                                 )
                             }
@@ -942,10 +983,16 @@ internal fun ClaudeActivityBottomSheet(
 
                 androidx.compose.animation.AnimatedVisibility(
                     visible = activeSelectedTool != null,
-                    enter = fadeIn(tween(150)),
-                    exit = fadeOut(tween(120)),
+                    enter = slideInHorizontally(
+                        animationSpec = tween(240, easing = FastOutSlowInEasing),
+                        initialOffsetX = { it / 5 },
+                    ) + fadeIn(tween(180)),
+                    exit = slideOutHorizontally(
+                        animationSpec = tween(200, easing = FastOutSlowInEasing),
+                        targetOffsetX = { it / 5 },
+                    ) + fadeOut(tween(140)),
                 ) {
-                    val detailTool = activeSelectedTool
+                    val detailTool = activeSelectedTool ?: lastSelectedTool
                     if (detailTool != null) {
                         Box(
                             modifier = Modifier
@@ -1205,13 +1252,7 @@ private fun ActivityTimelineToolRow(
                     }
                 }
             }
-            if (isRunning) {
-                Text(
-                    text = "running",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = AmberWarn,
-                )
-            } else if (durationLabel != null) {
+            if (!isRunning && durationLabel != null) {
                 Text(
                     text = durationLabel,
                     style = MaterialTheme.typography.labelSmall,
