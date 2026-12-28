@@ -76,6 +76,7 @@ import kotlinx.coroutines.delay
 
 
 class DrawerDragController(
+    val getTranslationX: () -> Float,
     val onDragDelta: (Float) -> Unit,
     val onDragEnd: (Float) -> Unit,
 )
@@ -97,39 +98,42 @@ private fun Modifier.horizontalScrollOrOpenDrawer(
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 if (scrollState.value != 0) return@awaitEachGesture
-                val startX = down.position.x
+                // Convert local X to stationary window X by adding current drawer translationX.
+                // This eliminates the feedback-loop oscillation caused by reading local coordinates
+                // inside a moving/translated composable!
+                val startScreenX = down.position.x + drawerDrag.getTranslationX()
                 val startY = down.position.y
                 var draggingDrawer = false
-                var lastX = startX
+                var lastScreenX = startScreenX
                 val velocityTracker = VelocityTracker()
-                velocityTracker.addPosition(down.uptimeMillis, down.position)
+                velocityTracker.addPosition(down.uptimeMillis, androidx.compose.ui.geometry.Offset(startScreenX, startY))
                 try {
                     while (true) {
                         val event = awaitPointerEvent(pass = PointerEventPass.Initial)
                         if (event.changes.size > 1) break
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) break
-                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-                        val dx = change.position.x - startX
-                        val dy = change.position.y - startY
+                        val curScreenX = change.position.x + drawerDrag.getTranslationX()
+                        val curY = change.position.y
+                        velocityTracker.addPosition(change.uptimeMillis, androidx.compose.ui.geometry.Offset(curScreenX, curY))
+                        val dx = curScreenX - startScreenX
+                        val dy = curY - startY
                         if (!draggingDrawer) {
-                            // Any vertical or diagonal-up/down movement immediately hands control to chat scroll.
                             if (scrollState.value > 0 || (abs(dy) > vertCancelPx && abs(dy) >= abs(dx))) {
                                 break
                             }
                             if (dx < -horizSlopPx) {
-                                // User intentionally scrolled table right.
                                 break
                             }
                             if (dx > horizSlopPx && abs(dx) > abs(dy) * 2.0f && scrollState.value == 0) {
                                 draggingDrawer = true
-                                lastX = change.position.x
+                                // Start smoothly from 0px delta (no sudden +20dp magnetic tug!)
+                                lastScreenX = curScreenX
                                 change.consume()
-                                drawerDrag.onDragDelta(dx)
                             }
                         } else {
-                            val deltaX = change.position.x - lastX
-                            lastX = change.position.x
+                            val deltaX = curScreenX - lastScreenX
+                            lastScreenX = curScreenX
                             change.consume()
                             drawerDrag.onDragDelta(deltaX)
                         }
