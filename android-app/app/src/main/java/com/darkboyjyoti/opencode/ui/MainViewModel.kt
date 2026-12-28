@@ -146,7 +146,14 @@ data class PluginEntry(
     val source: String = "",
     val enabled: Boolean = true,
     val isBuiltin: Boolean = false,
-)
+    val hasUpdate: Boolean = false,
+    val latestVersion: String = "",
+) {
+    val isLocal: Boolean
+        get() = source.trimStart().startsWith("local", ignoreCase = true) ||
+            source.contains("/.config/opencode/", ignoreCase = true) ||
+            source.contains("file://", ignoreCase = true)
+}
 
 @Immutable
 data class FsEntryMeta(
@@ -4742,34 +4749,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshPlugins() {
         viewModelScope.launch {
+            val prevById = _state.value.plugins.associateBy { it.id }
             _state.update { it.copy(isLoadingPlugins = true) }
             try {
                 val parsed = linkedMapOf<String, PluginEntry>()
 
-                // 1. Live CLI query on connected OpenCode server
-                val (_, listOut, _) = runShellWithOutput(effectiveDir(), "opencode plugin list 2>&1", timeoutMs = 20_000L)
+                // 1. Live CLI query on connected OpenCode server (1x retry if busy/empty)
+                var (cliOk, listOut, cliErr) = runShellWithOutput(effectiveDir(), "opencode plugin list 2>&1", timeoutMs = 20_000L)
+                if (!cliOk || listOut.isBlank()) {
+                    delay(700)
+                    val retry = runShellWithOutput(effectiveDir(), "opencode plugin list 2>&1", timeoutMs = 20_000L)
+                    cliOk = retry.first
+                    listOut = retry.second
+                    cliErr = retry.third
+                }
                 val stripAnsi = Regex("\u001B\\[[;\\d]*[ -/]*[@-~]")
                 listOut.lineSequence()
                     .map { stripAnsi.replace(it, "").trim() }
                     .filter { line ->
-                        line.isNotBlank() &&
+                        if (line.isBlank()) return@filter false
+                        val upper = line.uppercase()
+                        val isTableHeader = (upper.startsWith("ID ") || upper.startsWith("NAME ")) &&
+                            ("VERSION" in upper || "SOURCE" in upper)
+                        val isSeparator = line.all { it == '-' || it == '─' || it == '=' || it == ' ' || it == '|' }
+                        !isTableHeader &&
+                            !isSeparator &&
                             !line.equals("No plugins found", ignoreCase = true) &&
-                            !line.startsWith("Plugins", ignoreCase = true) &&
-                            !line.startsWith("─") && !line.startsWith("=")
+                            !line.startsWith("Plugins", ignoreCase = true)
                     }
                     .forEach { line ->
                         val cleaned = line.removePrefix("•").removePrefix("-").removePrefix("*").trim()
                         if (cleaned.isNotBlank()) {
                             val tokens = cleaned.split(Regex("\\s+"))
                             val id = tokens.first()
+                            if (id.equals("ID", ignoreCase = true) || id.equals("NAME", ignoreCase = true)) return@forEach
                             val version = tokens.drop(1).firstOrNull { it.startsWith("v") || it.firstOrNull()?.isDigit() == true }.orEmpty()
                             val rest = tokens.drop(1).filterNot { it == version }.joinToString(" ")
+                            val prev = prevById[id]
                             parsed[id] = PluginEntry(
                                 id = id,
                                 name = id,
                                 version = version,
                                 source = rest,
                                 enabled = true,
+                                hasUpdate = prev?.hasUpdate ?: false,
+                                latestVersion = prev?.latestVersion.orEmpty(),
                             )
                         }
                     }
@@ -4794,12 +4818,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (spec.isNotBlank() && spec != "*") {
                             val disabled = spec.startsWith("-")
                             val id = spec.removePrefix("-")
+                            val prev = prevById[id]
                             if (id !in parsed) {
                                 parsed[id] = PluginEntry(
                                     id = id,
                                     name = id,
                                     source = if (disabled) "disabled in config" else "config",
                                     enabled = !disabled,
+                                    hasUpdate = prev?.hasUpdate ?: false,
+                                    latestVersion = prev?.latestVersion.orEmpty(),
                                 )
                             } else if (disabled) {
                                 parsed[id] = parsed[id]!!.copy(enabled = false)
@@ -4808,7 +4835,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                _state.update { it.copy(plugins = parsed.values.toList(), isLoadingPlugins = false) }
+                val failedWithoutData = !cliOk && parsed.isEmpty() && rawCfg.isBlank()
+                _state.update { st ->
+                    if (failedWithoutData) {
+                        st.copy(
+                            isLoadingPlugins = false,
+                            pluginStatusMessage = "Could not load plugins${cliErr?.takeIf { e -> e.isNotBlank() }?.let { e -> ": $e" } ?: " — tap Refresh to retry."}",
+                        )
+                    } else {
+                        st.copy(
+                            plugins = parsed.values.toList(),
+                            isLoadingPlugins = false,
+                            pluginStatusMessage = st.pluginStatusMessage?.takeUnless { m -> m.startsWith("Could not load plugins") },
+                        )
+                    }
+                }
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
@@ -4853,8 +4894,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(pluginActionBusy = true, pluginStatusMessage = "Checking for plugin updates...") }
             try {
                 val (ok, out, err) = runShellWithOutput(effectiveDir(), "opencode plugin check 2>&1", timeoutMs = 45_000L)
-                val msg = out.trim().ifBlank { if (ok) "All plugins are up to date." else (err ?: "Check failed") }
-                _state.update { it.copy(pluginActionBusy = false, pluginStatusMessage = msg.take(300)) }
+                val stripAnsi = Regex("\u001B\\[[;\\d]*[ -/]*[@-~]")
+                val cleanLines = out.lineSequence().map { stripAnsi.replace(it, "").trim() }.filter { it.isNotBlank() }.toList()
+                val updateMarkers = listOf("update", "outdated", "available", "behind", "->", "→")
+                var foundCount = 0
+                val updatedPlugins = _state.value.plugins.map { p ->
+                    if (p.isLocal) return@map p.copy(hasUpdate = false, latestVersion = "")
+                    val matchLine = cleanLines.firstOrNull { line ->
+                        val lower = line.lowercase()
+                        p.id.lowercase() in lower &&
+                            updateMarkers.any { m -> m in lower } &&
+                            "up to date" !in lower &&
+                            "up-to-date" !in lower &&
+                            "no update" !in lower
+                    }
+                    if (matchLine != null) {
+                        foundCount++
+                        val arrowMatch = Regex("(?:->|→)\\s*([vV]?[0-9a-zA-Z._-]+)").find(matchLine)
+                        p.copy(hasUpdate = true, latestVersion = arrowMatch?.groupValues?.getOrNull(1).orEmpty())
+                    } else {
+                        p.copy(hasUpdate = false, latestVersion = "")
+                    }
+                }
+                val summaryMsg = when {
+                    !ok && out.isBlank() -> err?.ifBlank { null } ?: "Check failed"
+                    foundCount > 0 -> "$foundCount plugin update${if (foundCount == 1) "" else "s"} available."
+                    out.isNotBlank() -> out.trim().take(240)
+                    else -> "All plugins are up to date."
+                }
+                _state.update {
+                    it.copy(
+                        plugins = updatedPlugins,
+                        pluginActionBusy = false,
+                        pluginStatusMessage = summaryMsg,
+                    )
+                }
             } catch (e: Exception) {
                 _state.update { it.copy(pluginActionBusy = false, pluginStatusMessage = "Check failed: ${e.message ?: "error"}") }
             }
