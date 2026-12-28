@@ -1079,11 +1079,25 @@ fun ChatScreen(
                                 val rid = state.stagedRevertMessageId ?: return@remember -1
                                 state.messages.indexOfFirst { it.id == rid }
                             }
-                            val visibleMessages = remember(state.messages, revertCutoffIdx) {
+                            val visibleMessages = remember(state.messages, revertCutoffIdx, childSubagents) {
                                 val sliced = if (revertCutoffIdx >= 0) state.messages.subList(0, revertCutoffIdx) else state.messages
                                 sliced.filterNot { msg ->
                                     when (msg.type) {
-                                        "user" -> msg.text.trimStart().startsWith("The server restarted while you were working")
+                                        "user" -> {
+                                            val t = msg.text.trimStart()
+                                            if (t.startsWith("The server restarted while you were working")) {
+                                                true
+                                            } else if (t.startsWith("<background-result")) {
+                                                val attrId = Regex("""(?:session_id|sessionId|id)="([^"]+)"""").find(t)?.groupValues?.getOrNull(1)
+                                                val sesId = Regex("""\bses_[A-Za-z0-9_-]+""").find(t)?.value
+                                                val matchedSub = childSubagents.any { sub ->
+                                                    (!attrId.isNullOrBlank() && sub.id == attrId) ||
+                                                        (!sesId.isNullOrBlank() && sub.id == sesId) ||
+                                                        (sub.title?.trim().orEmpty().let { title -> title.length >= 3 && t.contains(title, ignoreCase = true) })
+                                                }
+                                                !matchedSub
+                                            } else false
+                                        }
                                         "assistant" -> false
                                         else -> {
                                             val effectiveText = msg.warningText?.takeIf { it.isNotBlank() } ?: msg.text

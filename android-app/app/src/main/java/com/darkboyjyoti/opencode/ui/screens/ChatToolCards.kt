@@ -761,27 +761,16 @@ internal fun ClaudeActivityBottomSheet(
     val hasRunningTool = remember(tools) { tools.any { it.status == "running" || it.status == "streaming" } }
     val isLive = isTurnStreaming || hasRunningTool
 
-    var selectedToolIndex by remember { mutableStateOf<Int?>(null) }
-    var lastSelectedTool by remember { mutableStateOf<ChatPart.ToolCall?>(null) }
-    var expandedReasoningIndex by remember {
-        mutableStateOf<Int?>(
-            if (steps.size == 1 && steps.firstOrNull() is ChatPart.Reasoning) 0 else null
-        )
-    }
+    var selectedStepIndex by remember { mutableStateOf<Int?>(null) }
+    var lastSelectedStep by remember { mutableStateOf<ChatPart?>(null) }
 
-    val activeSelectedTool = selectedToolIndex?.let { idx ->
-        steps.getOrNull(idx) as? ChatPart.ToolCall
+    val activeSelectedStep = selectedStepIndex?.let { idx ->
+        val s = steps.getOrNull(idx)
+        if (s is ChatPart.ToolCall || s is ChatPart.Reasoning) s else null
     }
-    LaunchedEffect(activeSelectedTool) {
-        if (activeSelectedTool != null) {
-            lastSelectedTool = activeSelectedTool
-        }
-    }
-    LaunchedEffect(expandedReasoningIndex) {
-        val idx = expandedReasoningIndex
-        if (idx != null && idx in steps.indices && activeSelectedTool == null) {
-            delay(150)
-            summaryListState.animateScrollToItem(idx)
+    LaunchedEffect(activeSelectedStep) {
+        if (activeSelectedStep != null) {
+            lastSelectedStep = activeSelectedStep
         }
     }
 
@@ -789,7 +778,7 @@ internal fun ClaudeActivityBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(
-            shouldDismissOnBackPress = activeSelectedTool == null,
+            shouldDismissOnBackPress = activeSelectedStep == null,
         ),
         containerColor = colors.surface,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
@@ -810,8 +799,8 @@ internal fun ClaudeActivityBottomSheet(
             }
         },
     ) {
-        BackHandler(enabled = activeSelectedTool != null) {
-            selectedToolIndex = null
+        BackHandler(enabled = activeSelectedStep != null) {
+            selectedStepIndex = null
         }
         Column(
             modifier = Modifier
@@ -826,8 +815,8 @@ internal fun ClaudeActivityBottomSheet(
             ) {
                 IconButton(
                     onClick = {
-                        if (activeSelectedTool != null) {
-                            selectedToolIndex = null
+                        if (activeSelectedStep != null) {
+                            selectedStepIndex = null
                         } else {
                             onDismiss()
                         }
@@ -835,7 +824,7 @@ internal fun ClaudeActivityBottomSheet(
                     modifier = Modifier.align(Alignment.CenterStart),
                 ) {
                     AnimatedContent(
-                        targetState = activeSelectedTool != null,
+                        targetState = activeSelectedStep != null,
                         transitionSpec = {
                             fadeIn(tween(160, easing = FastOutSlowInEasing)) togetherWith
                                 fadeOut(tween(110))
@@ -855,7 +844,11 @@ internal fun ClaudeActivityBottomSheet(
                     }
                 }
 
-                val headerTitle = activeSelectedTool?.name ?: "Summary"
+                val headerTitle = when (activeSelectedStep) {
+                    is ChatPart.ToolCall -> activeSelectedStep.name
+                    is ChatPart.Reasoning -> "Thinking"
+                    else -> "Summary"
+                }
                 AnimatedContent(
                     targetState = headerTitle,
                     transitionSpec = {
@@ -877,7 +870,7 @@ internal fun ClaudeActivityBottomSheet(
                     )
                 }
 
-                if (isLive && activeSelectedTool == null) {
+                if (isLive && activeSelectedStep == null) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
@@ -895,7 +888,7 @@ internal fun ClaudeActivityBottomSheet(
 
             val preservedHeightDp = with(density) { summaryHeightPx.toDp() }.coerceIn(180.dp, 560.dp)
             val summaryListAlpha by animateFloatAsState(
-                targetValue = if (activeSelectedTool == null) 1f else 0f,
+                targetValue = if (activeSelectedStep == null) 1f else 0f,
                 animationSpec = tween(180, easing = FastOutSlowInEasing),
                 label = "sheet_summary_alpha",
             )
@@ -912,15 +905,15 @@ internal fun ClaudeActivityBottomSheet(
                         .fillMaxWidth()
                         .heightIn(min = 160.dp, max = 560.dp)
                         .onSizeChanged { sz ->
-                            if (activeSelectedTool == null && sz.height > summaryHeightPx) {
+                            if (activeSelectedStep == null && sz.height > summaryHeightPx) {
                                 summaryHeightPx = sz.height
-                            } else if (activeSelectedTool == null && sz.height > 0 && summaryHeightPx == 0) {
+                            } else if (activeSelectedStep == null && sz.height > 0 && summaryHeightPx == 0) {
                                 summaryHeightPx = sz.height
                             }
                         }
                         .alpha(summaryListAlpha)
                         .nestedScroll(rememberActivitySheetConsumeScroll()),
-                    userScrollEnabled = activeSelectedTool == null,
+                    userScrollEnabled = activeSelectedStep == null,
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
                 ) {
                     itemsIndexed(
@@ -938,16 +931,12 @@ internal fun ClaudeActivityBottomSheet(
                         when (step) {
                             is ChatPart.Reasoning -> {
                                 val isLatestLiveThought = isTurnStreaming && !hasRunningTool && idx == steps.lastIndex
-                                val isExpanded = expandedReasoningIndex == idx
                                 ActivityTimelineReasoningRow(
                                     text = step.text,
-                                    expanded = isExpanded,
                                     isLive = isLatestLiveThought,
                                     showTopLine = !isFirst,
                                     showBottomLine = !isLast,
-                                    onToggle = {
-                                        expandedReasoningIndex = if (isExpanded) null else idx
-                                    },
+                                    onClick = { selectedStepIndex = idx },
                                 )
                             }
                             is ChatPart.ToolCall -> {
@@ -955,7 +944,7 @@ internal fun ClaudeActivityBottomSheet(
                                     tool = step,
                                     showTopLine = !isFirst,
                                     showBottomLine = !isLast,
-                                    onClick = { selectedToolIndex = idx },
+                                    onClick = { selectedStepIndex = idx },
                                 )
                             }
                             else -> Unit
@@ -1007,7 +996,7 @@ internal fun ClaudeActivityBottomSheet(
                 }
 
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = activeSelectedTool != null,
+                    visible = activeSelectedStep != null,
                     enter = slideInHorizontally(
                         animationSpec = tween(240, easing = FastOutSlowInEasing),
                         initialOffsetX = { it / 5 },
@@ -1017,23 +1006,27 @@ internal fun ClaudeActivityBottomSheet(
                         targetOffsetX = { it / 5 },
                     ) + fadeOut(tween(140)),
                 ) {
-                    val detailTool = activeSelectedTool ?: lastSelectedTool
-                    if (detailTool != null) {
+                    val detailStep = activeSelectedStep ?: lastSelectedStep
+                    if (detailStep != null) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = preservedHeightDp, max = 560.dp)
                                 .background(colors.surface),
                         ) {
-                            ActivityToolDetailContent(
-                                tool = detailTool,
-                                onOpenSubagentSession = if (onOpenSubagentSession != null) {
-                                    { subId ->
-                                        onDismiss()
-                                        onOpenSubagentSession(subId)
-                                    }
-                                } else null,
-                            )
+                            when (detailStep) {
+                                is ChatPart.ToolCall -> ActivityToolDetailContent(
+                                    tool = detailStep,
+                                    onOpenSubagentSession = if (onOpenSubagentSession != null) {
+                                        { subId ->
+                                            onDismiss()
+                                            onOpenSubagentSession(subId)
+                                        }
+                                    } else null,
+                                )
+                                is ChatPart.Reasoning -> ActivityReasoningDetailContent(text = detailStep.text)
+                                else -> Unit
+                            }
                         }
                     }
                 }
@@ -1079,20 +1072,13 @@ private fun ActivityTimelineRail(
 @Composable
 private fun ActivityTimelineReasoningRow(
     text: String,
-    expanded: Boolean,
     isLive: Boolean,
     showTopLine: Boolean,
     showBottomLine: Boolean,
-    onToggle: () -> Unit,
+    onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val headline = remember(text) { extractActivityReasoningHeadline(text) }
-    val lineCount = remember(text) { text.trim().lineSequence().count() }
-    val chevronDeg by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(180),
-        label = "sheet_reason_chev",
-    )
 
     Row(
         modifier = Modifier
@@ -1112,68 +1098,68 @@ private fun ActivityTimelineReasoningRow(
                 )
             },
         )
-        Column(
+        Row(
             modifier = Modifier
                 .weight(1f)
-                .padding(start = 10.dp, bottom = 12.dp),
+                .padding(start = 10.dp, bottom = 10.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { onClick() }
+                .padding(vertical = 6.dp, horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onToggle() }
-                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            Text(
+                text = headline,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (isLive) colors.onSurface else colors.onSurface.copy(alpha = 0.9f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = "Open thinking",
+                tint = colors.onSurfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActivityReasoningDetailContent(text: String) {
+    val colors = MaterialTheme.colorScheme
+    val clean = remember(text) { text.trim() }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .nestedScroll(rememberActivitySheetConsumeScroll())
+            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Surface(
+            color = colors.surfaceVariant.copy(alpha = 0.55f),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, colors.outline.copy(alpha = 0.65f), RoundedCornerShape(14.dp)),
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = headline,
+                    text = clean,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = if (isLive) colors.onSurface else colors.onSurface.copy(alpha = 0.9f),
-                    maxLines = if (expanded) 4 else 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (lineCount > 1) {
-                    Icon(
-                        imageVector = Icons.Rounded.ExpandMore,
-                        contentDescription = if (expanded) "Collapse" else "Expand",
-                        tint = colors.onSurfaceVariant.copy(alpha = 0.7f),
-                        modifier = Modifier
-                            .size(18.dp)
-                            .rotate(chevronDeg),
-                    )
-                }
-            }
-            AnimatedVisibility(
-                visible = expanded,
-                enter = fadeIn(tween(140)) + expandVertically(tween(180), expandFrom = Alignment.Top),
-                exit = fadeOut(tween(100)) + shrinkVertically(tween(140), shrinkTowards = Alignment.Top),
-            ) {
-                Surface(
-                    color = colors.surfaceVariant.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(12.dp),
+                    color = colors.onSurface.copy(alpha = 0.92f),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp),
+                        .padding(start = 14.dp, end = 42.dp, top = 12.dp, bottom = 14.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp),
                 ) {
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = text.trim(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 12.dp, end = 38.dp, top = 10.dp, bottom = 10.dp),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(6.dp),
-                        ) {
-                            ToolCopyIconButton(textToCopy = text.trim(), contentDescription = "Copy thought")
-                        }
-                    }
+                    ToolCopyIconButton(textToCopy = clean, contentDescription = "Copy thought")
                 }
             }
         }

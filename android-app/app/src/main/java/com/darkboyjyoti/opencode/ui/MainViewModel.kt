@@ -151,6 +151,11 @@ data class PluginEntry(
         get() = source.trimStart().startsWith("local", ignoreCase = true) ||
             source.contains("/.config/opencode/", ignoreCase = true) ||
             source.contains("file://", ignoreCase = true)
+
+    val updateTarget: String
+        get() = source.trim().takeIf {
+            it.isNotBlank() && !isLocal && it != "config" && it != "disabled in config"
+        } ?: id
 }
 
 @Immutable
@@ -2606,11 +2611,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 m.id !in prevRestartIds &&
                                 m.text.trimStart().startsWith("The server restarted while you were working")
                         }
+                    val prevBgIds = st.messages
+                        .filter { it.type == "user" && it.text.trimStart().startsWith("<background-result") }
+                        .map { it.id }
+                        .toSet()
+                    val childSubs = st.sessions.filter { it.parentID == sessionId }
+                    val newUnmatchedBgToast = if (!resetPagination && st.currentSession?.id == sessionId && st.messages.isNotEmpty()) {
+                        nextMsgs.lastOrNull { m ->
+                            if (m.type != "user" || m.id in prevBgIds) return@lastOrNull false
+                            val t = m.text.trimStart()
+                            if (!t.startsWith("<background-result")) return@lastOrNull false
+                            val attrId = Regex("""(?:session_id|sessionId|id)="([^"]+)"""").find(t)?.groupValues?.getOrNull(1)
+                            val sesId = Regex("""\bses_[A-Za-z0-9_-]+""").find(t)?.value
+                            val matchedSub = childSubs.any { sub ->
+                                (!attrId.isNullOrBlank() && sub.id == attrId) ||
+                                    (!sesId.isNullOrBlank() && sub.id == sesId) ||
+                                    (sub.title?.trim().orEmpty().let { title -> title.length >= 3 && t.contains(title, ignoreCase = true) })
+                            }
+                            !matchedSub
+                        }?.let { m ->
+                            val t = m.text.trimStart()
+                            val kind = Regex("""kind="([^"]+)"""").find(t)?.groupValues?.getOrNull(1)
+                                ?.replaceFirstChar { it.uppercase() } ?: "Background task"
+                            val stateTag = Regex("""state="([^"]+)"""").find(t)?.groupValues?.getOrNull(1) ?: "completed"
+                            "$kind · $stateTag"
+                        }
+                    } else null
+                    val nextToast = when {
+                        hasNewServerRestart -> "Server restarted · resumed"
+                        newUnmatchedBgToast != null -> newUnmatchedBgToast
+                        else -> st.toastMessage
+                    }
                     st.copy(
                         messages = nextMsgs,
                         pendingForms = updatedForms,
                         hasMoreMessages = hasMore,
-                        toastMessage = if (hasNewServerRestart) "Server restarted · resumed" else st.toastMessage,
+                        toastMessage = nextToast,
                     )
                 }
             }
@@ -4604,17 +4640,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val parsed = linkedMapOf<String, PluginEntry>()
 
-                // 1. Live CLI query on connected OpenCode server (1x retry if busy/empty)
+                // 1. Live CLI query on connected OpenCode server (up to 2 retries on cold start / Termux restart)
+                val stripAnsi = Regex("\u001B\\[[;\\d]*[ -/]*[@-~]")
+                fun looksLikeCliError(ok: Boolean, out: String): Boolean {
+                    if (!ok || out.isBlank()) return true
+                    val lower = stripAnsi.replace(out, "").lowercase()
+                    return lower.contains("econnrefused") ||
+                        lower.contains("connection refused") ||
+                        lower.contains("failed to connect") ||
+                        lower.contains("cannot connect") ||
+                        lower.contains("server is not running") ||
+                        lower.trimStart().startsWith("error:")
+                }
                 var (cliOk, listOut, cliErr) = runShellWithOutput(effectiveDir(), "opencode plugin list 2>&1", timeoutMs = 20_000L)
-                if (!cliOk || listOut.isBlank()) {
-                    delay(700)
+                val retryDelays = longArrayOf(1500L, 2500L)
+                for (waitMs in retryDelays) {
+                    if (!looksLikeCliError(cliOk, listOut)) break
+                    delay(waitMs)
                     val retry = runShellWithOutput(effectiveDir(), "opencode plugin list 2>&1", timeoutMs = 20_000L)
                     cliOk = retry.first
                     listOut = retry.second
                     cliErr = retry.third
                 }
-                val stripAnsi = Regex("\u001B\\[[;\\d]*[ -/]*[@-~]")
-                listOut.lineSequence()
+                val cliHadError = looksLikeCliError(cliOk, listOut)
+                if (!cliHadError) listOut.lineSequence()
                     .map { stripAnsi.replace(it, "").trim() }
                     .filter { line ->
                         if (line.isBlank()) return@filter false
@@ -4624,6 +4673,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val isSeparator = line.all { it == '-' || it == '─' || it == '=' || it == ' ' || it == '|' }
                         !isTableHeader &&
                             !isSeparator &&
+                            !upper.startsWith("ERROR:") &&
                             !line.equals("No plugins found", ignoreCase = true) &&
                             !line.startsWith("Plugins", ignoreCase = true)
                     }
@@ -4685,7 +4735,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                val failedWithoutData = !cliOk && parsed.isEmpty() && rawCfg.isBlank()
+                val failedWithoutData = cliHadError && parsed.isEmpty() && rawCfg.isBlank()
                 _state.update { st ->
                     if (failedWithoutData) {
                         st.copy(

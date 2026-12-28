@@ -144,6 +144,7 @@ import com.darkboyjyoti.opencode.data.SessionInfo
 import com.darkboyjyoti.opencode.ui.AppScreen
 import com.darkboyjyoti.opencode.ui.AppUiState
 import com.darkboyjyoti.opencode.ui.MainViewModel
+import com.darkboyjyoti.opencode.ui.PluginEntry
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
 import com.darkboyjyoti.opencode.ui.theme.agentAccentColor
 import com.darkboyjyoti.opencode.ui.theme.CoralError
@@ -3838,7 +3839,7 @@ fun PluginsManagerSheet(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
     var installInput by remember { mutableStateOf("") }
     var removeConfirmId by remember { mutableStateOf<String?>(null) }
-    var updateConfirmId by remember { mutableStateOf<String?>(null) }
+    var updateConfirmPlugin by remember { mutableStateOf<PluginEntry?>(null) }
     var showUpdateAllConfirm by remember { mutableStateOf(false) }
 
     removeConfirmId?.let { pluginId ->
@@ -3871,15 +3872,15 @@ fun PluginsManagerSheet(state: AppUiState, vm: MainViewModel) {
     val updatesAvailableCount = remember(state.plugins) {
         state.plugins.count { !it.isLocal && it.hasUpdate }
     }
-    updateConfirmId?.let { pluginId ->
+    updateConfirmPlugin?.let { plugin ->
         AlertDialog(
-            onDismissRequest = { updateConfirmId = null },
+            onDismissRequest = { updateConfirmPlugin = null },
             shape = RoundedCornerShape(22.dp),
             containerColor = colors.surface,
             title = { Text("Update Plugin?") },
             text = {
                 Text(
-                    text = "Update \"$pluginId\" to the latest available version?",
+                    text = "Update \"${plugin.name}\" to the latest available version?",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,
                 )
@@ -3887,13 +3888,13 @@ fun PluginsManagerSheet(state: AppUiState, vm: MainViewModel) {
             confirmButton = {
                 Button(
                     onClick = {
-                        vm.updatePlugin(pluginId)
-                        updateConfirmId = null
+                        vm.updatePlugin(plugin.updateTarget)
+                        updateConfirmPlugin = null
                     },
                     shape = RoundedCornerShape(12.dp),
                 ) { Text("Update") }
             },
-            dismissButton = { TextButton(onClick = { updateConfirmId = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { updateConfirmPlugin = null }) { Text("Cancel") } },
         )
     }
 
@@ -4141,7 +4142,7 @@ fun PluginsManagerSheet(state: AppUiState, vm: MainViewModel) {
                                 }
                                 val canUpdatePlugin = !plugin.isLocal && plugin.hasUpdate
                                 IconButton(
-                                    onClick = { updateConfirmId = plugin.id },
+                                    onClick = { updateConfirmPlugin = plugin },
                                     enabled = canUpdatePlugin && !state.pluginActionBusy,
                                     modifier = Modifier.size(32.dp),
                                 ) {
