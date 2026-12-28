@@ -1105,8 +1105,12 @@ fun ChatScreen(
                             val visibleMessages = remember(state.messages, revertCutoffIdx) {
                                 val sliced = if (revertCutoffIdx >= 0) state.messages.subList(0, revertCutoffIdx) else state.messages
                                 sliced.filterNot { msg ->
-                                    msg.type != "user" && msg.type != "assistant" &&
-                                        msg.text.trimStart().startsWith("Instructions updated:", ignoreCase = true)
+                                    if (msg.type == "user" || msg.type == "assistant") false
+                                    else {
+                                        val effectiveText = msg.warningText?.takeIf { it.isNotBlank() } ?: msg.text
+                                        effectiveText.trimStart().startsWith("Instructions updated:", ignoreCase = true) ||
+                                            msg.text.trimStart().startsWith("Instructions updated:", ignoreCase = true)
+                                    }
                                 }
                             }
                             val revertedCount = if (revertCutoffIdx >= 0) state.messages.size - revertCutoffIdx else 0
