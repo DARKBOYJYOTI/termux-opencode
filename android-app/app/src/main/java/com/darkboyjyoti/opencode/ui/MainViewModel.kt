@@ -2757,7 +2757,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (st.messages == nextMsgs && st.pendingForms == updatedForms && st.hasMoreMessages == hasMore) {
                     st
                 } else {
-                    st.copy(messages = nextMsgs, pendingForms = updatedForms, hasMoreMessages = hasMore)
+                    val prevRestartIds = st.messages
+                        .filter { it.type == "user" && it.text.trimStart().startsWith("The server restarted while you were working") }
+                        .map { it.id }
+                        .toSet()
+                    val hasNewServerRestart = !resetPagination &&
+                        st.currentSession?.id == sessionId &&
+                        st.messages.isNotEmpty() &&
+                        nextMsgs.any { m ->
+                            m.type == "user" &&
+                                m.id !in prevRestartIds &&
+                                m.text.trimStart().startsWith("The server restarted while you were working")
+                        }
+                    st.copy(
+                        messages = nextMsgs,
+                        pendingForms = updatedForms,
+                        hasMoreMessages = hasMore,
+                        toastMessage = if (hasNewServerRestart) "Server restarted · resumed" else st.toastMessage,
+                    )
                 }
             }
             cachedPair?.let { pair ->
@@ -2925,7 +2942,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val attachments = _state.value.pendingAttachments
         if (text.isEmpty() && attachments.isEmpty()) return
 
-        if (text.startsWith("/")) {
+        if (isKnownSlashCommand(text)) {
             handleSlashCommand(text)
             return
         }
@@ -2995,6 +3012,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ) }
                 }
         }
+    }
+
+    private fun isKnownSlashCommand(text: String): Boolean {
+        if (!text.startsWith("/")) return false
+        val firstToken = text.removePrefix("/").trimStart().split(Regex("\\s+"), limit = 2).firstOrNull().orEmpty()
+        // Treat file paths (e.g. /storage/..., /sdcard/..., /data/...) as regular chat messages.
+        if (firstToken.isBlank() || '/' in firstToken) return false
+        val cmd = firstToken.lowercase()
+        val builtin = setOf(
+            "new", "btw", "undo", "revert", "redo", "connect", "auth", "login",
+            "models", "model", "agents", "agent", "mcp", "mcps", "skills",
+            "plugin", "plugins", "settings", "config", "diff", "files", "file", "fm",
+            "abort", "stop", "fork", "compact", "reload", "shell", "sh", "help",
+        )
+        if (cmd in builtin) return true
+        return _state.value.allSlashCommands.any { it.name.equals(cmd, ignoreCase = true) }
     }
 
     private fun handleSlashCommand(input: String) {

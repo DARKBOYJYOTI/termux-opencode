@@ -3838,6 +3838,8 @@ fun PluginsManagerSheet(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
     var installInput by remember { mutableStateOf("") }
     var removeConfirmId by remember { mutableStateOf<String?>(null) }
+    var updateConfirmId by remember { mutableStateOf<String?>(null) }
+    var showUpdateAllConfirm by remember { mutableStateOf(false) }
 
     removeConfirmId?.let { pluginId ->
         AlertDialog(
@@ -3869,6 +3871,59 @@ fun PluginsManagerSheet(state: AppUiState, vm: MainViewModel) {
     val updatesAvailableCount = remember(state.plugins) {
         state.plugins.count { !it.isLocal && it.hasUpdate }
     }
+    updateConfirmId?.let { pluginId ->
+        AlertDialog(
+            onDismissRequest = { updateConfirmId = null },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = colors.surface,
+            title = { Text("Update Plugin?") },
+            text = {
+                Text(
+                    text = "Update \"$pluginId\" to the latest available version?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.updatePlugin(pluginId)
+                        updateConfirmId = null
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("Update") }
+            },
+            dismissButton = { TextButton(onClick = { updateConfirmId = null }) { Text("Cancel") } },
+        )
+    }
+
+    if (showUpdateAllConfirm) {
+        val count = state.plugins.count { !it.isLocal && it.hasUpdate }
+        AlertDialog(
+            onDismissRequest = { showUpdateAllConfirm = false },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = colors.surface,
+            title = { Text("Update All Plugins?") },
+            text = {
+                Text(
+                    text = "Update all $count plugins with available updates?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.updatePlugin(null)
+                        showUpdateAllConfirm = false
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("Update All") }
+            },
+            dismissButton = { TextButton(onClick = { showUpdateAllConfirm = false }) { Text("Cancel") } },
+        )
+    }
+
     PickerModalDialog(
         title = "Plugins",
         headerActions = {
@@ -3940,7 +3995,7 @@ fun PluginsManagerSheet(state: AppUiState, vm: MainViewModel) {
         // Show compact Update All chip only when 2+ updates are available
         if (updatesAvailableCount >= 2) {
             FilledTonalButton(
-                onClick = { vm.updatePlugin(null) },
+                onClick = { showUpdateAllConfirm = true },
                 enabled = !state.pluginActionBusy,
                 shape = RoundedCornerShape(10.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -4086,7 +4141,7 @@ fun PluginsManagerSheet(state: AppUiState, vm: MainViewModel) {
                                 }
                                 val canUpdatePlugin = !plugin.isLocal && plugin.hasUpdate
                                 IconButton(
-                                    onClick = { vm.updatePlugin(plugin.id) },
+                                    onClick = { updateConfirmId = plugin.id },
                                     enabled = canUpdatePlugin && !state.pluginActionBusy,
                                     modifier = Modifier.size(32.dp),
                                 ) {

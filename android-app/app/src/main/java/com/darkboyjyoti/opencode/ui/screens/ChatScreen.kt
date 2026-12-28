@@ -1105,11 +1105,14 @@ fun ChatScreen(
                             val visibleMessages = remember(state.messages, revertCutoffIdx) {
                                 val sliced = if (revertCutoffIdx >= 0) state.messages.subList(0, revertCutoffIdx) else state.messages
                                 sliced.filterNot { msg ->
-                                    if (msg.type == "user" || msg.type == "assistant") false
-                                    else {
-                                        val effectiveText = msg.warningText?.takeIf { it.isNotBlank() } ?: msg.text
-                                        effectiveText.trimStart().startsWith("Instructions updated:", ignoreCase = true) ||
-                                            msg.text.trimStart().startsWith("Instructions updated:", ignoreCase = true)
+                                    when (msg.type) {
+                                        "user" -> msg.text.trimStart().startsWith("The server restarted while you were working")
+                                        "assistant" -> false
+                                        else -> {
+                                            val effectiveText = msg.warningText?.takeIf { it.isNotBlank() } ?: msg.text
+                                            effectiveText.trimStart().startsWith("Instructions updated:", ignoreCase = true) ||
+                                                msg.text.trimStart().startsWith("Instructions updated:", ignoreCase = true)
+                                        }
                                     }
                                 }
                             }
@@ -4698,9 +4701,6 @@ private fun MessageItem(
                     } ?: childSubagents.firstOrNull { sub ->
                         val t = sub.title?.trim().orEmpty()
                         t.length >= 3 && trimmedUserText.contains(t, ignoreCase = true)
-                    } ?: childSubagents.minByOrNull { sub ->
-                        val ts = sub.time.updated.takeIf { it > 0L } ?: sub.time.created
-                        kotlin.math.abs(ts - msg.createdMs)
                     }
                 } else null
 
