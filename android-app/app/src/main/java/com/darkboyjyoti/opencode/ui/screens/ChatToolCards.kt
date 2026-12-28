@@ -1,5 +1,6 @@
 package com.darkboyjyoti.opencode.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -63,6 +64,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -70,6 +72,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -328,10 +331,26 @@ internal fun SubagentsStrip(
     }
 }
 
+// Lightweight client-side elapsed time cache for live tools when the server omits state.time.
+// Historical completed tools without server duration stay blank (no fabricated timestamps).
+private val toolRunStartMsMap = HashMap<String, Long>()
+private val toolObservedDurationMsMap = HashMap<String, Long>()
+
 private fun formatToolDurationCompact(durationMs: Long?): String? {
     if (durationMs == null || durationMs <= 0L) return null
     return if (durationMs < 1000L) "${durationMs}ms"
     else String.format("%.1fs", durationMs / 1000.0)
+}
+
+private fun formatLiveElapsedCompact(elapsedMs: Long): String {
+    val totalSec = (elapsedMs / 1000L).coerceAtLeast(1L)
+    return if (totalSec < 60L) {
+        "${totalSec}s"
+    } else {
+        val mins = totalSec / 60L
+        val secs = totalSec % 60L
+        if (secs == 0L) "${mins}m" else "${mins}m ${secs}s"
+    }
 }
 
 @Composable
@@ -769,6 +788,9 @@ internal fun ClaudeActivityBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        properties = ModalBottomSheetProperties(
+            shouldDismissOnBackPress = activeSelectedTool == null,
+        ),
         containerColor = colors.surface,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         dragHandle = {
@@ -788,6 +810,9 @@ internal fun ClaudeActivityBottomSheet(
             }
         },
     ) {
+        BackHandler(enabled = activeSelectedTool != null) {
+            selectedToolIndex = null
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1166,7 +1191,34 @@ private fun ActivityTimelineToolRow(
     val isRunning = tool.status == "running" || tool.status == "streaming"
     val isError = tool.status == "error"
     val preview = remember(tool.name, tool.inputSummary) { extractToolPreview(tool.name, tool.inputSummary) }
-    val durationLabel = remember(tool.durationMs) { formatToolDurationCompact(tool.durationMs) }
+    val toolKey = remember(tool.id, tool.name, tool.inputSummary) {
+        tool.id.ifBlank { "${tool.name}_${tool.inputSummary.hashCode()}" }
+    }
+    var liveNowMs by remember(toolKey, isRunning) { mutableLongStateOf(System.currentTimeMillis()) }
+    var observedDurationMs by remember(toolKey) { mutableLongStateOf(toolObservedDurationMsMap[toolKey] ?: -1L) }
+    LaunchedEffect(isRunning, toolKey) {
+        if (isRunning) {
+            toolRunStartMsMap.getOrPut(toolKey) { System.currentTimeMillis() }
+            while (true) {
+                liveNowMs = System.currentTimeMillis()
+                delay(1000)
+            }
+        } else {
+            val startedAt = toolRunStartMsMap[toolKey]
+            if (startedAt != null && tool.durationMs == null) {
+                val cached = toolObservedDurationMsMap.getOrPut(toolKey) {
+                    (System.currentTimeMillis() - startedAt).coerceAtLeast(100L)
+                }
+                observedDurationMs = cached
+            }
+        }
+    }
+    val effectiveDurationMs = tool.durationMs ?: if (!isRunning && observedDurationMs > 0L) observedDurationMs else null
+    val durationLabel = remember(effectiveDurationMs) { formatToolDurationCompact(effectiveDurationMs) }
+    val runningStartMs = if (isRunning) toolRunStartMsMap.getOrPut(toolKey) { liveNowMs } else null
+    val runningElapsedLabel = if (isRunning && runningStartMs != null) {
+        formatLiveElapsedCompact(liveNowMs - runningStartMs)
+    } else null
     val totalAdd = remember(tool.fileDiffs) { tool.fileDiffs.sumOf { it.additions } }
     val totalDel = remember(tool.fileDiffs) { tool.fileDiffs.sumOf { it.deletions } }
 
@@ -1252,11 +1304,19 @@ private fun ActivityTimelineToolRow(
                     }
                 }
             }
-            if (!isRunning && durationLabel != null) {
+            if (isRunning && runningElapsedLabel != null) {
+                Text(
+                    text = runningElapsedLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                    color = AmberWarn.copy(alpha = 0.9f),
+                    maxLines = 1,
+                )
+            } else if (!isRunning && durationLabel != null) {
                 Text(
                     text = durationLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                    maxLines = 1,
                 )
             }
             Icon(
