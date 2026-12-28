@@ -136,6 +136,11 @@ class MainActivity : ComponentActivity() {
             val drawerProgress = remember { Animatable(0f) }
             val isDrawerOpen by remember { derivedStateOf { drawerProgress.targetValue >= 0.5f } }
             val isDrawerVisible by remember { derivedStateOf { drawerProgress.value > 0.001f || drawerProgress.isRunning } }
+            val scope = rememberCoroutineScope()
+            val snackbarHostState = remember { SnackbarHostState() }
+            val lifecycleOwner = LocalLifecycleOwner.current
+            val keyboardController = LocalSoftwareKeyboardController.current
+            val focusManager = LocalFocusManager.current
             val closeDrawerAnim: () -> Unit = {
                 scope.launch {
                     drawerProgress.animateTo(
@@ -154,11 +159,6 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
-            val scope = rememberCoroutineScope()
-            val snackbarHostState = remember { SnackbarHostState() }
-            val lifecycleOwner = LocalLifecycleOwner.current
-            val keyboardController = LocalSoftwareKeyboardController.current
-            val focusManager = LocalFocusManager.current
             var lastBackMs by remember { mutableLongStateOf(0L) }
 
             val isDark = resolveIsDarkTheme(state.settings.themeMode)
