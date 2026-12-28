@@ -6,6 +6,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlin.math.abs
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,12 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.composed
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -44,7 +44,6 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -84,35 +83,33 @@ private fun Modifier.horizontalScrollOrOpenDrawer(
         return@composed this.horizontalScroll(scrollState)
     }
     val thresholdPx = with(LocalDensity.current) { 52.dp.toPx() }
-    val overscrollX = remember(scrollState) { mutableFloatStateOf(0f) }
-    val connection = remember(scrollState, onOpenDrawer, thresholdPx) {
-        object : NestedScrollConnection {
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource,
-            ): Offset {
-                if (source != NestedScrollSource.UserInput) return Offset.Zero
-                if (scrollState.value == 0 && available.x > 0f && consumed.x == 0f) {
-                    overscrollX.floatValue += available.x
-                    if (overscrollX.floatValue >= thresholdPx) {
-                        overscrollX.floatValue = 0f
+    this
+        .pointerInput(scrollState, onOpenDrawer, thresholdPx) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val startedAtLeftEdge = scrollState.value == 0
+                if (!startedAtLeftEdge) return@awaitEachGesture
+                val startX = down.position.x
+                val startY = down.position.y
+                var triggered = false
+                while (true) {
+                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                    if (event.changes.size > 1) break
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) break
+                    val dx = change.position.x - startX
+                    val dy = change.position.y - startY
+                    if (!triggered && dx >= thresholdPx && abs(dx) > abs(dy) * 1.4f && scrollState.value == 0) {
+                        triggered = true
                         onOpenDrawer()
                     }
-                } else if (consumed.x != 0f || scrollState.value > 0 || available.x < 0f) {
-                    overscrollX.floatValue = 0f
+                    // If user began scrolling the table right (dx < 0), stop watching for sidebar open.
+                    if (scrollState.value > 0 || (abs(dy) > thresholdPx && abs(dy) > abs(dx))) {
+                        break
+                    }
                 }
-                return Offset.Zero
-            }
-
-            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                overscrollX.floatValue = 0f
-                return Velocity.Zero
             }
         }
-    }
-    this
-        .nestedScroll(connection)
         .horizontalScroll(scrollState)
 }
 
