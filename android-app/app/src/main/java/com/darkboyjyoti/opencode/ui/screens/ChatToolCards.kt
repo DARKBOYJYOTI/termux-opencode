@@ -1090,11 +1090,11 @@ private fun ActivityTimelineReasoningRow(
             showTopLine = showTopLine,
             showBottomLine = showBottomLine,
             nodeContent = {
-                Box(
-                    modifier = Modifier
-                        .size(if (isLive) 8.dp else 7.dp)
-                        .clip(CircleShape)
-                        .background(if (isLive) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.65f)),
+                Icon(
+                    imageVector = Icons.Rounded.Psychology,
+                    contentDescription = null,
+                    tint = if (isLive) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.78f),
+                    modifier = Modifier.size(15.dp),
                 )
             },
         )

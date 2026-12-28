@@ -43,6 +43,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -91,6 +92,7 @@ import androidx.core.content.FileProvider
 import com.darkboyjyoti.opencode.ui.screens.CodeEditorScreen
 import com.darkboyjyoti.opencode.ui.screens.PluginsManagerSheet
 import com.darkboyjyoti.opencode.ui.screens.VariantPickerSheet
+import com.darkboyjyoti.opencode.ui.components.LocalOpenDrawer
 import com.darkboyjyoti.opencode.ui.theme.OpenCodeTheme
 import com.darkboyjyoti.opencode.ui.theme.resolveIsDarkTheme
 import kotlinx.coroutines.launch
@@ -339,6 +341,13 @@ class MainActivity : ComponentActivity() {
                             val navDensity = LocalDensity.current
                             var staticNavBarHeightPx by remember { mutableIntStateOf(0) }
                             val consumedNavBottomDp = if (isPrimaryTab) with(navDensity) { staticNavBarHeightPx.toDp() } else 0.dp
+                            CompositionLocalProvider(
+                                LocalOpenDrawer provides {
+                                    if (state.screen == AppScreen.CHAT && !isVoiceRecording && !isVoiceTranscribing) {
+                                        openDrawer()
+                                    }
+                                },
+                            ) {
                             Column(modifier = Modifier.fillMaxSize()) {
                                 Box(
                                     modifier = Modifier
@@ -439,6 +448,8 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                 }
+                            }
+
                             }
 
                             SnackbarHost(

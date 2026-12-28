@@ -4533,10 +4533,10 @@ private fun InlineStepGroupRow(
                 }
                 else -> {
                     Icon(
-                        imageVector = Icons.Rounded.Schedule,
+                        imageVector = Icons.Rounded.Psychology,
                         contentDescription = null,
-                        tint = colors.onSurfaceVariant.copy(alpha = 0.72f),
-                        modifier = Modifier.size(15.dp),
+                        tint = colors.onSurfaceVariant.copy(alpha = 0.78f),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }

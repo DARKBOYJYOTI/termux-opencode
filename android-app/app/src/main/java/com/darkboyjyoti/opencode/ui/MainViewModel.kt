@@ -547,10 +547,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             delay(2_200L)
             runCatching {
                 com.darkboyjyoti.opencode.data.AppUpdateManager.cleanOldUpdateApks(getApplication())
-                val cfg = prefs.settingsFlow.first()
-                if (cfg.autoCheckAppUpdates) {
-                    checkForAppUpdate(manual = false)
-                }
+                checkForAppUpdate(manual = false)
             }
         }
         viewModelScope.launch {
