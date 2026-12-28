@@ -6,11 +6,11 @@ plugins {
 }
 
 android {
-    namespace = "com.darkboyjyoti.opencode"
+    namespace = "com.duettone.standalone"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.dbj.oc.standalone"
+        applicationId = "com.duettone.standalone"
         minSdk = 26
         targetSdk = 35
         versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1
@@ -49,8 +49,7 @@ android {
             }
         }
         debug {
-            applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
+                        versionNameSuffix = "-debug"
         }
     }
 

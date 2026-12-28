@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "OpenCodeAndroid"
+rootProject.name = "DuetToneStandalone"
 include(":app")

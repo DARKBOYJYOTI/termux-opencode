@@ -1,0 +1,210 @@
+package com.duettone.standalone.data
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+
+enum class TermuxCheckResult { INSTALLED, NOT_INSTALLED, EXTERNAL_APPS_DISABLED }
+
+object TermuxBridge {
+    const val TERMUX_PACKAGE = "com.termux"
+    const val RUN_COMMAND_PERMISSION = "com.termux.permission.RUN_COMMAND"
+    private const val ACTION_RUN_COMMAND = "com.termux.RUN_COMMAND"
+    private const val SERVICE_CLASS = "com.termux.app.RunCommandService"
+
+    private const val EXTRA_COMMAND_PATH = "com.termux.RUN_COMMAND_PATH"
+    private const val EXTRA_ARGUMENTS = "com.termux.RUN_COMMAND_ARGUMENTS"
+    private const val EXTRA_WORKDIR = "com.termux.RUN_COMMAND_WORKDIR"
+    private const val EXTRA_BACKGROUND = "com.termux.RUN_COMMAND_BACKGROUND"
+    private const val EXTRA_SESSION_ACTION = "com.termux.RUN_COMMAND_SESSION_ACTION"
+    private const val EXTRA_COMMAND_LABEL = "com.termux.RUN_COMMAND_COMMAND_LABEL"
+    private const val EXTRA_PENDING_INTENT = "com.termux.RUN_COMMAND_PENDING_INTENT"
+
+    private const val BASH_PATH = "/data/data/com.termux/files/usr/bin/bash"
+    const val ALLOW_EXTERNAL_CMD =
+        "mkdir -p ~/.termux && grep -q '^allow-external-apps=true' ~/.termux/termux.properties 2>/dev/null || echo 'allow-external-apps=true' >> ~/.termux/termux.properties && termux-reload-settings"
+
+    fun isTermuxInstalled(context: Context): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    TERMUX_PACKAGE,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(TERMUX_PACKAGE, 0)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun hasRunCommandPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            RUN_COMMAND_PERMISSION
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun openTermux(context: Context): Boolean {
+        val intent = context.packageManager.getLaunchIntentForPackage(TERMUX_PACKAGE) ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        return true
+    }
+
+    /**
+     * Checks inside Termux whether `opencode` is installed using Termux's PendingIntent result callback.
+     */
+    suspend fun checkOpenCodeInstalled(context: Context): TermuxCheckResult {
+        val action = "com.duettone.standalone.TERMUX_CHECK_${System.currentTimeMillis()}"
+        val appCtx = context.applicationContext
+        val result = withTimeoutOrNull(4500L) {
+            suspendCancellableCoroutine<TermuxCheckResult> { cont ->
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(c: Context?, intent: Intent?) {
+                        runCatching { appCtx.unregisterReceiver(this) }
+                        val bundle = intent?.getBundleExtra("result")
+                        val stdout = bundle?.getString("stdout").orEmpty()
+                        val exitCode = bundle?.getInt("exitCode", -1) ?: -1
+                        val status = if (stdout.contains("OPENCODE_OK") || exitCode == 0) {
+                            TermuxCheckResult.INSTALLED
+                        } else {
+                            TermuxCheckResult.NOT_INSTALLED
+                        }
+                        if (cont.isActive) cont.resume(status)
+                    }
+                }
+                val filter = IntentFilter(action)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+                } else {
+                    @Suppress("UnspecifiedRegisterReceiverFlag")
+                    appCtx.registerReceiver(receiver, filter)
+                }
+                cont.invokeOnCancellation {
+                    runCatching { appCtx.unregisterReceiver(receiver) }
+                }
+
+                val callbackIntent = Intent(action).setPackage(appCtx.packageName)
+                val flags = PendingIntent.FLAG_ONE_SHOT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                val pendingIntent = PendingIntent.getBroadcast(appCtx, (System.currentTimeMillis() % 100000).toInt(), callbackIntent, flags)
+
+                val script = "export PATH=/data/data/com.termux/files/usr/bin:\$PATH; if command -v opencode >/dev/null 2>&1 || [ -x /data/data/com.termux/files/usr/bin/opencode ]; then echo OPENCODE_OK; exit 0; else echo OPENCODE_MISSING; exit 1; fi"
+                val launched = runCommand(
+                    context = appCtx,
+                    script = script,
+                    workDir = "/data/data/com.termux/files/home",
+                    background = true,
+                    label = "Check OpenCode",
+                    pendingIntent = pendingIntent,
+                )
+                if (launched.isFailure) {
+                    runCatching { appCtx.unregisterReceiver(receiver) }
+                    if (cont.isActive) cont.resume(TermuxCheckResult.EXTERNAL_APPS_DISABLED)
+                }
+            }
+        }
+        return result ?: TermuxCheckResult.EXTERNAL_APPS_DISABLED
+    }
+
+    /**
+     * Starts `opencode serve` directly inside Termux's background AppShell task
+     * using `exec` so Termux keeps the server alive cleanly.
+     */
+    fun startOpenCodeServer(
+        context: Context,
+        port: Int,
+        password: String,
+        workDir: String,
+    ): Result<Unit> {
+        val safeDir = workDir.replace("'", "'\\''")
+        val safePass = password.replace("'", "'\\''")
+        val script = buildString {
+            append("export HOME=/data/data/com.termux/files/home; ")
+            append("export PREFIX=/data/data/com.termux/files/usr; ")
+            append("export PATH=\"\$PREFIX/bin:\$PATH\"; ")
+            append("export TERMUX_OPENCODE_UPDATE_CHECK=0; ")
+            append("pkill -f '[l]ib/opencode2/runtime/opencode serve' 2>/dev/null || true; ")
+            append("sleep 0.2; ")
+            append("mkdir -p \"\$HOME/.cache/opencode\"; ")
+            append("cd '$safeDir' 2>/dev/null || cd \"\$HOME\"; ")
+            if (password.isNotBlank()) {
+                append("export OPENCODE_PASSWORD='$safePass'; ")
+            }
+            append("exec \"\$PREFIX/bin/opencode\" serve --hostname 127.0.0.1 --port $port >\"\$HOME/.cache/opencode/serve.log\" 2>&1")
+        }
+        return runCommand(
+            context = context,
+            script = script,
+            workDir = workDir,
+            background = true,
+            label = "OpenCode Server (:$port)"
+        )
+    }
+
+    fun stopOpenCodeServer(context: Context): Result<Unit> {
+        val script = "export PATH=/data/data/com.termux/files/usr/bin:\$PATH; pkill -f '[l]ib/opencode2/runtime/opencode serve' 2>/dev/null || true"
+        return runCommand(
+            context = context,
+            script = script,
+            workDir = "/data/data/com.termux/files/home",
+            background = true,
+            label = "Stop OpenCode Server"
+        )
+    }
+
+    fun installOrUpgradeOpenCode(context: Context, reinstall: Boolean = false): Result<Unit> {
+        val flag = if (reinstall) " -s -- --reinstall" else ""
+        val script = "pkg update -y && pkg install -y curl && curl -fsSL https://raw.githubusercontent.com/DARKBOYJYOTI/termux-opencode/main/install.sh | bash$flag; echo ''; echo 'Done! You can switch back to the OpenCode app.'; read -rp 'Press Enter to close...' _"
+        return runCommand(
+            context = context,
+            script = script,
+            workDir = "/data/data/com.termux/files/home",
+            background = false,
+            label = "Install / Upgrade OpenCode"
+        )
+    }
+
+    fun runCommand(
+        context: Context,
+        script: String,
+        workDir: String,
+        background: Boolean,
+        label: String,
+        pendingIntent: PendingIntent? = null,
+    ): Result<Unit> {
+        return runCatching {
+            val intent = Intent(ACTION_RUN_COMMAND).apply {
+                setClassName(TERMUX_PACKAGE, SERVICE_CLASS)
+                putExtra(EXTRA_COMMAND_PATH, BASH_PATH)
+                putExtra(EXTRA_ARGUMENTS, arrayOf("-lc", script))
+                putExtra(EXTRA_WORKDIR, workDir)
+                putExtra(EXTRA_BACKGROUND, background)
+                putExtra(EXTRA_COMMAND_LABEL, label)
+                if (pendingIntent != null) {
+                    putExtra(EXTRA_PENDING_INTENT, pendingIntent)
+                }
+                if (!background) {
+                    putExtra(EXTRA_SESSION_ACTION, "0")
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+    }
+}

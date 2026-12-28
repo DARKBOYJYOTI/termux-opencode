@@ -1,18 +1,18 @@
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,JavascriptInterface
--keep,includedescriptorclasses class com.darkboyjyoti.opencode.data.**$$serializer { *; }
--keepclassmembers class com.darkboyjyoti.opencode.data.** {
+-keep,includedescriptorclasses class com.duettone.standalone.data.**$$serializer { *; }
+-keepclassmembers class com.duettone.standalone.data.** {
     *** Companion;
 }
--keepclasseswithmembers class com.darkboyjyoti.opencode.data.** {
+-keepclasseswithmembers class com.duettone.standalone.data.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep class com.darkboyjyoti.opencode.shizuku.** { *; }
+-keep class com.duettone.standalone.shizuku.** { *; }
 -keep class rikka.shizuku.** { *; }
 -keepattributes *Annotation*,JavascriptInterface
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
--keep class com.darkboyjyoti.opencode.ui.screens.TerminalJsBridge { *; }
+-keep class com.duettone.standalone.ui.screens.TerminalJsBridge { *; }
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn io.github.rosemoe.sora.**

@@ -1,0 +1,634 @@
+package com.duettone.standalone
+
+import android.Manifest
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.CancellationException
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.unit.dp
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.duettone.standalone.data.AiPermissionManager
+import com.duettone.standalone.data.FeedbackManager
+import com.duettone.standalone.data.TermuxBridge
+import com.duettone.standalone.ui.AppScreen
+import com.duettone.standalone.ui.MainViewModel
+import com.duettone.standalone.ui.components.LaunchSplashOverlay
+import com.duettone.standalone.ui.screens.AgentPickerSheet
+import com.duettone.standalone.ui.screens.BridgeApprovalModal
+import com.duettone.standalone.ui.screens.ChatScreen
+import com.duettone.standalone.ui.screens.ClaudeBottomNavBar
+import com.duettone.standalone.ui.screens.ConnectScreen
+import com.duettone.standalone.ui.screens.FolderPickerScreen
+import com.duettone.standalone.ui.screens.McpScreen
+import com.duettone.standalone.ui.screens.ModelPickerSheet
+import com.duettone.standalone.ui.screens.PermissionSheet
+import com.duettone.standalone.ui.screens.SessionDiffScreen
+import com.duettone.standalone.ui.screens.SessionDrawerContent
+import com.duettone.standalone.ui.screens.SessionsScreen
+import com.duettone.standalone.ui.screens.SettingsScreen
+import com.duettone.standalone.ui.screens.SkillsScreen
+import com.duettone.standalone.ui.screens.TerminalScreen
+import com.duettone.standalone.ui.screens.UndoPickerSheet
+import android.content.Intent
+import androidx.core.content.FileProvider
+import com.duettone.standalone.ui.screens.CodeEditorScreen
+import com.duettone.standalone.ui.screens.PluginsManagerSheet
+import com.duettone.standalone.ui.screens.VariantPickerSheet
+import com.duettone.standalone.ui.theme.OpenCodeTheme
+import com.duettone.standalone.ui.theme.resolveIsDarkTheme
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    private val pendingNotificationSessionId = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    override fun onResume() {
+        super.onResume()
+        AiPermissionManager.setForegroundActivity(this)
+    }
+
+    override fun onPause() {
+        if (AiPermissionManager.getForegroundActivity() === this) {
+            AiPermissionManager.setForegroundActivity(null)
+        }
+        super.onPause()
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(FeedbackManager.EXTRA_OPEN_SESSION_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { pendingNotificationSessionId.value = it }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
+        super.onCreate(savedInstanceState)
+        AiPermissionManager.init(applicationContext)
+        com.duettone.standalone.data.StandaloneDohProxy.ensureStartedAsync()
+        intent?.getStringExtra(FeedbackManager.EXTRA_OPEN_SESSION_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { pendingNotificationSessionId.value = it }
+        enableEdgeToEdge()
+
+        setContent {
+            val vm: MainViewModel = viewModel()
+            val state by vm.state.collectAsStateWithLifecycle()
+            val isVoiceRecording by com.duettone.standalone.data.VoiceInputManager.isRecording.collectAsStateWithLifecycle()
+            val isVoiceTranscribing by com.duettone.standalone.data.VoiceInputManager.isTranscribing.collectAsStateWithLifecycle()
+            val notifSessionId by pendingNotificationSessionId.collectAsStateWithLifecycle()
+            LaunchedEffect(notifSessionId) {
+                val sid = notifSessionId
+                if (!sid.isNullOrBlank()) {
+                    pendingNotificationSessionId.value = null
+                    vm.openSessionById(sid)
+                }
+            }
+            val drawerState = rememberDrawerState(DrawerValue.Closed)
+            val scope = rememberCoroutineScope()
+            val snackbarHostState = remember { SnackbarHostState() }
+            val lifecycleOwner = LocalLifecycleOwner.current
+            val keyboardController = LocalSoftwareKeyboardController.current
+            val focusManager = LocalFocusManager.current
+            var lastBackMs by remember { mutableLongStateOf(0L) }
+
+            val isDark = resolveIsDarkTheme(state.settings.themeMode)
+            val useDarkStatusBar = isDark || state.screen == AppScreen.TERMINAL
+            val keepScreenOn = state.settings.keepScreenOnWholeApp ||
+                (state.settings.keepScreenOnTerminal && state.screen == AppScreen.TERMINAL)
+
+            DisposableEffect(keepScreenOn) {
+                if (keepScreenOn) {
+                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                onDispose {
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+
+            // Sync status bar / nav bar icon brightness with theme + dark Terminal screen
+            LaunchedEffect(useDarkStatusBar, isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (useDarkStatusBar) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                    },
+                )
+            }
+
+            // Immediately close keyboard and refresh sessions whenever the sidebar opens
+            LaunchedEffect(drawerState.targetValue) {
+                if (drawerState.targetValue == DrawerValue.Open) {
+                    keyboardController?.hide()
+                    focusManager.clearFocus()
+                    vm.refreshSessionsOnly()
+                }
+            }
+
+            val permissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                vm.onTermuxPermissionResult(granted)
+            }
+
+            val notifLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { }
+
+            LaunchedEffect(Unit) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+
+            DisposableEffect(lifecycleOwner) {
+                val obs = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_START -> vm.setForeground(true)
+                        Lifecycle.Event.ON_RESUME -> {
+                            vm.setForeground(true)
+                            com.duettone.standalone.data.AiPermissionManager.syncWithSystemPermissions(this@MainActivity)
+                            com.duettone.standalone.data.StandaloneNotificationListener.ensureBound(this@MainActivity)
+                            com.duettone.standalone.data.VoiceInputManager.onAppResumed()
+                            com.duettone.standalone.data.EdgeTtsManager.onAppResumed()
+                        }
+                        Lifecycle.Event.ON_STOP -> {
+                            vm.setForeground(false)
+                            com.duettone.standalone.data.VoiceInputManager.onAppBackgrounded()
+                        }
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(obs)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+            }
+
+            val predictiveBackProgress = remember { Animatable(0f) }
+            val canPredictiveBack = drawerState.isOpen ||
+                (state.screen == AppScreen.CHAT && (!state.currentSession?.parentID.isNullOrBlank() || state.openedChatFromAllSessions)) ||
+                (state.screen != AppScreen.CHAT && state.screen != AppScreen.EDITOR)
+
+            PredictiveBackHandler(enabled = canPredictiveBack) { progress ->
+                try {
+                    progress.collect { event ->
+                        if (!drawerState.isOpen) {
+                            predictiveBackProgress.snapTo(event.progress)
+                        }
+                    }
+                    predictiveBackProgress.snapTo(0f)
+                    when {
+                        drawerState.isOpen -> scope.launch { drawerState.close() }
+                        state.screen == AppScreen.CHAT && !state.currentSession?.parentID.isNullOrBlank() -> vm.returnToParentSession()
+                        state.screen == AppScreen.CHAT && state.openedChatFromAllSessions -> vm.returnToAllSessions()
+                        state.screen != AppScreen.CHAT -> vm.navigateBack()
+                    }
+                } catch (e: CancellationException) {
+                    scope.launch {
+                        predictiveBackProgress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(dampingRatio = 0.84f, stiffness = 480f),
+                        )
+                    }
+                    throw e
+                }
+            }
+
+            BackHandler(enabled = !canPredictiveBack) {
+                val now = System.currentTimeMillis()
+                if (now - lastBackMs < 2000L) {
+                    finish()
+                } else {
+                    lastBackMs = now
+                    scope.launch { snackbarHostState.showSnackbar("Press back again to exit") }
+                }
+            }
+
+            val requestTermuxPermission = {
+                permissionLauncher.launch(TermuxBridge.RUN_COMMAND_PERMISSION)
+            }
+
+            LaunchedEffect(state.toastMessage) {
+                state.toastMessage?.let {
+                    android.widget.Toast.makeText(this@MainActivity, it, android.widget.Toast.LENGTH_SHORT).show()
+                    vm.dismissToast()
+                }
+            }
+
+            LaunchedEffect(state.errorMessage) {
+                state.errorMessage?.let {
+                    snackbarHostState.showSnackbar("Error: $it")
+                    vm.dismissError()
+                }
+            }
+
+            OpenCodeTheme(
+                themeMode = state.settings.themeMode,
+                colorTheme = state.settings.colorTheme,
+            ) {
+                var showLaunchSplash by rememberSaveable { mutableStateOf(true) }
+                val sessionsListState = androidx.compose.foundation.lazy.rememberLazyListState()
+                var sessionsSearchQuery by rememberSaveable { mutableStateOf("") }
+                val activeDirNorm = state.activeWorkingDir.trim().trimEnd('/', '\\').lowercase()
+                var sessionsExpandedFolders by remember(activeDirNorm) {
+                    mutableStateOf(if (activeDirNorm.isNotBlank()) setOf(activeDirNorm) else emptySet())
+                }
+                val isPrimaryTab = state.screen in setOf(
+                    AppScreen.CHAT,
+                    AppScreen.MCPS,
+                    AppScreen.SKILLS,
+                    AppScreen.TERMINAL,
+                    AppScreen.SETTINGS,
+                )
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    ModalNavigationDrawer(
+                        drawerState = drawerState,
+                        gesturesEnabled = (state.screen == AppScreen.CHAT) || drawerState.isOpen,
+                        drawerContent = {
+                            if (state.screen == AppScreen.CHAT || drawerState.isOpen || drawerState.targetValue == DrawerValue.Open || drawerState.isAnimationRunning) {
+                                SessionDrawerContent(
+                                    state = state,
+                                    vm = vm,
+                                    onCloseDrawer = { scope.launch { drawerState.close() } },
+                                )
+                            } else {
+                                androidx.compose.material3.ModalDrawerSheet(
+                                    drawerContainerColor = androidx.compose.material3.MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {}
+                            }
+                        },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                        ) {
+                            val openDrawer = {
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                                scope.launch { drawerState.open() }
+                                Unit
+                            }
+
+                            val navDensity = LocalDensity.current
+                            var staticNavBarHeightPx by remember { mutableIntStateOf(0) }
+                            val consumedNavBottomDp = if (isPrimaryTab) with(navDensity) { staticNavBarHeightPx.toDp() } else 0.dp
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .consumeWindowInsets(PaddingValues(bottom = consumedNavBottomDp)),
+                                ) {
+                                AnimatedContent(
+                                    targetState = state.screen,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            val rawP = predictiveBackProgress.value
+                                            if (rawP > 0f) {
+                                                val p = rawP.coerceIn(0f, 1f)
+                                                translationX = p * 44.dp.toPx()
+                                                val sc = 1f - (p * 0.045f)
+                                                scaleX = sc
+                                                scaleY = sc
+                                                alpha = 1f - (p * 0.14f)
+                                            }
+                                        },
+                                    transitionSpec = {
+                                        fadeIn(tween(110, easing = FastOutSlowInEasing)) togetherWith
+                                            fadeOut(tween(80, easing = FastOutSlowInEasing)) using
+                                            SizeTransform(clip = false)
+                                    },
+                                    label = "screen_transition",
+                                ) { targetScreen ->
+                                    when (targetScreen) {
+                                        AppScreen.CHAT -> ChatScreen(
+                                            state = state,
+                                            vm = vm,
+                                            onOpenDrawer = openDrawer,
+                                            onRequestTermuxPermission = requestTermuxPermission,
+                                        )
+                                        AppScreen.MCPS -> McpScreen(
+                                            state = state,
+                                            vm = vm,
+                                            onOpenDrawer = openDrawer,
+                                        )
+                                        AppScreen.SKILLS -> SkillsScreen(
+                                            state = state,
+                                            vm = vm,
+                                            onOpenDrawer = openDrawer,
+                                        )
+                                        AppScreen.TERMINAL -> TerminalScreen(
+                                            state = state,
+                                            vm = vm,
+                                            onOpenDrawer = openDrawer,
+                                        )
+                                        AppScreen.SETTINGS -> SettingsScreen(
+                                            state = state,
+                                            vm = vm,
+                                            onOpenDrawer = openDrawer,
+                                            onRequestTermuxPermission = requestTermuxPermission,
+                                        )
+                                        AppScreen.CONNECT -> ConnectScreen(
+                                            state = state,
+                                            vm = vm,
+                                        )
+                                        AppScreen.SESSIONS -> SessionsScreen(
+                                            state = state,
+                                            vm = vm,
+                                            listState = sessionsListState,
+                                            searchQuery = sessionsSearchQuery,
+                                            onSearchQueryChange = { sessionsSearchQuery = it },
+                                            expandedFolders = sessionsExpandedFolders,
+                                            onExpandedFoldersChange = { sessionsExpandedFolders = it },
+                                        )
+                                        AppScreen.FOLDERS -> FolderPickerScreen(
+                                            state = state,
+                                            vm = vm,
+                                        )
+                                        AppScreen.DIFF -> SessionDiffScreen(
+                                            state = state,
+                                            vm = vm,
+                                        )
+                                        AppScreen.EDITOR -> CodeEditorScreen(
+                                            state = state,
+                                            vm = vm,
+                                        )
+                                    }
+                                }
+
+                                }
+
+                                // Static BottomNavBar (never hides/unhides or jumps on IME open/close)
+                                if (isPrimaryTab) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .onSizeChanged { staticNavBarHeightPx = it.height },
+                                    ) {
+                                        ClaudeBottomNavBar(
+                                            current = state.screen,
+                                            onNavigate = { vm.navigate(it) },
+                                        )
+                                    }
+                                }
+                            }
+
+                            SnackbarHost(
+                                hostState = snackbarHostState,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .statusBarsPadding()
+                                    .padding(top = 82.dp, start = 20.dp, end = 20.dp),
+                            ) { data ->
+                                val colors = androidx.compose.material3.MaterialTheme.colorScheme
+                                androidx.compose.material3.Surface(
+                                    color = colors.surfaceVariant,
+                                    contentColor = colors.onSurface,
+                                    shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                                    shadowElevation = 6.dp,
+                                    modifier = Modifier.border(
+                                        1.dp,
+                                        colors.outline,
+                                        androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                                    ),
+                                ) {
+                                    androidx.compose.material3.Text(
+                                        text = data.visuals.message,
+                                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurface,
+                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (showLaunchSplash) {
+                        LaunchSplashOverlay(onFinished = { showLaunchSplash = false })
+                    }
+                }
+
+                if (state.showModelPicker) {
+                    ModelPickerSheet(state = state, vm = vm)
+                }
+                if (state.showAgentPicker) {
+                    AgentPickerSheet(state = state, vm = vm)
+                }
+                if (state.showVariantPicker) {
+                    VariantPickerSheet(state = state, vm = vm)
+                }
+                if (state.showUndoPicker) {
+                    UndoPickerSheet(state = state, vm = vm)
+                }
+                if (state.showPluginsSheet) {
+                    PluginsManagerSheet(state = state, vm = vm)
+                }
+                val externalCtx = androidx.compose.ui.platform.LocalContext.current
+                LaunchedEffect(Unit) {
+                    vm.externalOpenEvents.collect { req ->
+                        runCatching {
+                            val isApkInstall = !req.share &&
+                                req.mimeType.equals("application/vnd.android.package-archive", ignoreCase = true)
+                            if (isApkInstall &&
+                                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                                !externalCtx.packageManager.canRequestPackageInstalls()
+                            ) {
+                                vm.showToast("Enable 'Install unknown apps', then tap the APK again")
+                                val settingsIntent = Intent(
+                                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    android.net.Uri.parse("package:${externalCtx.packageName}"),
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                externalCtx.startActivity(settingsIntent)
+                                return@collect
+                            }
+                            val uri = FileProvider.getUriForFile(
+                                externalCtx,
+                                "${externalCtx.packageName}.fileprovider",
+                                req.file,
+                            )
+                            val intent = if (req.share) {
+                                Intent(Intent.ACTION_SEND).apply {
+                                    type = req.mimeType
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    clipData = android.content.ClipData.newRawUri(req.file.name, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            } else {
+                                Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri, req.mimeType)
+                                    clipData = android.content.ClipData.newRawUri(req.file.name, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            }
+                            val launch = if (req.chooser || req.share) {
+                                Intent.createChooser(intent, if (req.share) "Share file" else "Open with")
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            } else {
+                                intent
+                            }
+                            externalCtx.startActivity(launch)
+                        }.onFailure {
+                            vm.showToast("No app found to open ${req.file.name}")
+                        }
+                    }
+                }
+                state.pendingPermissions.firstOrNull()?.let { pending ->
+                    PermissionSheet(req = pending, vm = vm)
+                }
+                val pendingBridgeReq by AiPermissionManager.pendingRequest.collectAsStateWithLifecycle()
+                pendingBridgeReq?.let { req ->
+                    BridgeApprovalModal(
+                        req = req,
+                        onDecide = { decision -> AiPermissionManager.resolvePendingRequest(req.id, decision) },
+                    )
+                }
+                state.passwordPromptServer?.let { srv ->
+                    var passInput by remember(srv.id) { mutableStateOf("") }
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { vm.dismissServerPasswordPrompt() },
+                        title = { androidx.compose.material3.Text("Password Required") },
+                        text = {
+                            androidx.compose.foundation.layout.Column(
+                                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                            ) {
+                                androidx.compose.material3.Text(
+                                    text = "${srv.name} (${srv.url})",
+                                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                    color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                state.passwordPromptError?.let { err ->
+                                    androidx.compose.material3.Text(
+                                        text = err,
+                                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                        color = com.duettone.standalone.ui.theme.CoralError,
+                                    )
+                                }
+                                androidx.compose.material3.OutlinedTextField(
+                                    value = passInput,
+                                    onValueChange = { passInput = it },
+                                    label = { androidx.compose.material3.Text("Server Password") },
+                                    singleLine = true,
+                                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            androidx.compose.material3.Button(
+                                onClick = { vm.submitServerPasswordPrompt(passInput) },
+                                enabled = !srv.isTermuxLocal || passInput.isNotBlank(),
+                            ) { androidx.compose.material3.Text("Connect") }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(
+                                onClick = { vm.dismissServerPasswordPrompt() },
+                            ) { androidx.compose.material3.Text("Cancel") }
+                        },
+                    )
+                }
+                state.connectionErrorDialog?.let { (title, message) ->
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { vm.dismissConnectionErrorDialog() },
+                        title = { androidx.compose.material3.Text("Connection Failed · $title") },
+                        text = {
+                            androidx.compose.material3.Text(
+                                text = message,
+                                style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                                color = androidx.compose.material3.MaterialTheme.colorScheme.onSurface,
+                            )
+                        },
+                        confirmButton = {
+                            androidx.compose.material3.Button(
+                                onClick = {
+                                    vm.dismissConnectionErrorDialog()
+                                    vm.connectAndLoad(autoStartIfDown = false, showErrors = true)
+                                },
+                            ) { androidx.compose.material3.Text("Retry") }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(
+                                onClick = { vm.dismissConnectionErrorDialog() },
+                            ) { androidx.compose.material3.Text("Close") }
+                        },
+                    )
+                }
+                if (state.appUpdate.showModal && state.setupStep == com.duettone.standalone.ui.SetupStep.NONE) {
+                    com.duettone.standalone.ui.screens.AppUpdateModal(
+                        updateState = state.appUpdate,
+                        vm = vm,
+                    )
+                }
+            }
+        }
+    }
+}
+
+
