@@ -69,6 +69,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -728,7 +731,7 @@ internal fun ClaudeActivityBottomSheet(
 
     var selectedToolIndex by remember { mutableStateOf<Int?>(null) }
     var expandedReasoningIndices by remember {
-        mutableStateOf(
+        mutableStateOf<Set<Int>>(
             if (steps.size == 1 && steps.firstOrNull() is ChatPart.Reasoning) setOf(0) else emptySet()
         )
     }
@@ -845,7 +848,7 @@ internal fun ClaudeActivityBottomSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 160.dp, max = 560.dp)
-                            .nestedScroll(rememberConsumeVerticalScroll()),
+                            .nestedScroll(rememberActivitySheetConsumeScroll()),
                         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
                     ) {
                         itemsIndexed(
@@ -1205,7 +1208,7 @@ private fun ActivityToolDetailContent(
             .fillMaxWidth()
             .heightIn(min = 180.dp, max = 560.dp)
             .verticalScroll(rememberScrollState())
-            .nestedScroll(rememberConsumeVerticalScroll())
+            .nestedScroll(rememberActivitySheetConsumeScroll())
             .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1312,5 +1315,16 @@ private fun ActivityToolDetailContent(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun rememberActivitySheetConsumeScroll(): NestedScrollConnection = remember {
+    object : NestedScrollConnection {
+        override fun onPostScroll(
+            consumed: Offset,
+            available: Offset,
+            source: NestedScrollSource,
+        ): Offset = Offset(0f, available.y)
     }
 }
