@@ -64,6 +64,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.Job
+import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -161,7 +166,9 @@ class MainActivity : ComponentActivity() {
             val drawerAnim = remember { Animatable(0f) }
             var drawerDragFraction by remember { mutableFloatStateOf(0f) }
             var isDrawerDragging by remember { mutableStateOf(false) }
-            val isDrawerOpen by remember { derivedStateOf { drawerAnim.targetValue >= 0.5f } }
+            var isDrawerTargetOpen by remember { mutableStateOf(false) }
+            var drawerAnimJob by remember { mutableStateOf<Job?>(null) }
+            val isDrawerOpen by remember { derivedStateOf { isDrawerTargetOpen } }
             val isDrawerVisible by remember {
                 derivedStateOf {
                     val p = if (isDrawerDragging) drawerDragFraction else drawerAnim.value
@@ -176,7 +183,9 @@ class MainActivity : ComponentActivity() {
             val closeDrawerWithVelocity: (Float) -> Unit = { initVel ->
                 val startVal = if (isDrawerDragging) drawerDragFraction else drawerAnim.value
                 isDrawerDragging = false
-                scope.launch {
+                isDrawerTargetOpen = false
+                drawerAnimJob?.cancel()
+                drawerAnimJob = scope.launch {
                     drawerAnim.snapTo(startVal)
                     drawerAnim.animateTo(
                         targetValue = 0f,
@@ -188,9 +197,11 @@ class MainActivity : ComponentActivity() {
             val openDrawerWithVelocity: (Float) -> Unit = { initVel ->
                 val startVal = if (isDrawerDragging) drawerDragFraction else drawerAnim.value
                 isDrawerDragging = false
+                isDrawerTargetOpen = true
                 keyboardController?.hide()
                 focusManager.clearFocus()
-                scope.launch {
+                drawerAnimJob?.cancel()
+                drawerAnimJob = scope.launch {
                     drawerAnim.snapTo(startVal)
                     drawerAnim.animateTo(
                         targetValue = 1f,
@@ -369,17 +380,23 @@ class MainActivity : ComponentActivity() {
                         val flingClosePx = with(drawerDensity) { -700.dp.toPx() }
                         val parallaxPx = with(drawerDensity) { 28.dp.toPx() }
                         val horizSlopPx = with(drawerDensity) { 20.dp.toPx() }
+                        val closeSlopPx = with(drawerDensity) { 12.dp.toPx() }
                         val vertCancelPx = with(drawerDensity) { 12.dp.toPx() }
+                        val shadowWidthPx = with(drawerDensity) { 16.dp.toPx() }
+                        val currentCanOpenDrawer by rememberUpdatedState(canOpenDrawer)
+                        val currentIsDrawerOpen by rememberUpdatedState(isDrawerOpen)
+                        val currentDrawerGesturesEnabled by rememberUpdatedState(drawerGesturesEnabled)
 
-                        val drawerDragController = remember(drawerWidthPx, flingOpenPx, flingClosePx, canOpenDrawer, isDrawerOpen) {
+                        val drawerDragController = remember(drawerWidthPx, flingOpenPx, flingClosePx) {
                             DrawerDragController(
                                 getTranslationX = {
                                     val p = if (isDrawerDragging) drawerDragFraction else drawerAnim.value
                                     drawerWidthPx * p
                                 },
                                 onDragDelta = { dx ->
-                                    if (canOpenDrawer || isDrawerOpen) {
+                                    if (currentCanOpenDrawer || currentIsDrawerOpen || isDrawerDragging) {
                                         if (!isDrawerDragging) {
+                                            drawerAnimJob?.cancel()
                                             drawerDragFraction = drawerAnim.value
                                             isDrawerDragging = true
                                         }
@@ -400,15 +417,20 @@ class MainActivity : ComponentActivity() {
                         }
 
                         // Stationary root gesture watcher (local coordinates == fixed screen coordinates!):
+                        // - Stable across drawer open/close flips (no mid-gesture coroutine cancel/restart).
                         // - When closed: yields to horizontal tables/code/chips (PointerEventPass.Main).
-                        // - When open: swipe-left ANYWHERE on the sidebar smoothly closes 1:1 (PointerEventPass.Initial).
+                        // - When open: claims swipe-left early (12.dp) on PointerEventPass.Initial and consumes UP to kill phantom ripples.
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(drawerGesturesEnabled, isDrawerOpen, drawerWidthPx, horizSlopPx, vertCancelPx) {
-                                    if (!drawerGesturesEnabled) return@pointerInput
-                                    val watchPass = if (isDrawerOpen) PointerEventPass.Initial else PointerEventPass.Main
+                                .pointerInput(drawerWidthPx, horizSlopPx, closeSlopPx, vertCancelPx) {
                                     awaitEachGesture {
+                                        if (!currentDrawerGesturesEnabled) {
+                                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                                            return@awaitEachGesture
+                                        }
+                                        val startedOpen = currentIsDrawerOpen
+                                        val watchPass = if (startedOpen) PointerEventPass.Initial else PointerEventPass.Main
                                         val down = awaitFirstDown(requireUnconsumed = false, pass = watchPass)
                                         val startX = down.position.x
                                         val startY = down.position.y
@@ -421,8 +443,11 @@ class MainActivity : ComponentActivity() {
                                                 val event = awaitPointerEvent(pass = watchPass)
                                                 if (event.changes.size > 1) break
                                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                                if (!change.pressed) break
-                                                if (!draggingDrawer && !isDrawerOpen && change.isConsumed) break
+                                                if (!change.pressed) {
+                                                    if (draggingDrawer) change.consume()
+                                                    break
+                                                }
+                                                if (!draggingDrawer && !startedOpen && change.isConsumed) break
                                                 velocityTracker.addPosition(change.uptimeMillis, change.position)
                                                 val dx = change.position.x - startX
                                                 val dy = change.position.y - startY
@@ -430,8 +455,8 @@ class MainActivity : ComponentActivity() {
                                                     if (abs(dy) > vertCancelPx && abs(dy) >= abs(dx)) {
                                                         break
                                                     }
-                                                    val wantClose = isDrawerOpen && dx < -horizSlopPx && abs(dx) > abs(dy) * 1.8f
-                                                    val wantOpen = !isDrawerOpen && canOpenDrawer && dx > horizSlopPx && abs(dx) > abs(dy) * 2.0f
+                                                    val wantClose = startedOpen && dx < -closeSlopPx && abs(dx) > abs(dy) * 1.6f
+                                                    val wantOpen = !startedOpen && currentCanOpenDrawer && dx > horizSlopPx && abs(dx) > abs(dy) * 2.0f
                                                     if (wantClose || wantOpen) {
                                                         draggingDrawer = true
                                                         // Start smoothly from 0px delta (no sudden jump!)
@@ -476,7 +501,40 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // Layer 2 (on top): Main chat screen slides smoothly right with soft left-edge shadow
+                        // Subtle left-edge drop shadow & crisp 1.dp seam separating sliding chat from sidebar
+                        if (isDrawerVisible) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .width(16.dp)
+                                    .graphicsLayer {
+                                        val p = if (isDrawerDragging) drawerDragFraction else drawerAnim.value
+                                        translationX = drawerWidthPx * p - shadowWidthPx
+                                        alpha = (p * 4f).coerceIn(0f, 1f)
+                                    }
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                Color.Black.copy(alpha = if (isDark) 0.36f else 0.14f),
+                                            ),
+                                        ),
+                                    ),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .width(1.dp)
+                                    .graphicsLayer {
+                                        val p = if (isDrawerDragging) drawerDragFraction else drawerAnim.value
+                                        translationX = drawerWidthPx * p - 1f
+                                        alpha = (p * 4f).coerceIn(0f, 1f)
+                                    }
+                                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.65f else 0.85f)),
+                            )
+                        }
+
+                        // Layer 2 (on top): Main chat screen slides smoothly right with crisp 1.dp seam & soft left-edge shadow
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()

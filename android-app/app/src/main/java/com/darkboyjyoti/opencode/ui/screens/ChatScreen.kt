@@ -1725,25 +1725,30 @@ fun ChatScreen(
                             }
                             } // end BoxWithConstraints
 
-                            // Floating translucent older-messages loading pill (keeps LazyColumn index 0 untouched)
+                            // Floating older-messages loading pill tucked in top margin (keeps LazyColumn index 0 untouched)
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = state.isLoadingOlderMessages,
                                 enter = fadeIn(tween(150)),
                                 exit = fadeOut(tween(180)),
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
-                                    .padding(top = CHAT_LIST_TOP_PADDING + 6.dp),
+                                    .padding(top = 6.dp),
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = colors.surfaceVariant.copy(alpha = 0.92f),
+                                    color = colors.surfaceVariant.copy(alpha = 0.96f),
                                     tonalElevation = 2.dp,
-                                    shadowElevation = 3.dp,
+                                    shadowElevation = 4.dp,
+                                    modifier = Modifier.border(
+                                        width = 1.dp,
+                                        color = colors.outlineVariant.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(999.dp),
+                                    ),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                                     ) {
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(14.dp),
