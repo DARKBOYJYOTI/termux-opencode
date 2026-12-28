@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -989,7 +990,7 @@ private fun ActivityTimelineRail(
                 .background(if (showTopLine) lineColor else androidx.compose.ui.graphics.Color.Transparent),
         )
         Box(
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(22.dp),
             contentAlignment = Alignment.Center,
         ) {
             nodeContent()
@@ -1133,22 +1134,33 @@ private fun ActivityTimelineToolRow(
             showBottomLine = showBottomLine,
             nodeContent = {
                 when {
-                    isRunning -> ClaudeWaveDots(
-                        color = AmberWarn,
-                        dotSize = 3.2.dp,
-                        spacing = 1.8.dp,
-                        travelDistance = 1.8.dp,
-                    )
+                    isRunning -> Box(
+                        modifier = Modifier.size(22.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            color = AmberWarn,
+                            trackColor = AmberWarn.copy(alpha = 0.22f),
+                            strokeWidth = 1.8.dp,
+                        )
+                        Icon(
+                            imageVector = toolCategoryIcon(tool.name),
+                            contentDescription = null,
+                            tint = AmberWarn,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
                     isError -> Icon(
                         imageVector = Icons.Rounded.Error,
                         contentDescription = null,
                         tint = CoralError,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                     else -> Icon(
                         imageVector = toolCategoryIcon(tool.name),
                         contentDescription = null,
-                        tint = colors.onSurface.copy(alpha = 0.82f),
+                        tint = EmeraldOk.copy(alpha = 0.9f),
                         modifier = Modifier.size(16.dp),
                     )
                 }

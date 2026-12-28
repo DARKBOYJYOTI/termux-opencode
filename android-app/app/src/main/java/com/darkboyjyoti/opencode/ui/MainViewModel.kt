@@ -764,6 +764,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val active = runCatching { api.getActiveSessionIds() }.getOrNull()
                 if (active != null) {
                     _state.update { it.copy(activeSessionIds = active) }
+                } else {
+                    val alive = runCatching { api.getServerInfo() }.getOrNull()
+                    if (alive == null) {
+                        handleServerDisconnected()
+                        return@launch
+                    }
                 }
                 refreshSessionsOnly()
 
@@ -1706,6 +1712,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ── SSE Event Loop + Live Fallback Poller ────────────────────────────────
 
+    private fun handleServerDisconnected() {
+        fallbackPollJob?.cancel()
+        sseJob?.cancel()
+        _liveStream.value = "" to ""
+        _state.update { st ->
+            val cleanedMessages = st.messages.map { msg ->
+                val hasLiveParts = msg.parts.any { p ->
+                    p is ChatPart.ToolCall && (p.status == "running" || p.status == "streaming")
+                }
+                if (!msg.isStreaming && !hasLiveParts) {
+                    msg
+                } else {
+                    val fixedParts = if (hasLiveParts) {
+                        msg.parts.map { p ->
+                            if (p is ChatPart.ToolCall && (p.status == "running" || p.status == "streaming")) {
+                                p.copy(
+                                    status = "error",
+                                    error = p.error?.ifBlank { null } ?: "Server disconnected (Termux stopped)",
+                                )
+                            } else p
+                        }
+                    } else msg.parts
+                    msg.copy(
+                        isStreaming = false,
+                        parts = fixedParts,
+                        errorText = msg.errorText?.ifBlank { null } ?: "Connection lost — Termux / OpenCode server stopped.",
+                    )
+                }
+            }
+            st.copy(
+                connection = ConnectionState.DISCONNECTED,
+                isSending = false,
+                activeSessionIds = emptySet(),
+                streamingText = "",
+                streamingReasoning = "",
+                messages = cleanedMessages,
+                serverStatuses = st.settings.activeServer?.id?.let { id ->
+                    st.serverStatuses + (id to ConnectionState.DISCONNECTED)
+                } ?: st.serverStatuses,
+            )
+        }
+    }
+
     private fun startSseLoop() {
         sseJob?.cancel()
         sseJob = viewModelScope.launch {
@@ -1721,7 +1770,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 delay(1200)
                 val alive = runCatching { api.getServerInfo() }.getOrNull()
                 if (alive == null) {
-                    _state.update { it.copy(connection = ConnectionState.DISCONNECTED) }
+                    handleServerDisconnected()
                     return@launch
                 }
             }
@@ -1735,7 +1784,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             delay(initialDelayMs)
             var idleChecks = 0
             while (isActive && _state.value.currentSession?.id == sessionId) {
-                val active = runCatching { api.getActiveSessionIds() }.getOrDefault(emptySet())
+                val active = runCatching { api.getActiveSessionIds() }.getOrNull()
+                if (active == null) {
+                    val alive = runCatching { api.getServerInfo() }.getOrNull()
+                    if (alive == null) {
+                        handleServerDisconnected()
+                        break
+                    }
+                    delay(1500)
+                    continue
+                }
                 val isStillActive = sessionId in active
                 if (isStillActive && sessionId !in _state.value.activeSessionIds) {
                     _state.update { it.copy(activeSessionIds = it.activeSessionIds + sessionId) }
