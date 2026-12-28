@@ -7,6 +7,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.CancellationException
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import kotlin.math.abs
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideInHorizontally
@@ -22,9 +27,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -161,7 +169,7 @@ class MainActivity : ComponentActivity() {
                 scope.launch {
                     drawerProgress.animateTo(
                         targetValue = 0f,
-                        animationSpec = spring(dampingRatio = 0.90f, stiffness = 420f),
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 340f),
                     )
                 }
             }
@@ -171,8 +179,9 @@ class MainActivity : ComponentActivity() {
                 scope.launch {
                     drawerProgress.animateTo(
                         targetValue = 1f,
-                        animationSpec = spring(dampingRatio = 0.88f, stiffness = 380f),
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 320f),
                     )
+                    vm.refreshSessionsOnly()
                 }
             }
             var lastBackMs by remember { mutableLongStateOf(0L) }
@@ -214,7 +223,6 @@ class MainActivity : ComponentActivity() {
                 if (isDrawerOpen) {
                     keyboardController?.hide()
                     focusManager.clearFocus()
-                    vm.refreshSessionsOnly()
                 }
             }
 
@@ -340,15 +348,17 @@ class MainActivity : ComponentActivity() {
                         val drawerDensity = LocalDensity.current
                         val drawerWidthPx = with(drawerDensity) { maxWidth.toPx() }.coerceAtLeast(1f)
                         val flingOpenPx = with(drawerDensity) { 420.dp.toPx() }
-                        val flingClosePx = with(drawerDensity) { -220.dp.toPx() }
-                        val parallaxPx = with(drawerDensity) { 28.dp.toPx() }
+                        val flingClosePx = with(drawerDensity) { -280.dp.toPx() }
+                        val parallaxPx = with(drawerDensity) { 32.dp.toPx() }
+                        val horizSlopPx = with(drawerDensity) { 20.dp.toPx() }
+                        val vertCancelPx = with(drawerDensity) { 12.dp.toPx() }
 
                         val drawerDragController = remember(drawerWidthPx, flingOpenPx, flingClosePx, canOpenDrawer, isDrawerOpen) {
                             DrawerDragController(
                                 onDragDelta = { dx ->
                                     if (canOpenDrawer || isDrawerOpen) {
-                                        scope.launch {
-                                            val next = (drawerProgress.value + dx / drawerWidthPx).coerceIn(0f, 1f)
+                                        val next = (drawerProgress.value + dx / drawerWidthPx).coerceIn(0f, 1f)
+                                        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                                             drawerProgress.snapTo(next)
                                         }
                                     }
@@ -357,14 +367,73 @@ class MainActivity : ComponentActivity() {
                                     val shouldOpen = when {
                                         vx >= flingOpenPx -> true
                                         vx <= flingClosePx -> false
-                                        else -> drawerProgress.value >= 0.28f
+                                        else -> drawerProgress.value >= 0.30f
                                     }
                                     if (shouldOpen) openDrawerAnim() else closeDrawerAnim()
                                 },
                             )
                         }
 
-                        // Layer 1 (underneath): Sidebar with subtle parallax + fade reveal
+                        // Unified root gesture watcher:
+                        // - When closed: strict horizontal swipe-right opens sidebar smoothly (zero vertical scroll conflict).
+                        // - When open: swipe-left ANYWHERE on the sidebar closes it smoothly 1:1 with your finger!
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(drawerGesturesEnabled, isDrawerOpen, drawerWidthPx, horizSlopPx, vertCancelPx) {
+                                    if (!drawerGesturesEnabled) return@pointerInput
+                                    val watchPass = if (isDrawerOpen) PointerEventPass.Initial else PointerEventPass.Main
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false, pass = watchPass)
+                                        val startX = down.position.x
+                                        val startY = down.position.y
+                                        var draggingDrawer = false
+                                        var lastX = startX
+                                        val velocityTracker = VelocityTracker()
+                                        velocityTracker.addPosition(down.uptimeMillis, down.position)
+                                        try {
+                                            while (true) {
+                                                val event = awaitPointerEvent(pass = watchPass)
+                                                if (event.changes.size > 1) break
+                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                if (!change.pressed) break
+                                                if (!draggingDrawer && !isDrawerOpen && change.isConsumed) break
+                                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                                val dx = change.position.x - startX
+                                                val dy = change.position.y - startY
+                                                if (!draggingDrawer) {
+                                                    if (abs(dy) > vertCancelPx && abs(dy) >= abs(dx)) {
+                                                        break
+                                                    }
+                                                    val wantClose = isDrawerOpen && dx < -horizSlopPx && abs(dx) > abs(dy) * 1.8f
+                                                    val wantOpen = !isDrawerOpen && canOpenDrawer && dx > horizSlopPx && abs(dx) > abs(dy) * 2.0f
+                                                    if (wantClose || wantOpen) {
+                                                        draggingDrawer = true
+                                                        lastX = change.position.x
+                                                        if (wantOpen) {
+                                                            keyboardController?.hide()
+                                                            focusManager.clearFocus()
+                                                        }
+                                                        change.consume()
+                                                        drawerDragController.onDragDelta(dx)
+                                                    }
+                                                } else {
+                                                    val deltaX = change.position.x - lastX
+                                                    lastX = change.position.x
+                                                    change.consume()
+                                                    drawerDragController.onDragDelta(deltaX)
+                                                }
+                                            }
+                                        } finally {
+                                            if (draggingDrawer) {
+                                                drawerDragController.onDragEnd(velocityTracker.calculateVelocity().x)
+                                            }
+                                        }
+                                    }
+                                },
+                        ) {
+
+                        // Layer 1 (underneath): Sidebar with subtle parallax + smooth scrim fade
                         if (isDrawerVisible) {
                             Box(
                                 modifier = Modifier
@@ -372,7 +441,6 @@ class MainActivity : ComponentActivity() {
                                     .graphicsLayer {
                                         val p = drawerProgress.value
                                         translationX = -parallaxPx * (1f - p)
-                                        alpha = 0.70f + 0.30f * p
                                     },
                             ) {
                                 SessionDrawerContent(
@@ -380,34 +448,24 @@ class MainActivity : ComponentActivity() {
                                     vm = vm,
                                     onCloseDrawer = closeDrawerAnim,
                                 )
+                                // Subtle Gemini-style scrim darkening sidebar when tucked behind chat
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer { alpha = (1f - drawerProgress.value) * 0.45f }
+                                        .background(androidx.compose.ui.graphics.Color.Black),
+                                )
                             }
                         }
 
-                        // Layer 2 (on top): Main chat screen slides right to reveal sidebar
-                        val mainDragState = rememberDraggableState { dx ->
-                            if (drawerGesturesEnabled) {
-                                drawerDragController.onDragDelta(dx)
-                            }
-                        }
+                        // Layer 2 (on top): Main chat screen slides smoothly right with soft left-edge shadow
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
                                     translationX = drawerWidthPx * drawerProgress.value
                                 }
-                                .background(MaterialTheme.colorScheme.background)
-                                .draggable(
-                                    state = mainDragState,
-                                    orientation = Orientation.Horizontal,
-                                    enabled = drawerGesturesEnabled,
-                                    onDragStarted = {
-                                        keyboardController?.hide()
-                                        focusManager.clearFocus()
-                                    },
-                                    onDragStopped = { velocity ->
-                                        drawerDragController.onDragEnd(velocity)
-                                    },
-                                )
+                                .background(MaterialTheme.colorScheme.background),
                         ) {
                             val openDrawer = openDrawerAnim
 
@@ -549,6 +607,8 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    }
+
                     }
 
                     if (showLaunchSplash) {

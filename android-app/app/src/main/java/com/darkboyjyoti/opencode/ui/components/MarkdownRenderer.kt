@@ -89,16 +89,18 @@ private fun Modifier.horizontalScrollOrOpenDrawer(
     if (drawerDrag == null) {
         return@composed this.horizontalScroll(scrollState)
     }
-    val slopPx = with(LocalDensity.current) { 10.dp.toPx() }
+    val density = LocalDensity.current
+    val horizSlopPx = with(density) { 20.dp.toPx() }
+    val vertCancelPx = with(density) { 12.dp.toPx() }
     this
-        .pointerInput(scrollState, drawerDrag, slopPx) {
+        .pointerInput(scrollState, drawerDrag, horizSlopPx, vertCancelPx) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                val startedAtLeftEdge = scrollState.value == 0
-                if (!startedAtLeftEdge) return@awaitEachGesture
+                if (scrollState.value != 0) return@awaitEachGesture
                 val startX = down.position.x
                 val startY = down.position.y
                 var draggingDrawer = false
+                var lastX = startX
                 val velocityTracker = VelocityTracker()
                 velocityTracker.addPosition(down.uptimeMillis, down.position)
                 try {
@@ -111,16 +113,23 @@ private fun Modifier.horizontalScrollOrOpenDrawer(
                         val dx = change.position.x - startX
                         val dy = change.position.y - startY
                         if (!draggingDrawer) {
-                            if (scrollState.value > 0 || (abs(dy) > slopPx * 1.6f && abs(dy) > abs(dx))) {
+                            // Any vertical or diagonal-up/down movement immediately hands control to chat scroll.
+                            if (scrollState.value > 0 || (abs(dy) > vertCancelPx && abs(dy) >= abs(dx))) {
                                 break
                             }
-                            if (dx > slopPx && abs(dx) > abs(dy) * 1.3f && scrollState.value == 0) {
+                            if (dx < -horizSlopPx) {
+                                // User intentionally scrolled table right.
+                                break
+                            }
+                            if (dx > horizSlopPx && abs(dx) > abs(dy) * 2.0f && scrollState.value == 0) {
                                 draggingDrawer = true
+                                lastX = change.position.x
                                 change.consume()
                                 drawerDrag.onDragDelta(dx)
                             }
                         } else {
-                            val deltaX = change.positionChange().x
+                            val deltaX = change.position.x - lastX
+                            lastX = change.position.x
                             change.consume()
                             drawerDrag.onDragDelta(deltaX)
                         }
