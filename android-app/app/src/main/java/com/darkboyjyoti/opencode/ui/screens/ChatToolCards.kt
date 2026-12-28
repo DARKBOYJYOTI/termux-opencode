@@ -939,7 +939,7 @@ internal fun ClaudeActivityBottomSheet(
                     }
                 }
 
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = activeSelectedTool != null,
                     enter = fadeIn(tween(150)),
                     exit = fadeOut(tween(120)),
