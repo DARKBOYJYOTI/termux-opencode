@@ -18,6 +18,9 @@ import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -70,18 +73,22 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -755,11 +762,19 @@ internal fun ClaudeActivityBottomSheet(
     val colors = MaterialTheme.colorScheme
     val density = LocalDensity.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-    val summaryListState = rememberLazyListState()
     var summaryHeightPx by remember { mutableIntStateOf(0) }
     val tools = remember(steps) { steps.filterIsInstance<ChatPart.ToolCall>() }
     val hasRunningTool = remember(tools) { tools.any { it.status == "running" || it.status == "streaming" } }
     val isLive = isTurnStreaming || hasRunningTool
+    val showTrailingThinkingNode = isTurnStreaming && !hasRunningTool &&
+        steps.lastOrNull() !is ChatPart.Reasoning
+    val follow = remember { AutoFollow(true) }
+    val summaryListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = summaryStartIndex(steps.size, showTrailingThinkingNode),
+    )
+    val summaryAtEnd by remember {
+        derivedStateOf { lazyListAtContentEnd(summaryListState.layoutInfo) }
+    }
 
     var selectedStepIndex by remember { mutableStateOf<Int?>(null) }
     var lastSelectedStep by remember { mutableStateOf<ChatPart?>(null) }
@@ -772,6 +787,40 @@ internal fun ClaudeActivityBottomSheet(
         if (activeSelectedStep != null) {
             lastSelectedStep = activeSelectedStep
         }
+    }
+    LaunchedEffect(follow, summaryAtEnd, summaryListState.isScrollInProgress) {
+        follow.moved(summaryAtEnd)
+        if (!summaryListState.isScrollInProgress) {
+            follow.settle(summaryAtEnd)
+        }
+    }
+    LaunchedEffect(follow.enabled, activeSelectedStep) {
+        if (!follow.enabled || activeSelectedStep != null) return@LaunchedEffect
+        snapshotFlow { summaryListState.layoutInfo to summaryListState.isScrollInProgress }
+            .collect { (_, scrolling) ->
+                if (
+                    follow.enabled &&
+                    activeSelectedStep == null &&
+                    !scrolling
+                ) {
+                    while (
+                        follow.enabled &&
+                        activeSelectedStep == null &&
+                        !summaryListState.isScrollInProgress
+                    ) {
+                        val action = computeEndFollowAction(summaryListState.layoutInfo)
+                        if (action == -1) {
+                            val total = summaryListState.layoutInfo.totalItemsCount
+                            if (total <= 0) break
+                            summaryListState.scrollToItem(total - 1)
+                        } else if (action > 0) {
+                            summaryListState.scrollBy(action.toFloat())
+                        } else {
+                            break
+                        }
+                    }
+                }
+            }
     }
 
     ModalBottomSheet(
@@ -897,8 +946,6 @@ internal fun ClaudeActivityBottomSheet(
                     .fillMaxWidth()
                     .animateContentSize(tween(220, easing = FastOutSlowInEasing)),
             ) {
-                val showTrailingThinkingNode = isTurnStreaming && !hasRunningTool &&
-                    steps.lastOrNull() !is ChatPart.Reasoning
                 LazyColumn(
                     state = summaryListState,
                     modifier = Modifier
@@ -912,6 +959,23 @@ internal fun ClaudeActivityBottomSheet(
                             }
                         }
                         .alpha(summaryListAlpha)
+                        .pointerInput(follow) {
+                            awaitEachGesture {
+                                awaitFirstDown(
+                                    requireUnconsumed = false,
+                                    pass = PointerEventPass.Initial,
+                                )
+                                follow.touch()
+                                try {
+                                    do {
+                                        val event = awaitPointerEvent(PointerEventPass.Final)
+                                    } while (event.changes.any { it.pressed })
+                                } finally {
+                                    follow.release()
+                                }
+                            }
+                        }
+                        .nestedScroll(rememberActivitySheetAutoFollowScroll(follow))
                         .nestedScroll(rememberActivitySheetConsumeScroll()),
                     userScrollEnabled = activeSelectedStep == null,
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
@@ -1439,6 +1503,18 @@ private fun ActivityToolDetailContent(
                     Icon(Icons.Rounded.ChevronRight, null, tint = colors.primary, modifier = Modifier.size(16.dp))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun rememberActivitySheetAutoFollowScroll(follow: AutoFollow): NestedScrollConnection = remember(follow) {
+    object : NestedScrollConnection {
+        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+            if (source == NestedScrollSource.UserInput) {
+                follow.drag(available.y)
+            }
+            return Offset.Zero
         }
     }
 }
