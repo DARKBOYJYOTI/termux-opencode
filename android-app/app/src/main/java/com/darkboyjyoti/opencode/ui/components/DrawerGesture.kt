@@ -1,6 +1,5 @@
 package com.darkboyjyoti.opencode.ui.components
 
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.compositionLocalOf
@@ -16,7 +15,10 @@ internal class DrawerDragController(
     val canOpen: () -> Boolean,
     val onDragDelta: (Float) -> Unit,
     val onDragEnd: (velocity: Float?) -> Unit,
-)
+) {
+    // Set by the hit Markdown child between the root's Initial and Main down passes.
+    var markdownAtStart: Boolean? = null
+}
 
 internal val LocalDrawerDrag = compositionLocalOf<DrawerDragController?> { null }
 
@@ -34,25 +36,19 @@ internal fun shouldOpenDrawer(progress: Float, velocity: Float, flingThreshold: 
         else -> progress >= 0.5f
     }
 
-internal suspend fun PointerInputScope.detectDrawerGestures(
-    controller: DrawerDragController,
-    horizontalScroll: ScrollState? = null,
-) {
+internal suspend fun PointerInputScope.detectDrawerGestures(controller: DrawerDragController) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         // A button or Back may have changed the target while waiting for this down.
         val startedOpen = controller.isOpen()
         if (!startedOpen && !controller.canOpen()) return@awaitEachGesture
-        if (horizontalScroll != null && (startedOpen || horizontalScroll.value != 0)) {
-            return@awaitEachGesture
-        }
-
-        // Let scrollable children claim motion first, except at a Markdown start edge
-        // or when closing over clickable session rows.
-        val pass = if (startedOpen || horizontalScroll != null) {
+        // Only the root sees additional pointers landing outside a Markdown child.
+        controller.markdownAtStart = null
+        awaitPointerEvent(PointerEventPass.Main)
+        if (!startedOpen && controller.markdownAtStart == false) return@awaitEachGesture
+        val pass = if (startedOpen || controller.markdownAtStart == true) {
             PointerEventPass.Initial
         } else {
-            awaitPointerEvent(PointerEventPass.Main)
             PointerEventPass.Main
         }
         val slop = viewConfiguration.touchSlop
@@ -79,13 +75,19 @@ internal suspend fun PointerInputScope.detectDrawerGestures(
                     delta.x
                 } else {
                     if (!startedOpen && !controller.canOpen()) break
-                    if (horizontalScroll != null && horizontalScroll.value != 0) break
                     distance += delta
                     val dx = distance.x
                     val dy = distance.y
                     if (abs(dy) > slop && abs(dy) >= abs(dx)) break
                     if ((startedOpen && dx > slop) || (!startedOpen && dx < -slop)) break
-                    drawerStartDelta(dx, dy, slop, startedOpen) ?: continue
+                    val firstDelta = drawerStartDelta(dx, dy, slop, startedOpen)
+                    if (firstDelta == null) {
+                        // A child may have claimed this move later in the Main pass.
+                        awaitPointerEvent(PointerEventPass.Final)
+                        if (change.isConsumed) break
+                        continue
+                    }
+                    firstDelta
                 }
                 dragging = true
                 change.consume()
