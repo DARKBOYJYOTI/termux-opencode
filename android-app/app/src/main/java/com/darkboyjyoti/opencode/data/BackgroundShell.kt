@@ -36,6 +36,7 @@ internal fun parseShellNotice(text: String, metadata: JsonObject? = null, create
     val raw = text.trim()
     val header = shellHeader.find(raw)
     if (header == null && metadata?.field("source") != "shell") return null
+    if (metadata == null && !raw.endsWith("</background-result>")) return null
     val id = metadata?.field("shellID") ?: header?.groupValues?.get(1) ?: return null
     val state = metadata?.field("state") ?: header?.groupValues?.get(2) ?: return null
     val end = raw.lastIndexOf("</background-result>").takeIf { it >= 0 } ?: raw.length
@@ -50,31 +51,43 @@ internal fun parseShellNotice(text: String, metadata: JsonObject? = null, create
     return BackgroundShell(
         shellId = id,
         command = if (boundary >= 0) raw.substring(start + 9, boundary) else "",
-        status = if (state == "completed" && exit != null && exit != 0) "error" else state,
+        status = shellStatus(state, exit),
         completed = created,
         output = if (body in 1..end) raw.substring(body, end).trim() else raw,
     )
 }
 
+internal fun shellStatus(status: String?, exit: Int?): String = when (status) {
+    "running" -> "running"
+    "cancelled", "killed" -> "cancelled"
+    "exited", "completed", "success" -> if ((exit ?: 0) == 0) "completed" else "error"
+    "failed", "error", "timeout" -> "error"
+    else -> "unknown"
+}
+
 internal fun sessionShells(messages: List<ChatMessage>, jobs: List<BackgroundShell>): List<BackgroundShell> {
     val byId = linkedMapOf<String, BackgroundShell>()
-    val noticeIds = messages.mapNotNull { it.backgroundShell?.shellId }.toSet()
+    val aliases = jobs.associateBy { it.jobId }
+    val notices = messages.mapNotNull { message ->
+        val result = message.backgroundShell ?: if (message.type == "user" &&
+            message.text.trimStart().startsWith("<background-result")) {
+            parseShellNotice(message.text, created = message.createdMs)
+        } else null
+        result?.let { aliases[it.shellId]?.let { job -> result.copy(shellId = job.shellId) } ?: result }
+    }
+    val noticeIds = notices.map { it.shellId }.toSet()
     val jobIds = jobs.map { it.shellId }.toSet()
     for (message in messages) {
         val id = message.shellId ?: continue
         if (!message.isBackgroundShell && id !in noticeIds && id !in jobIds) continue
-        val status = when (message.shellStatus) {
-            "running" -> "running"
-            "killed" -> "cancelled"
-            "exited" -> if ((message.shellExit ?: 0) == 0) "completed" else "error"
-            else -> "error"
-        }
+        val status = shellStatus(message.shellStatus, message.shellExit)
         byId[id] = BackgroundShell(id, message.shellCommand.orEmpty(), status,
             message.createdMs, message.completedMs, message.shellOutput.orEmpty())
     }
-    for (item in jobs + messages.mapNotNull { it.backgroundShell }) {
+    for (item in jobs + notices) {
         val old = byId[item.shellId]
-        if (old != null && old.status != "running" && item.status == "running") continue
+        if (old != null && old.status != "unknown" && (item.status == "unknown" ||
+                (old.status != "running" && item.status == "running"))) continue
         byId[item.shellId] = item.copy(
             command = old?.command?.takeIf { it.isNotBlank() } ?: item.command,
             output = item.output.ifBlank { old?.output.orEmpty() },

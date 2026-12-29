@@ -344,7 +344,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
-    internal val shellActivity = ShellActivity(api) { _state.value }
+    internal val shellActivity = ShellActivity(api, { _state.value }) { scheduleMessageRefresh(it) }
 
     internal fun stopBackgroundShell(sessionId: String, shell: com.darkboyjyoti.opencode.data.BackgroundShell) {
         viewModelScope.launch {
@@ -2152,7 +2152,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val isSameSession = _state.value.currentSession?.id == sessionId
             val shouldMarkIdle = pendingMarkIdleSessionId == sessionId
             if (shouldMarkIdle) pendingMarkIdleSessionId = null
-            val hasPersistedAssistant = (msgs ?: _state.value.messages).lastOrNull()?.type == "assistant"
+            val hasPersistedAssistant = (msgs ?: _state.value.messages)
+                .lastOrNull { it.backgroundShell == null && !it.isBackgroundShell }?.type == "assistant"
             val shouldClearStream = pendingStreamClear && isSameSession && (
                 shouldMarkIdle || hasPersistedAssistant || sessionId !in _state.value.activeSessionIds
             )

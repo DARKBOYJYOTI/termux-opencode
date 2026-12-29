@@ -711,7 +711,10 @@ fun ChatScreen(
     }
     val shells = remember(state.messages, jobs, revertCutoffIdx) {
         if (revertCutoffIdx < 0) sessionShells(state.messages, jobs)
-        else sessionShells(state.messages.take(revertCutoffIdx), emptyList())
+        else {
+            val cutoff = state.messages[revertCutoffIdx].createdMs
+            sessionShells(state.messages.take(revertCutoffIdx), jobs.filter { it.started in 1L until cutoff })
+        }
     }
     var imePushedUpPx by remember(state.currentSession?.id) { mutableIntStateOf(0) }
     var isWaitingImeCloseForSend by remember { mutableStateOf(false) }
