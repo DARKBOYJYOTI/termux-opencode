@@ -12,7 +12,8 @@ class SafeFileDeletionTest {
         val externalTarget = File(tempRoot, "external-target").apply { mkdirs() }
         val sentinel = File(externalTarget, "keep.txt").apply { writeText("keep") }
         val tree = File(tempRoot, "rootfs").apply { mkdirs() }
-        val nested = File(tree, "root/storage/shared").apply { mkdirs() }
+        val storageDir = File(tree, "root/storage").apply { mkdirs() }
+        val nested = File(storageDir, "shared")
         Files.createSymbolicLink(nested.toPath(), externalTarget.toPath())
 
         try {
