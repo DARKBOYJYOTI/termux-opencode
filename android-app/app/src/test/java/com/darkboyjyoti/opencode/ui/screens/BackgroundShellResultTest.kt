@@ -69,4 +69,28 @@ class BackgroundShellResultTest {
         val messages = listOf(ChatMessage("m", "shell", shellId = "fg", shellCommand = "echo hi"))
         assertEquals(listOf("a", "b"), sessionShells(messages, jobs).map { it.shellId })
     }
+
+    @Test fun legacyNoticeMergesByJobIdWithoutMetadata() {
+        val job = BackgroundShell("sh_1", "echo hi", "running", jobId = "job_1")
+        val text = """<background-result kind="shell" id="job_1" state="completed" command="echo hi">hi</background-result>"""
+        val result = sessionShells(listOf(ChatMessage("m", "user", text = text)), listOf(job)).single()
+        assertEquals("sh_1", result.shellId)
+        assertEquals("completed", result.status)
+        assertEquals("hi", result.output)
+        assertEquals(null, result.jobId)
+    }
+
+    @Test fun terminalJobCannotBeDowngradedByStaleSnapshot() {
+        val done = BackgroundShell("sh_1", "echo hi", "completed", output = "hi")
+        val stale = done.copy(status = "running", output = "")
+        val messages = listOf(ChatMessage("m", "shell", shellId = "sh_1", shellStatus = "success", shellOutput = "hi"))
+        assertEquals("completed", sessionShells(messages, listOf(stale)).single().status)
+        assertEquals(done, sessionShells(emptyList(), listOf(done, stale)).single())
+    }
+
+    @Test fun missingStatusDoesNotOverrideLiveJob() {
+        val job = BackgroundShell("sh_1", "echo hi", "running", jobId = "job_1")
+        val messages = listOf(ChatMessage("m", "shell", shellId = "sh_1"))
+        assertEquals(job, sessionShells(messages, listOf(job)).single())
+    }
 }
