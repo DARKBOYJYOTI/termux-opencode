@@ -803,18 +803,21 @@ internal fun ClaudeActivityBottomSheet(
                     activeSelectedStep == null &&
                     !scrolling
                 ) {
+                    var attempts = 0
                     while (
+                        attempts < 8 &&
                         follow.enabled &&
                         activeSelectedStep == null &&
                         !summaryListState.isScrollInProgress
                     ) {
+                        attempts++
                         val action = computeEndFollowAction(summaryListState.layoutInfo)
                         if (action == -1) {
                             val total = summaryListState.layoutInfo.totalItemsCount
                             if (total <= 0) break
                             summaryListState.scrollToItem(total - 1)
                         } else if (action > 0) {
-                            summaryListState.scrollBy(action.toFloat())
+                            if (summaryListState.scrollBy(action.toFloat()) <= 0f) break
                         } else {
                             break
                         }

@@ -205,16 +205,19 @@ internal fun ChatAutoFollowEffects(
                     !isWaitingImeCloseForSend &&
                     !scrolling
                 ) {
+                    var attempts = 0
                     while (
+                        attempts < 8 &&
                         autoFollowEnabled &&
                         !isWaitingImeCloseForSend &&
                         !listState.isScrollInProgress
                     ) {
+                        attempts++
                         val deltaOrAction = computeAutoFollowAction(listState.layoutInfo)
                         if (deltaOrAction == -1) {
                             scrollToAbsoluteBottom(listState, animate = false)
                         } else if (deltaOrAction > 2) {
-                            listState.scrollBy(deltaOrAction.toFloat())
+                            if (listState.scrollBy(deltaOrAction.toFloat()) <= 0f) break
                         } else {
                             break
                         }
