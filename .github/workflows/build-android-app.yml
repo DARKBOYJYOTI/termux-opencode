@@ -65,7 +65,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          gradle assembleDebug --no-daemon --stacktrace
+          gradle assembleDebug testDebugUnitTest --no-daemon --stacktrace
           gradle lintDebug --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx6144m -XX:+UseG1GC -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
           gradle assembleRelease --no-daemon --stacktrace
 

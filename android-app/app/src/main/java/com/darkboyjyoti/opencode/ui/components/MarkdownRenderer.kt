@@ -6,13 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.pointerInput
-import kotlin.math.abs
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,8 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.ui.composed
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -40,7 +32,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -75,77 +66,14 @@ import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
 import kotlinx.coroutines.delay
 
 
-class DrawerDragController(
-    val getTranslationX: () -> Float,
-    val onDragDelta: (Float) -> Unit,
-    val onDragEnd: (Float) -> Unit,
-)
-
-val LocalDrawerDrag = compositionLocalOf<DrawerDragController?> { null }
-
 private fun Modifier.horizontalScrollOrOpenDrawer(
     scrollState: ScrollState,
     drawerDrag: DrawerDragController?,
-): Modifier = composed {
-    if (drawerDrag == null) {
-        return@composed this.horizontalScroll(scrollState)
-    }
-    val density = LocalDensity.current
-    val horizSlopPx = with(density) { 20.dp.toPx() }
-    val vertCancelPx = with(density) { 12.dp.toPx() }
-    this
-        .pointerInput(scrollState, drawerDrag, horizSlopPx, vertCancelPx) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                if (scrollState.value != 0) return@awaitEachGesture
-                // Convert local X to stationary window X by adding current drawer translationX.
-                // This eliminates the feedback-loop oscillation caused by reading local coordinates
-                // inside a moving/translated composable!
-                val startScreenX = down.position.x + drawerDrag.getTranslationX()
-                val startY = down.position.y
-                var draggingDrawer = false
-                var lastScreenX = startScreenX
-                val velocityTracker = VelocityTracker()
-                velocityTracker.addPosition(down.uptimeMillis, androidx.compose.ui.geometry.Offset(startScreenX, startY))
-                try {
-                    while (true) {
-                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                        if (event.changes.size > 1) break
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
-                        val curScreenX = change.position.x + drawerDrag.getTranslationX()
-                        val curY = change.position.y
-                        velocityTracker.addPosition(change.uptimeMillis, androidx.compose.ui.geometry.Offset(curScreenX, curY))
-                        val dx = curScreenX - startScreenX
-                        val dy = curY - startY
-                        if (!draggingDrawer) {
-                            if (scrollState.value > 0 || (abs(dy) > vertCancelPx && abs(dy) >= abs(dx))) {
-                                break
-                            }
-                            if (dx < -horizSlopPx) {
-                                break
-                            }
-                            if (dx > horizSlopPx && abs(dx) > abs(dy) * 2.0f && scrollState.value == 0) {
-                                draggingDrawer = true
-                                // Start smoothly from 0px delta (no sudden +20dp magnetic tug!)
-                                lastScreenX = curScreenX
-                                change.consume()
-                            }
-                        } else {
-                            val deltaX = curScreenX - lastScreenX
-                            lastScreenX = curScreenX
-                            change.consume()
-                            drawerDrag.onDragDelta(deltaX)
-                        }
-                    }
-                } finally {
-                    if (draggingDrawer) {
-                        drawerDrag.onDragEnd(velocityTracker.calculateVelocity().x)
-                    }
-                }
-            }
-        }
-        .horizontalScroll(scrollState)
+): Modifier {
+    if (drawerDrag == null) return horizontalScroll(scrollState)
+    return pointerInput(scrollState, drawerDrag) {
+        detectDrawerGestures(drawerDrag, scrollState)
+    }.horizontalScroll(scrollState)
 }
 
 
