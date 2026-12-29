@@ -782,7 +782,7 @@ internal fun ClaudeActivityBottomSheet(
     var lastSelectedStep by remember { mutableStateOf<ChatPart?>(null) }
 
     val activeSelectedStep = when (val selected = selectedStep) {
-        is ChatPart.ToolCall -> tools.firstOrNull {
+        is ChatPart.ToolCall -> if (selected.shellId == null && selected.id.isBlank()) selected else tools.firstOrNull {
             if (selected.shellId != null) it.shellId == selected.shellId else it.id == selected.id
         }
         is ChatPart.Reasoning -> {
