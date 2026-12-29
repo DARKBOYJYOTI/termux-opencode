@@ -207,6 +207,7 @@ import com.darkboyjyoti.opencode.data.ChatPart
 import com.darkboyjyoti.opencode.data.HeroGreeting
 import com.darkboyjyoti.opencode.data.HeroGreetingManager
 import com.darkboyjyoti.opencode.data.PromptAttachment
+import com.darkboyjyoti.opencode.data.SessionInfo
 import com.darkboyjyoti.opencode.data.TermuxBridge
 import com.darkboyjyoti.opencode.ui.AppScreen
 import com.darkboyjyoti.opencode.ui.AppUiState
@@ -1083,14 +1084,7 @@ fun ChatScreen(
                                             if (t.startsWith("The server restarted while you were working")) {
                                                 true
                                             } else if (t.startsWith("<background-result")) {
-                                                val attrId = Regex("""(?:session_id|sessionId|id)="([^"]+)"""").find(t)?.groupValues?.getOrNull(1)
-                                                val sesId = Regex("""\bses_[A-Za-z0-9_-]+""").find(t)?.value
-                                                val matchedSub = childSubagents.any { sub ->
-                                                    (!attrId.isNullOrBlank() && sub.id == attrId) ||
-                                                        (!sesId.isNullOrBlank() && sub.id == sesId) ||
-                                                        (sub.title?.trim().orEmpty().let { title -> title.length >= 3 && t.contains(title, ignoreCase = true) })
-                                                }
-                                                !matchedSub
+                                                isHiddenBackgroundResult(t, childSubagents)
                                             } else false
                                         }
                                         "assistant" -> false
@@ -4578,6 +4572,112 @@ private fun InlineStepGroupRow(
     }
 }
 
+internal data class BackgroundShellResult(
+    val state: String,
+    val command: String,
+    val output: String,
+)
+
+internal fun backgroundResultKind(text: String): String? {
+    val trimmed = text.trimStart()
+    if (!trimmed.startsWith("<background-result")) return null
+    val openEnd = trimmed.indexOf('>')
+    if (openEnd < 0) return null
+    val attrs = trimmed.substring("<background-result".length, openEnd)
+    return Regex("""\bkind="([^"]*)"""").find(attrs)?.groupValues?.getOrNull(1)
+}
+
+internal fun parseBackgroundShellResult(text: String): BackgroundShellResult? {
+    val trimmed = text.trim()
+    if (backgroundResultKind(trimmed) != "shell") return null
+    val openEnd = trimmed.indexOf('>')
+    val attrs = trimmed.substring("<background-result".length, openEnd)
+    val state = Regex("""\bstate="([^"]*)"""").find(attrs)?.groupValues?.getOrNull(1)
+        ?.takeIf { it.isNotBlank() } ?: "completed"
+    val commandMarker = "command=\""
+    val commandStart = attrs.indexOf(commandMarker)
+    val command = if (commandStart >= 0) {
+        attrs.substring(commandStart + commandMarker.length).removeSuffix("\"")
+    } else {
+        ""
+    }
+    val closeStart = trimmed.indexOf("</background-result>", openEnd)
+    val output = if (closeStart >= 0) {
+        trimmed.substring(openEnd + 1, closeStart).trim()
+    } else {
+        trimmed.substring(openEnd + 1).trim()
+    }
+    return BackgroundShellResult(state = state, command = command, output = output)
+}
+
+internal fun isHiddenBackgroundResult(text: String, childSubagents: List<SessionInfo>): Boolean {
+    val t = text.trimStart()
+    if (!t.startsWith("<background-result")) return false
+    if (backgroundResultKind(t) == "shell") return false
+    val attrId = Regex("""(?:session_id|sessionId|id)="([^"]+)"""").find(t)?.groupValues?.getOrNull(1)
+    val sesId = Regex("""\bses_[A-Za-z0-9_-]+""").find(t)?.value
+    val matchedSub = childSubagents.any { sub ->
+        (!attrId.isNullOrBlank() && sub.id == attrId) ||
+            (!sesId.isNullOrBlank() && sub.id == sesId) ||
+            (sub.title?.trim().orEmpty().let { title -> title.length >= 3 && t.contains(title, ignoreCase = true) })
+    }
+    return !matchedSub
+}
+
+@Composable
+private fun ShellOutputCard(
+    command: String,
+    status: String?,
+    output: String?,
+    isBackground: Boolean = false,
+) {
+    val colors = MaterialTheme.colorScheme
+    val statusLabel = status?.trim().orEmpty()
+    val statusColor = when (statusLabel.lowercase()) {
+        "running" -> AmberWarn
+        "completed", "success" -> EmeraldOk
+        "failed", "error", "cancelled" -> colors.error
+        else -> colors.onSurfaceVariant
+    }
+    Surface(
+        color = colors.surfaceVariant,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Terminal, null, tint = EmeraldOk, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "$ ${command.ifBlank { "(shell command)" }}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = EmeraldOk,
+                    modifier = Modifier.weight(1f),
+                )
+                if (statusLabel.isNotBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isBackground) "bg · $statusLabel" else statusLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (!output.isNullOrBlank()) {
+                Text(
+                    text = output.take(1500),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageItem(
@@ -4704,6 +4804,16 @@ private fun MessageItem(
             val isInternalBgResult = trimmedUserText.startsWith("<background-result")
             val isServerRestartResume = trimmedUserText.startsWith("The server restarted while you were working")
             if (isInternalBgResult || isServerRestartResume) {
+                val shellResult = if (isInternalBgResult) parseBackgroundShellResult(trimmedUserText) else null
+                if (shellResult != null) {
+                    ShellOutputCard(
+                        command = shellResult.command,
+                        status = shellResult.state,
+                        output = shellResult.output,
+                        isBackground = true,
+                    )
+                    return
+                }
                 val matchedSubagent = if (isInternalBgResult && childSubagents.isNotEmpty()) {
                     val attrId = Regex("""(?:session_id|sessionId|id)="([^"]+)"""").find(trimmedUserText)?.groupValues?.getOrNull(1)
                     val sesId = Regex("""\bses_[A-Za-z0-9_-]+""").find(trimmedUserText)?.value
@@ -4967,28 +5077,11 @@ private fun MessageItem(
             }
         }
         "shell" -> {
-            Surface(
-                color = colors.surfaceVariant,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Terminal, null, tint = EmeraldOk, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("$ ${msg.shellCommand.orEmpty()}", style = MaterialTheme.typography.labelMedium, color = EmeraldOk)
-                    }
-                    if (!msg.shellOutput.isNullOrBlank()) {
-                        Text(
-                            text = msg.shellOutput.take(1500),
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
+            ShellOutputCard(
+                command = msg.shellCommand.orEmpty(),
+                status = msg.shellStatus,
+                output = msg.shellOutput,
+            )
         }
         "skill" -> {
             Surface(

@@ -1816,6 +1816,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+            "session.synthetic", "session.shell.started" -> {
+                if (currentId != null && evSessionId == currentId) {
+                    scheduleMessageRefresh(currentId)
+                }
+            }
             "session.tool.called", "session.tool.success", "session.tool.failed",
             "session.step.ended", "session.shell.ended", "session.skill.activated" -> {
                 if (ev.type == "session.tool.success") {
