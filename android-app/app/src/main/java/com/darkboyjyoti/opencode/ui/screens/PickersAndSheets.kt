@@ -152,6 +152,27 @@ import com.darkboyjyoti.opencode.ui.theme.EmeraldOk
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
 import com.darkboyjyoti.opencode.ui.theme.claudeSwitchColors
 
+internal enum class DrawerListSection { PINNED, FOLDER, RECENT }
+
+internal fun resolveDrawerListSection(
+    hasPinned: Boolean,
+    activeDirBlank: Boolean,
+    hasOtherFolders: Boolean,
+    firstVisibleKey: String?,
+    otherHeaderPassed: Boolean,
+): DrawerListSection {
+    val folderOrRecent = if (activeDirBlank) DrawerListSection.RECENT else DrawerListSection.FOLDER
+    if (!hasPinned && firstVisibleKey == null) return folderOrRecent
+    if (hasPinned && (firstVisibleKey == null || firstVisibleKey.startsWith("pin_"))) {
+        return DrawerListSection.PINNED
+    }
+    if (firstVisibleKey == "pinned_section_divider") return folderOrRecent
+    if (hasOtherFolders && (otherHeaderPassed || firstVisibleKey?.startsWith("oth_") == true)) {
+        return DrawerListSection.RECENT
+    }
+    return folderOrRecent
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SessionDrawerContent(
@@ -431,29 +452,40 @@ fun SessionDrawerContent(
             LaunchedEffect(normActiveDir) {
                 drawerListState.scrollToItem(0)
             }
-            val showingRecentSection by remember(otherFolderSessions.size, normActiveDir) {
+            val drawerSection by remember(
+                pinnedTree.size,
+                otherFolderSessions.size,
+                normActiveDir,
+                folderSessions.size,
+            ) {
                 derivedStateOf {
-                    if (normActiveDir.isBlank()) return@derivedStateOf true
-                    if (otherFolderSessions.isEmpty()) return@derivedStateOf false
                     val visible = drawerListState.layoutInfo.visibleItemsInfo
                     val hdr = visible.find { it.key == "other_folders_header" }
-                    if (hdr != null) {
-                        hdr.offset < -(hdr.size / 2)
-                    } else {
-                        val firstKey = visible.firstOrNull()?.key as? String
-                        firstKey != null && firstKey.startsWith("oth_")
-                    }
+                    val otherHeaderPassed = hdr != null && hdr.offset < -(hdr.size / 2)
+                    val firstKey = visible.firstOrNull()?.key as? String
+                    resolveDrawerListSection(
+                        hasPinned = pinnedTree.isNotEmpty(),
+                        activeDirBlank = normActiveDir.isBlank(),
+                        hasOtherFolders = otherFolderSessions.isNotEmpty(),
+                        firstVisibleKey = firstKey,
+                        otherHeaderPassed = otherHeaderPassed,
+                    )
                 }
             }
 
-            // Smart Sticky Section Header: morphs smoothly between Active Folder and Recent while scrolling
+            // Smart Sticky Section Header: morphs smoothly between Pinned, Active Folder and Recent.
             AnimatedContent(
-                targetState = showingRecentSection,
+                targetState = drawerSection,
                 transitionSpec = {
                     fadeIn(tween(180)) togetherWith fadeOut(tween(140))
                 },
                 label = "drawer_sticky_header",
-            ) { isRecent ->
+            ) { section ->
+                val (icon, label) = when (section) {
+                    DrawerListSection.PINNED -> Icons.Rounded.PushPin to "Pinned (${pinnedTree.size})"
+                    DrawerListSection.FOLDER -> Icons.Rounded.FolderOpen to "$folderDisplay (${folderSessions.size})"
+                    DrawerListSection.RECENT -> Icons.Rounded.History to "Recent"
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -462,17 +494,13 @@ fun SessionDrawerContent(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
-                        imageVector = if (isRecent) Icons.Rounded.History else Icons.Rounded.FolderOpen,
+                        imageVector = icon,
                         contentDescription = null,
                         tint = colors.primary,
                         modifier = Modifier.size(15.dp),
                     )
                     Text(
-                        text = if (isRecent) {
-                            "Recent"
-                        } else {
-                            "$folderDisplay (${folderSessions.size})"
-                        },
+                        text = label,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.primary,
@@ -518,6 +546,15 @@ fun SessionDrawerContent(
                             vm.deleteSession(session.id)
                         },
                     )
+                }
+
+                if (pinnedTree.isNotEmpty() && (folderSessions.isNotEmpty() || normActiveDir.isNotBlank() || otherFolderSessions.isNotEmpty())) {
+                    item(key = "pinned_section_divider") {
+                        HorizontalDivider(
+                            color = colors.outline.copy(alpha = 0.55f),
+                            modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                        )
+                    }
                 }
 
                 if (folderSessions.isEmpty() && normActiveDir.isNotBlank()) {

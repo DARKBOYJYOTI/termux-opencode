@@ -112,4 +112,16 @@ class AutoFollowTest {
         follow.resume()
         assertTrue(follow.enabled)
     }
+
+    @Test fun endingATurnPausesFollowUntilTheNextPromptResumesIt() {
+        val follow = AutoFollow(false)
+        follow.resume()
+        assertTrue(follow.enabled)
+        follow.pause()
+        assertFalse(follow.enabled)
+        follow.settle(atEnd = true)
+        assertFalse(follow.enabled)
+        follow.resume()
+        assertTrue(follow.enabled)
+    }
 }

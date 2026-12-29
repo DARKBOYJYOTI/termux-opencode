@@ -36,6 +36,12 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+internal fun isInjectedInstructionMessage(type: String?, metadata: JsonObject?, text: String): Boolean {
+    if (type != "synthetic") return false
+    return metadata?.get("instruction") != null ||
+        text.trimStart().startsWith("Instructions from:", ignoreCase = true)
+}
+
 class OpenCodeApi(
     @Volatile var baseUrl: String = "http://127.0.0.1:4096",
     @Volatile var password: String = "",
@@ -1345,12 +1351,14 @@ class OpenCodeApi(
                         PromptAttachment(id = "${id}_f_$idx", uri = uri, name = name, kind = kind)
                     }.getOrNull()
                 }
+                val messageText = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 ChatMessage(
                     id = id,
                     type = "user",
                     createdMs = created,
-                    text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    text = messageText,
                     attachments = files,
+                    isInjectedInstruction = isInjectedInstructionMessage(type, obj["metadata"] as? JsonObject, messageText),
                 )
             }
             "system" -> ChatMessage(

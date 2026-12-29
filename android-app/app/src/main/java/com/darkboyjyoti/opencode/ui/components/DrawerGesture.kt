@@ -1,5 +1,8 @@
 package com.darkboyjyoti.opencode.ui.components
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.compositionLocalOf
@@ -35,6 +38,16 @@ internal fun shouldOpenDrawer(progress: Float, velocity: Float, flingThreshold: 
         velocity <= -flingThreshold -> false
         else -> progress >= 0.5f
     }
+
+// Compose's default Float spring visibilityThreshold (0.01 = ~10.8px on 1080px) snaps at the end.
+// Keep the terminal snap below a subpixel so open/close never visibly jumps.
+internal const val DRAWER_VISIBILITY_THRESHOLD = 0.00025f
+
+internal fun drawerSpringSpec(open: Boolean): SpringSpec<Float> = spring(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = if (open) 340f else 360f,
+    visibilityThreshold = DRAWER_VISIBILITY_THRESHOLD,
+)
 
 internal suspend fun PointerInputScope.detectDrawerGestures(controller: DrawerDragController) {
     awaitEachGesture {

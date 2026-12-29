@@ -229,6 +229,7 @@ data class ChatMessage(
     val attachments: List<PromptAttachment> = emptyList(),
     val errorText: String? = null,
     val warningText: String? = null,
+    val isInjectedInstruction: Boolean = false,
     val shellCommand: String? = null,
     val shellOutput: String? = null,
     val shellStatus: String? = null,

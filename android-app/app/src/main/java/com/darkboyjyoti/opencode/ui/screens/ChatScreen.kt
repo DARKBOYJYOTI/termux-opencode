@@ -758,6 +758,7 @@ fun ChatScreen(
     }
 
     val follow = remember(state.currentSession?.id) { AutoFollow(false) }
+    var followTurnActive by remember(state.currentSession?.id) { mutableStateOf(false) }
 
     // True when real content reaches the bottom edge (including when Tools/Thinking drawer is expanded).
     val isStrictlyAtContentBottom by remember {
@@ -785,16 +786,24 @@ fun ChatScreen(
         }
     }
 
-    // Re-enable smart auto-scroll on new prompt submit, or when user scrolls to the bottom.
-    LaunchedEffect(userSubmitNonce) {
-        if (userSubmitNonce > 0) {
-            follow.resume()
+    // Auto-follow is armed per prompt/turn, not for the whole lifetime of a chat session.
+    // Returning to this screen with an old submit nonce never re-enables following.
+    LaunchedEffect(follow, followTurnActive, isStrictlyAtContentBottom, listState.isScrollInProgress) {
+        if (followTurnActive) {
+            follow.moved(isStrictlyAtContentBottom)
+            if (!listState.isScrollInProgress) {
+                follow.settle(isStrictlyAtContentBottom)
+            }
         }
     }
-    LaunchedEffect(follow, isStrictlyAtContentBottom, listState.isScrollInProgress) {
-        follow.moved(isStrictlyAtContentBottom)
-        if (!listState.isScrollInProgress) {
-            follow.settle(isStrictlyAtContentBottom)
+    LaunchedEffect(state.currentSession?.id, state.isCurrentSessionBusy, followTurnActive) {
+        if (followTurnActive && !state.isCurrentSessionBusy) {
+            // Fallback if a turn ends before ChatAutoFollowEffects ever observed a live item.
+            delay(2000L)
+            if (followTurnActive && !state.isCurrentSessionBusy) {
+                follow.pause()
+                followTurnActive = false
+            }
         }
     }
 
@@ -818,6 +827,12 @@ fun ChatScreen(
         hasLiveItem = hasLiveItem,
         isWaitingImeCloseForSend = isWaitingImeCloseForSend,
         isStrictlyAtContentBottom = isStrictlyAtContentBottom,
+        onTurnSettled = {
+            if (followTurnActive) {
+                follow.pause()
+                followTurnActive = false
+            }
+        },
     )
 
     val transitionOffsetX = remember { androidx.compose.animation.core.Animatable(0f) }
@@ -885,6 +900,7 @@ fun ChatScreen(
                     withFrameNanos { }
                     scrollToAbsoluteBottom(listState, animate = false)
                     if (hasLiveItem) {
+                        followTurnActive = true
                         follow.resume()
                     }
                 }
@@ -1061,7 +1077,7 @@ fun ChatScreen(
                             val visibleMessages = remember(state.messages, revertCutoffIdx, childSubagents) {
                                 val sliced = if (revertCutoffIdx >= 0) state.messages.subList(0, revertCutoffIdx) else state.messages
                                 sliced.filterNot { msg ->
-                                    when (msg.type) {
+                                    msg.isInjectedInstruction || when (msg.type) {
                                         "user" -> {
                                             val t = msg.text.trimStart()
                                             if (t.startsWith("The server restarted while you were working")) {
@@ -1231,15 +1247,18 @@ fun ChatScreen(
                             } else 0
                             val canvasTailSpacerDp = with(density) { canvasTailSpacerPx.toDp() }
 
-                            // Synchronized single-motion Prompt-to-Top on Send:
-                            // Because canvasTailSpacerPx is already sized for the full resting viewport on frame 0,
-                            // animateScrollToItem glides the new user prompt to exact top (scrollOffset = 0) in one
-                            // continuous motion while the keyboard closes—zero 2-stage freeze, zero downward pull.
+                            // Sequential Prompt-to-Top on Send:
+                            // 1) keep auto-follow + IME compensation paused while the keyboard closes;
+                            // 2) wait for IME inset 0 and two settled layout frames so the composer parks first;
+                            // 3) glide the new prompt to exact top once, with no second correction scroll.
+                            // canvasTailSpacerPx still reserves the full resting viewport so the list never clamps.
                             val imeInsetsForSend = WindowInsets.ime
                             val latestChatRows by androidx.compose.runtime.rememberUpdatedState(chatRows)
                             LaunchedEffect(userSubmitNonce) {
-                                if (userSubmitNonce <= lastHandledSubmitNonce) return@LaunchedEffect
+                                if (!shouldHandlePromptSubmit(userSubmitNonce, lastHandledSubmitNonce)) return@LaunchedEffect
                                 lastHandledSubmitNonce = userSubmitNonce
+                                followTurnActive = true
+                                follow.resume()
                                 isWaitingImeCloseForSend = true
                                 imePushedUpPx = 0
                                 try {
@@ -1253,19 +1272,29 @@ fun ChatScreen(
                                     activeTurnTypingHeightPx = 0
                                     activeTurnUserOrdinal = targetOrdinal
                                     withFrameNanos { }
-                                    val hadImeOpen = imeInsetsForSend.getBottom(density) > 0
-                                    listState.animateScrollToItem(targetRowIdx, scrollOffset = 0)
-                                    if (hadImeOpen) {
-                                        withTimeoutOrNull(450) {
-                                            androidx.compose.runtime.snapshotFlow { imeInsetsForSend.getBottom(density) }
-                                                .first { it == 0 }
-                                        }
-                                        withFrameNanos { }
-                                        val settledIdx = latestChatRows.indexOfFirst { it.userOrdinal == targetOrdinal }
-                                        if (settledIdx >= 0 && (listState.firstVisibleItemIndex != settledIdx || listState.firstVisibleItemScrollOffset > 2)) {
-                                            listState.animateScrollToItem(settledIdx, scrollOffset = 0)
+                                    var elapsedMs = 0L
+                                    var settledFrames = 0
+                                    var frameNanos = withFrameNanos { it }
+                                    while (true) {
+                                        val imePx = imeInsetsForSend.getBottom(density)
+                                        when (sendScrollDecision(imePx, elapsedMs, settledFrames)) {
+                                            SendScrollDecision.WAIT_IME -> {
+                                                val nextNanos = withFrameNanos { it }
+                                                elapsedMs += ((nextNanos - frameNanos).coerceAtLeast(0L) / 1_000_000L)
+                                                frameNanos = nextNanos
+                                            }
+                                            SendScrollDecision.SETTLE_FRAMES -> {
+                                                val nextNanos = withFrameNanos { it }
+                                                elapsedMs += ((nextNanos - frameNanos).coerceAtLeast(0L) / 1_000_000L)
+                                                frameNanos = nextNanos
+                                                if (imeInsetsForSend.getBottom(density) == 0) settledFrames++ else settledFrames = 0
+                                            }
+                                            SendScrollDecision.ANIMATE -> break
                                         }
                                     }
+                                    val settledIdx = latestChatRows.indexOfFirst { it.userOrdinal == targetOrdinal }
+                                        .takeIf { it >= 0 } ?: targetRowIdx
+                                    listState.animateScrollToItem(settledIdx, scrollOffset = 0)
                                 } finally {
                                     isWaitingImeCloseForSend = false
                                 }
@@ -1758,7 +1787,9 @@ fun ChatScreen(
                                         )
                                         .clip(CircleShape)
                                         .clickable {
-                                            follow.resume()
+                                            if (followTurnActive || hasLiveItem) {
+                                                follow.resume()
+                                            }
                                             scope.launch {
                                                 scrollToAbsoluteBottom(listState, animate = true)
                                             }

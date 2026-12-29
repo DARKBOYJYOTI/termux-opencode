@@ -25,7 +25,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
@@ -79,6 +78,7 @@ import com.darkboyjyoti.opencode.data.TermuxBridge
 import com.darkboyjyoti.opencode.ui.AppScreen
 import com.darkboyjyoti.opencode.ui.MainViewModel
 import com.darkboyjyoti.opencode.ui.components.LaunchSplashOverlay
+import com.darkboyjyoti.opencode.ui.components.drawerSpringSpec
 import com.darkboyjyoti.opencode.ui.screens.AgentPickerSheet
 import com.darkboyjyoti.opencode.ui.screens.ChatScreen
 import com.darkboyjyoti.opencode.ui.screens.ClaudeBottomNavBar
@@ -161,10 +161,7 @@ class MainActivity : ComponentActivity() {
                         initialValue = drawerProgress,
                         targetValue = if (open) 1f else 0f,
                         initialVelocity = velocity,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = if (open) 340f else 360f,
-                        ),
+                        animationSpec = drawerSpringSpec(open),
                     ) { value, _ -> drawerProgress = value.coerceIn(0f, 1f) }
                     if (open) vm.refreshSessionsOnly()
                 }
