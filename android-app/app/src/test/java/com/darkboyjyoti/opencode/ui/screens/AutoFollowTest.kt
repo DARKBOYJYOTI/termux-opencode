@@ -1,11 +1,20 @@
 package com.darkboyjyoti.opencode.ui.screens
 
+import com.darkboyjyoti.opencode.data.ChatPart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutoFollowTest {
+    @Test fun successfulRetryClearsEarlierFailureInCollapsedSummary() {
+        val failed = ChatPart.ToolCall("a", "shell", "error")
+        val retry = ChatPart.ToolCall("b", "shell", "completed")
+        assertEquals("shell", summarizeStepGroup(listOf(failed, retry)).first)
+        assertEquals("shell failed", summarizeStepGroup(listOf(retry, failed)).first)
+        assertEquals("read", summarizeStepGroup(listOf(failed, retry.copy(name = "read", status = "running"))).first)
+    }
+
     @Test fun summaryTapPreservesFollowButScrollingToOlderStepsPausesIt() {
         val sheet = AutoFollow(true)
         sheet.touch(preserveOnTap = true)

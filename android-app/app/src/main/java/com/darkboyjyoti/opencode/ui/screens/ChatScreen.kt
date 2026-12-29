@@ -4449,7 +4449,7 @@ private fun extractReasoningHeadline(raw: String): String? {
     return if (firstSentence.length > 72) firstSentence.take(69).trimEnd() + "…" else firstSentence
 }
 
-private fun summarizeStepGroup(steps: List<ChatPart>): Pair<String, String?> {
+internal fun summarizeStepGroup(steps: List<ChatPart>): Pair<String, String?> {
     val tools = steps.filterIsInstance<ChatPart.ToolCall>()
     val runningTool = tools.lastOrNull { it.status == "running" || it.status == "streaming" }
     if (runningTool != null) {
