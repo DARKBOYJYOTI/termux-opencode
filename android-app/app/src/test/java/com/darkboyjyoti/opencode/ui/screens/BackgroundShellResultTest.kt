@@ -7,9 +7,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackgroundShellResultTest {
-    @Test fun shellBackgroundResultStaysVisibleWithoutChildSubagent() {
+    @Test fun shellResultDoesNotCreateAUserTurn() {
         val text = """<background-result kind="shell" id="sh_1" state="completed" command="echo hi">hi</background-result>"""
-        assertFalse(isHiddenBackgroundResult(text, emptyList()))
+        assertTrue(isHiddenBackgroundResult(text, emptyList()))
+    }
+
+    @Test fun preservesRedirectionAndEmbeddedClosingTags() {
+        val parsed = parseBackgroundShellResult(
+            """<background-result kind="shell" id="sh_1" state="completed" command="echo hi > log">a </background-result> b</background-result>"""
+        )
+        assertEquals("echo hi > log", parsed?.command)
+        assertEquals("a </background-result> b", parsed?.output)
     }
 
     @Test fun shellBackgroundResultParsesQuotedCommandAndBody() {
