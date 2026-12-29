@@ -1277,7 +1277,7 @@ fun ChatScreen(
                             // canvasTailSpacerPx still reserves the full resting viewport so the list never clamps.
                             val imeInsetsForSend = WindowInsets.ime
                             val latestChatRows by androidx.compose.runtime.rememberUpdatedState(chatRows)
-                            LaunchedEffect(userSubmitNonce) {
+                            LaunchedEffect(state.currentSession?.id, userSubmitNonce) {
                                 if (!shouldHandlePromptSubmit(userSubmitNonce, lastHandledSubmitNonce)) return@LaunchedEffect
                                 lastHandledSubmitNonce = userSubmitNonce
                                 followTurnActive = true
@@ -1316,7 +1316,9 @@ fun ChatScreen(
                                         }
                                     }
                                     val settledIdx = latestChatRows.indexOfFirst { it.userOrdinal == targetOrdinal }
-                                        .takeIf { it >= 0 } ?: targetRowIdx
+                                        .takeIf { it >= 0 }
+                                        ?: latestChatRows.indexOfLast { it.userOrdinal >= 0 }.takeIf { it >= 0 }
+                                        ?: return@LaunchedEffect
                                     listState.animateScrollToItem(settledIdx, scrollOffset = 0)
                                 } finally {
                                     isWaitingImeCloseForSend = false
