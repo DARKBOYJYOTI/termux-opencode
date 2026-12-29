@@ -75,8 +75,6 @@ internal class AutoFollow(initial: Boolean) {
 
 internal fun contentEndReached(bottom: Int, edge: Int): Boolean = bottom <= edge
 
-internal fun summaryStartIndex(steps: Int, trailing: Boolean): Int = when {
-    steps <= 0 -> 0
-    trailing -> steps
-    else -> steps - 1
-}
+// Keep source indices for detail navigation. A live thought occupies the next source slot.
+internal fun summaryOrder(steps: Int, liveThought: Boolean): List<Int> =
+    ((if (liveThought) steps else steps - 1) downTo 0).toList()

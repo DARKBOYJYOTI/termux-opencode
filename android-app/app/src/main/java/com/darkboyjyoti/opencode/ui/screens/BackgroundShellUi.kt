@@ -56,14 +56,13 @@ internal fun BackgroundShell.asActivityStep() = ChatPart.ToolCall(
 )
 
 @Composable
-internal fun BackgroundShellChip(shells: List<BackgroundShell>, onClick: () -> Unit) {
-    val count = shells.count { it.status == "running" }
+internal fun BackgroundShellChip(count: Int, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
         shape = CircleShape,
-        color = if (count > 0) colors.primaryContainer else colors.surfaceVariant,
-        contentColor = if (count > 0) colors.onPrimaryContainer else colors.onSurfaceVariant,
+        color = colors.primaryContainer,
+        contentColor = colors.onPrimaryContainer,
     ) {
         Row(
             Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
@@ -71,7 +70,7 @@ internal fun BackgroundShellChip(shells: List<BackgroundShell>, onClick: () -> U
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Rounded.Terminal, "Background tasks", Modifier.size(15.dp))
-            Text(if (count > 0) "$count running" else "History", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            Text("$count running", style = MaterialTheme.typography.labelSmall, maxLines = 1)
         }
     }
 }

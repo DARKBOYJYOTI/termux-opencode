@@ -57,9 +57,12 @@ class AutoFollowTest {
     }
 
     @Test fun newestFirstSheetStartsAtTopEvenWithLiveThinking() {
-        assertEquals(0, summaryStartIndex(0, false))
-        assertEquals(0, summaryStartIndex(27, false))
-        assertEquals(0, summaryStartIndex(27, true))
+        assertTrue(summaryOrder(0, false).isEmpty())
+        assertEquals(0, summaryOrder(27, false).indexOf(26))
+        assertEquals(0, summaryOrder(27, true).indexOf(27))
+        assertEquals(listOf(3, 2, 1, 0), summaryOrder(3, true))
+        assertEquals(listOf(0), summaryOrder(0, true))
+        assertEquals(listOf(2, 1, 0), summaryOrder(3, false))
     }
 
     @Test fun aTouchInOneViewDoesNotPauseAnotherView() {

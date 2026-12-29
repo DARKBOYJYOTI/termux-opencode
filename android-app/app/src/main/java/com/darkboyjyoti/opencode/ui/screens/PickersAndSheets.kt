@@ -2046,6 +2046,7 @@ fun DiffViewerSheet(state: AppUiState, vm: MainViewModel) {
     val colors = MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = { vm.toggleDiffSheet(false) },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.surface,
     ) {
         Column(
@@ -2059,9 +2060,7 @@ fun DiffViewerSheet(state: AppUiState, vm: MainViewModel) {
                 Text("No file modifications recorded in this turn.", color = colors.onSurfaceVariant)
             } else {
                 LazyColumn(
-                    modifier = Modifier
-                        .heightIn(max = 460.dp)
-                        .nestedScroll(rememberConsumeVerticalScroll()),
+                    modifier = Modifier.heightIn(max = 460.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(state.sessionDiffs) { diff ->
