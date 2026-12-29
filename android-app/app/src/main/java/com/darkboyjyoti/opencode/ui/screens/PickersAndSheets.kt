@@ -66,7 +66,7 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
@@ -166,7 +166,7 @@ internal fun resolveDrawerListSection(
     if (hasPinned && (firstVisibleKey == null || firstVisibleKey.startsWith("pin_"))) {
         return DrawerListSection.PINNED
     }
-    if (firstVisibleKey == "pinned_section_divider") return folderOrRecent
+    if (firstVisibleKey == "folder_section_header" || firstVisibleKey == "pinned_section_divider") return folderOrRecent
     if (hasOtherFolders && (otherHeaderPassed || firstVisibleKey?.startsWith("oth_") == true)) {
         return DrawerListSection.RECENT
     }
@@ -482,7 +482,7 @@ fun SessionDrawerContent(
                 label = "drawer_sticky_header",
             ) { section ->
                 val (icon, label) = when (section) {
-                    DrawerListSection.PINNED -> Icons.Rounded.PushPin to "Pinned (${pinnedTree.size})"
+                    DrawerListSection.PINNED -> Icons.Outlined.PushPin to "Pinned (${pinnedTree.size})"
                     DrawerListSection.FOLDER -> Icons.Rounded.FolderOpen to "$folderDisplay (${folderSessions.size})"
                     DrawerListSection.RECENT -> Icons.Rounded.History to "Recent"
                 }
@@ -549,11 +549,32 @@ fun SessionDrawerContent(
                 }
 
                 if (pinnedTree.isNotEmpty() && (folderSessions.isNotEmpty() || normActiveDir.isNotBlank() || otherFolderSessions.isNotEmpty())) {
-                    item(key = "pinned_section_divider") {
-                        HorizontalDivider(
-                            color = colors.outline.copy(alpha = 0.55f),
-                            modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
-                        )
+                    item(key = "folder_section_header") {
+                        val sectionIsRecent = normActiveDir.isBlank()
+                        Column(modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)) {
+                            HorizontalDivider(color = colors.outline.copy(alpha = 0.7f))
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.padding(start = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (sectionIsRecent) Icons.Rounded.History else Icons.Rounded.FolderOpen,
+                                    contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = if (sectionIsRecent) "Recent" else "$folderDisplay (${folderSessions.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1103,15 +1124,7 @@ fun SessionDrawerRow(
                     .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-            if (pinned) {
-                Icon(
-                    imageVector = Icons.Rounded.PushPin,
-                    contentDescription = "Pinned",
-                    tint = colors.primary,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(12.dp))
-            } else if (showChatIcon) {
+            if (showChatIcon) {
                 Icon(
                     imageVector = Icons.Rounded.ChatBubbleOutline,
                     contentDescription = null,
@@ -1197,7 +1210,7 @@ fun SessionDrawerRow(
                 ) {
                     DropdownMenuItem(
                         text = { Text(if (pinned) "Unpin" else "Pin", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
-                        leadingIcon = { Icon(Icons.Rounded.PushPin, null, tint = colors.onSurface, modifier = Modifier.size(20.dp)) },
+                        leadingIcon = { Icon(Icons.Outlined.PushPin, null, tint = colors.onSurface, modifier = Modifier.size(20.dp)) },
                         onClick = onTogglePin,
                     )
                     DropdownMenuItem(
