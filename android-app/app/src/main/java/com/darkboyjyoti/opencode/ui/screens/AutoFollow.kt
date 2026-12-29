@@ -16,11 +16,12 @@ internal class AutoFollow(initial: Boolean) {
     private var towardEnd = false
     private var resumeOnRelease = false
 
-    fun touch() {
+    fun touch(preserveOnTap: Boolean = false) {
+        // A drag replaces this decision with its direction and final position.
+        resumeOnRelease = preserveOnTap && enabled
         touching = true
         enabled = false
         towardEnd = false
-        resumeOnRelease = false
     }
 
     // Negative vertical scroll delta moves content toward the end.

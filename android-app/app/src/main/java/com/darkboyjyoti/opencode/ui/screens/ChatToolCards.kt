@@ -778,14 +778,19 @@ internal fun ClaudeActivityBottomSheet(
     }
 
     var selectedStepIndex by remember { mutableStateOf<Int?>(null) }
-    var selectedShellId by remember { mutableStateOf<String?>(null) }
+    var selectedStep by remember { mutableStateOf<ChatPart?>(null) }
     var lastSelectedStep by remember { mutableStateOf<ChatPart?>(null) }
 
-    val activeSelectedStep = if (selectedShellId != null) {
-        tools.firstOrNull { it.backgroundShell?.shellId == selectedShellId }
-    } else selectedStepIndex?.let { idx ->
-        val s = steps.getOrNull(idx)
-        if (s is ChatPart.ToolCall || s is ChatPart.Reasoning) s else null
+    val activeSelectedStep = when (val selected = selectedStep) {
+        is ChatPart.ToolCall -> if (selected.shellId == null && selected.id.isBlank()) selected else tools.firstOrNull {
+            if (selected.shellId != null) it.shellId == selected.shellId else it.id == selected.id
+        }
+        is ChatPart.Reasoning -> {
+            // Reasoning has no server ID. Only follow a continuation of the selected text.
+            val current = selectedStepIndex?.let { steps.getOrNull(it) } as? ChatPart.Reasoning
+            current?.takeIf { it.text.startsWith(selected.text) } ?: selected
+        }
+        else -> null
     }
     LaunchedEffect(activeSelectedStep) {
         if (activeSelectedStep != null) {
@@ -830,7 +835,7 @@ internal fun ClaudeActivityBottomSheet(
         },
     ) {
         BackHandler(enabled = activeSelectedStep != null) {
-            selectedShellId = null
+            selectedStep = null
             selectedStepIndex = null
         }
         Column(
@@ -847,7 +852,7 @@ internal fun ClaudeActivityBottomSheet(
                 IconButton(
                     onClick = {
                         if (activeSelectedStep != null) {
-                            selectedShellId = null
+                            selectedStep = null
                             selectedStepIndex = null
                         } else {
                             onDismiss()
@@ -948,7 +953,7 @@ internal fun ClaudeActivityBottomSheet(
                                     requireUnconsumed = false,
                                     pass = PointerEventPass.Initial,
                                 )
-                                follow.touch()
+                                follow.touch(preserveOnTap = true)
                                 try {
                                     do {
                                         val event = awaitPointerEvent(PointerEventPass.Final)
@@ -984,7 +989,7 @@ internal fun ClaudeActivityBottomSheet(
                                     isLive = isLatestLiveThought,
                                     showTopLine = !isFirst,
                                     showBottomLine = !isLast,
-                                    onClick = { selectedShellId = null; selectedStepIndex = idx },
+                                    onClick = { selectedStep = step; selectedStepIndex = idx },
                                 )
                             }
                             is ChatPart.ToolCall -> {
@@ -993,8 +998,8 @@ internal fun ClaudeActivityBottomSheet(
                                     showTopLine = !isFirst,
                                     showBottomLine = !isLast,
                                     onClick = {
-                                        selectedShellId = step.backgroundShell?.shellId
-                                        selectedStepIndex = if (selectedShellId == null) idx else null
+                                        selectedStep = step
+                                        selectedStepIndex = null
                                     },
                                 )
                             }
