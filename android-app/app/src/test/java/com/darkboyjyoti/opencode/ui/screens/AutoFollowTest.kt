@@ -6,6 +6,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutoFollowTest {
+    @Test fun summaryTapPreservesFollowButScrollingToOlderStepsPausesIt() {
+        val sheet = AutoFollow(true)
+        sheet.touch()
+        sheet.release()
+        assertTrue(sheet.enabled)
+        sheet.touch()
+        sheet.drag(12f)
+        sheet.release()
+        sheet.settle(false)
+        assertFalse(sheet.enabled)
+        sheet.touch()
+        sheet.release()
+        assertFalse(sheet.enabled)
+    }
+
     @Test fun touchAndReleaseDoNotFollowEvenIfAlreadyAtEnd() {
         val follow = AutoFollow(true)
         follow.touch()
