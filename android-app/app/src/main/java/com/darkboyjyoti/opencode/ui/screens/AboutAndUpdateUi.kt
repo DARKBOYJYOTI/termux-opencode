@@ -46,7 +46,6 @@ import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -121,8 +120,6 @@ fun AboutSubPage(
         }
     }
 
-    val shortEdition = if (isStandalone) "Standalone" else "Termux Edition"
-
     // ── 1. Minimal App Header ──────────────────────────────────────────────────
     Column(
         modifier = Modifier
@@ -151,17 +148,21 @@ fun AboutSubPage(
                 modifier = Modifier.fillMaxSize(),
             )
         }
-        Text(
-            text = AppUpdateManager.appDisplayName,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = colors.onSurface,
-        )
-        Text(
-            text = "${AppUpdateManager.fullVersionLabel} · $shortEdition",
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.onSurfaceVariant,
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = AppUpdateManager.appDisplayName,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = colors.onSurface,
+                modifier = Modifier.weight(1f, fill = false).alignByBaseline(),
+            )
+            Text(
+                text = AppUpdateManager.fullVersionLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.alignByBaseline(),
+            )
+        }
         val heartTransition = rememberInfiniteTransition(label = "made_with_heart")
         val heartAlpha by heartTransition.animateFloat(
             initialValue = 0.55f,
@@ -212,99 +213,31 @@ fun AboutSubPage(
     }
 
     // ── 2. App Updates (GitHub Releases) ───────────────────────────────────────
-    Surface(
-        color = colors.surfaceVariant.copy(alpha = 0.42f),
-        shape = RoundedCornerShape(20.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, colors.outline.copy(alpha = 0.45f), RoundedCornerShape(20.dp)),
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+    val checking = upd.phase == AppUpdatePhase.CHECKING
+    val showUpdate = upd.updateInfo != null && upd.phase in setOf(
+        AppUpdatePhase.UPDATE_AVAILABLE, AppUpdatePhase.READY_TO_INSTALL, AppUpdatePhase.DOWNLOADING,
+    )
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+        Button(
+            onClick = {
+                if (showUpdate) vm.showAppUpdateModal() else vm.checkForAppUpdate(manual = true)
+            },
+            enabled = !checking,
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 9.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SystemUpdate,
-                    contentDescription = null,
-                    tint = colors.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = "App Updates",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurface,
-                )
+            if (checking) {
+                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = colors.onSurface)
+            } else {
+                Icon(if (showUpdate) Icons.Rounded.Download else Icons.Rounded.Refresh, null, Modifier.size(15.dp))
             }
-
-            val statusText = when (upd.phase) {
-                AppUpdatePhase.CHECKING -> "Checking GitHub Releases..."
-                AppUpdatePhase.UPDATE_AVAILABLE -> "Update available: ${upd.updateInfo?.versionTag ?: ""}"
-                AppUpdatePhase.DOWNLOADING -> "Downloading (${if (upd.downloadPercent >= 0) "${upd.downloadPercent}%" else "..."})"
-                AppUpdatePhase.READY_TO_INSTALL -> "Update ready to install"
-                AppUpdatePhase.UP_TO_DATE -> "Up to date · ${AppUpdateManager.fullVersionLabel}"
-                AppUpdatePhase.ERROR -> upd.errorMessage ?: "Could not check for updates"
-                AppUpdatePhase.IDLE -> "GitHub Releases · ${AppUpdateManager.fullVersionLabel}"
-            }
-            val statusColor = when (upd.phase) {
-                AppUpdatePhase.UPDATE_AVAILABLE, AppUpdatePhase.READY_TO_INSTALL -> colors.primary
-                AppUpdatePhase.ERROR -> colors.error
-                else -> colors.onSurfaceVariant
-            }
-
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.bodySmall,
-                color = statusColor,
-                fontWeight = if (upd.phase == AppUpdatePhase.UPDATE_AVAILABLE || upd.phase == AppUpdatePhase.READY_TO_INSTALL) {
-                    FontWeight.SemiBold
-                } else FontWeight.Normal,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Button(
-                    onClick = {
-                        if (upd.updateInfo != null && (upd.phase == AppUpdatePhase.UPDATE_AVAILABLE || upd.phase == AppUpdatePhase.READY_TO_INSTALL || upd.phase == AppUpdatePhase.DOWNLOADING)) {
-                            vm.showAppUpdateModal()
-                        } else {
-                            vm.checkForAppUpdate(manual = true)
-                        }
-                    },
-                    enabled = upd.phase != AppUpdatePhase.CHECKING,
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 9.dp),
-                    modifier = Modifier.wrapContentWidth(),
-                ) {
-                    if (upd.phase == AppUpdatePhase.CHECKING) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(15.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.onPrimary,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Checking...")
-                    } else if (upd.updateInfo != null && (upd.phase == AppUpdatePhase.UPDATE_AVAILABLE || upd.phase == AppUpdatePhase.READY_TO_INSTALL)) {
-                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (upd.phase == AppUpdatePhase.READY_TO_INSTALL) "Install Update" else "View Update")
-                    } else {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Check for Updates")
-                    }
-                }
-            }
+            Spacer(Modifier.width(6.dp))
+            Text(when {
+                checking -> "Checking..."
+                !showUpdate -> "Check for Updates"
+                upd.phase == AppUpdatePhase.READY_TO_INSTALL -> "Install Update"
+                else -> "View Update"
+            })
         }
     }
 

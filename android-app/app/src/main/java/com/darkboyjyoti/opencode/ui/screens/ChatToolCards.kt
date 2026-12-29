@@ -100,6 +100,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darkboyjyoti.opencode.data.ChatPart
+import com.darkboyjyoti.opencode.data.BackgroundShell
 import com.darkboyjyoti.opencode.data.SessionInfo
 import com.darkboyjyoti.opencode.ui.components.DiffViewMode
 import com.darkboyjyoti.opencode.ui.components.OpenCodeDiffView
@@ -756,6 +757,7 @@ private fun extractActivityReasoningHeadline(raw: String): String {
 internal fun ClaudeActivityBottomSheet(
     steps: List<ChatPart>,
     isTurnStreaming: Boolean,
+    shellDetail: @Composable (BackgroundShell) -> Unit,
     onDismiss: () -> Unit,
     onOpenSubagentSession: ((String) -> Unit)? = null,
 ) {
@@ -764,8 +766,8 @@ internal fun ClaudeActivityBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     var summaryHeightPx by remember { mutableIntStateOf(0) }
     val tools = remember(steps) { steps.filterIsInstance<ChatPart.ToolCall>() }
-    val hasRunningTool = remember(tools) { tools.any { it.status == "running" || it.status == "streaming" } }
-    val isLive = isTurnStreaming || hasRunningTool
+    val hasRunningTool = tools.any { it.backgroundShell == null && (it.status == "running" || it.status == "streaming") }
+    val isLive = isTurnStreaming || hasRunningTool || tools.any { it.backgroundShell?.status == "running" }
     val showTrailingThinkingNode = isTurnStreaming && !hasRunningTool &&
         steps.lastOrNull() !is ChatPart.Reasoning
     val follow = remember { AutoFollow(true) }
@@ -777,9 +779,12 @@ internal fun ClaudeActivityBottomSheet(
     }
 
     var selectedStepIndex by remember { mutableStateOf<Int?>(null) }
+    var selectedShellId by remember { mutableStateOf<String?>(null) }
     var lastSelectedStep by remember { mutableStateOf<ChatPart?>(null) }
 
-    val activeSelectedStep = selectedStepIndex?.let { idx ->
+    val activeSelectedStep = if (selectedShellId != null) {
+        tools.firstOrNull { it.backgroundShell?.shellId == selectedShellId }
+    } else selectedStepIndex?.let { idx ->
         val s = steps.getOrNull(idx)
         if (s is ChatPart.ToolCall || s is ChatPart.Reasoning) s else null
     }
@@ -852,6 +857,7 @@ internal fun ClaudeActivityBottomSheet(
         },
     ) {
         BackHandler(enabled = activeSelectedStep != null) {
+            selectedShellId = null
             selectedStepIndex = null
         }
         Column(
@@ -868,6 +874,7 @@ internal fun ClaudeActivityBottomSheet(
                 IconButton(
                     onClick = {
                         if (activeSelectedStep != null) {
+                            selectedShellId = null
                             selectedStepIndex = null
                         } else {
                             onDismiss()
@@ -1003,7 +1010,7 @@ internal fun ClaudeActivityBottomSheet(
                                     isLive = isLatestLiveThought,
                                     showTopLine = !isFirst,
                                     showBottomLine = !isLast,
-                                    onClick = { selectedStepIndex = idx },
+                                    onClick = { selectedShellId = null; selectedStepIndex = idx },
                                 )
                             }
                             is ChatPart.ToolCall -> {
@@ -1011,7 +1018,10 @@ internal fun ClaudeActivityBottomSheet(
                                     tool = step,
                                     showTopLine = !isFirst,
                                     showBottomLine = !isLast,
-                                    onClick = { selectedStepIndex = idx },
+                                    onClick = {
+                                        selectedShellId = step.backgroundShell?.shellId
+                                        selectedStepIndex = if (selectedShellId == null) idx else null
+                                    },
                                 )
                             }
                             else -> Unit
@@ -1082,7 +1092,11 @@ internal fun ClaudeActivityBottomSheet(
                                 .background(colors.surface),
                         ) {
                             when (detailStep) {
-                                is ChatPart.ToolCall -> ActivityToolDetailContent(
+                                is ChatPart.ToolCall -> if (detailStep.backgroundShell != null) {
+                                    androidx.compose.runtime.key(detailStep.backgroundShell.shellId) {
+                                        shellDetail(detailStep.backgroundShell)
+                                    }
+                                } else ActivityToolDetailContent(
                                     tool = detailStep,
                                     onOpenSubagentSession = if (onOpenSubagentSession != null) {
                                         { subId ->
@@ -1243,7 +1257,9 @@ private fun ActivityTimelineToolRow(
     val colors = MaterialTheme.colorScheme
     val isRunning = tool.status == "running" || tool.status == "streaming"
     val isError = tool.status == "error"
-    val preview = remember(tool.name, tool.inputSummary) { extractToolPreview(tool.name, tool.inputSummary) }
+    val preview = tool.backgroundShell?.command ?: remember(tool.name, tool.inputSummary) {
+        extractToolPreview(tool.name, tool.inputSummary)
+    }
     val toolKey = remember(tool.id, tool.name, tool.inputSummary) {
         tool.id.ifBlank { "${tool.name}_${tool.inputSummary.hashCode()}" }
     }
@@ -1268,7 +1284,8 @@ private fun ActivityTimelineToolRow(
     }
     val effectiveDurationMs = tool.durationMs ?: if (!isRunning && observedDurationMs > 0L) observedDurationMs else null
     val durationLabel = remember(effectiveDurationMs) { formatToolDurationCompact(effectiveDurationMs) }
-    val runningStartMs = if (isRunning) toolRunStartMsMap.getOrPut(toolKey) { liveNowMs } else null
+    val runningStartMs = if (isRunning) tool.backgroundShell?.started?.takeIf { it > 0 }
+        ?: toolRunStartMsMap.getOrPut(toolKey) { liveNowMs } else null
     val runningElapsedLabel = if (isRunning && runningStartMs != null) {
         formatLiveElapsedCompact(liveNowMs - runningStartMs)
     } else null

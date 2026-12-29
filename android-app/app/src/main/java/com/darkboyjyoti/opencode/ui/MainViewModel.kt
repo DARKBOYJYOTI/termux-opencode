@@ -339,6 +339,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
+    internal val shellActivity = ShellActivity(api) { _state.value }
+
+    internal fun stopBackgroundShell(sessionId: String, shell: com.darkboyjyoti.opencode.data.BackgroundShell) {
+        viewModelScope.launch {
+            try {
+                shellActivity.stop(sessionId, shell)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (_state.value.currentSession?.id == sessionId) showToast("Could not stop background task")
+            }
+        }
+    }
 
     private val _externalOpenEvents = MutableSharedFlow<ExternalFileIntent>(extraBufferCapacity = 4)
     val externalOpenEvents: SharedFlow<ExternalFileIntent> = _externalOpenEvents.asSharedFlow()
@@ -1816,13 +1829,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
-            "session.synthetic", "session.shell.started" -> {
+            "experimental.job.updated" -> {
+                (ev.data["info"] as? kotlinx.serialization.json.JsonObject)?.let(shellActivity::onEvent)
+            }
+            "session.synthetic", "session.shell.started", "session.shell.ended" -> {
                 if (currentId != null && evSessionId == currentId) {
+                    shellActivity.invalidate()
                     scheduleMessageRefresh(currentId)
                 }
             }
             "session.tool.called", "session.tool.success", "session.tool.failed",
-            "session.step.ended", "session.shell.ended", "session.skill.activated" -> {
+            "session.step.ended", "session.skill.activated" -> {
                 if (ev.type == "session.tool.success") {
                     feedback.hapticTick(s.hapticFeedback)
                 }
@@ -6125,10 +6142,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             appUpdate = AppUpdateUiState(
                                 phase = AppUpdatePhase.UPDATE_AVAILABLE,
-                                showModal = !isIgnored,
+                                showModal = !manual && !isIgnored,
                                 updateInfo = res.info,
                                 lastCheckedAtMs = System.currentTimeMillis(),
-                            )
+                            ),
+                            toastMessage = if (manual) "Update available" else it.toastMessage,
                         )
                     }
                 }
@@ -6142,7 +6160,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 errorMessage = null,
                                 lastCheckedAtMs = System.currentTimeMillis(),
                             ),
-                            toastMessage = if (manual) "You're up to date (${com.darkboyjyoti.opencode.data.AppUpdateManager.fullVersionLabel})" else it.toastMessage,
+                            toastMessage = if (manual) "You're up to date" else it.toastMessage,
                         )
                     }
                 }
