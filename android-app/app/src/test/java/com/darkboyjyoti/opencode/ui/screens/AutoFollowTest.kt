@@ -56,10 +56,10 @@ class AutoFollowTest {
         assertFalse(contentEndReached(261, 260))
     }
 
-    @Test fun sheetStartsAtLatestStepIncludingTheLiveTail() {
+    @Test fun newestFirstSheetStartsAtTopEvenWithLiveThinking() {
         assertEquals(0, summaryStartIndex(0, false))
-        assertEquals(26, summaryStartIndex(27, false))
-        assertEquals(27, summaryStartIndex(27, true))
+        assertEquals(0, summaryStartIndex(27, false))
+        assertEquals(0, summaryStartIndex(27, true))
     }
 
     @Test fun aTouchInOneViewDoesNotPauseAnotherView() {
