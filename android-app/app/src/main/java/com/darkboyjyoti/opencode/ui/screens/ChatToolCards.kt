@@ -20,7 +20,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -80,7 +79,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -763,7 +761,7 @@ internal fun ClaudeActivityBottomSheet(
 ) {
     val colors = MaterialTheme.colorScheme
     val density = LocalDensity.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var summaryHeightPx by remember { mutableIntStateOf(0) }
     val tools = remember(steps) { steps.filterIsInstance<ChatPart.ToolCall>() }
     val hasRunningTool = tools.any { it.backgroundShell == null && (it.status == "running" || it.status == "streaming") }
@@ -771,11 +769,12 @@ internal fun ClaudeActivityBottomSheet(
     val showTrailingThinkingNode = isTurnStreaming && !hasRunningTool &&
         steps.lastOrNull() !is ChatPart.Reasoning
     val follow = remember { AutoFollow(true) }
-    val summaryListState = rememberLazyListState(
-        initialFirstVisibleItemIndex = summaryStartIndex(steps.size, showTrailingThinkingNode),
-    )
+    val summaryListState = rememberLazyListState()
+    val order = remember(steps.size, showTrailingThinkingNode) {
+        summaryOrder(steps.size, showTrailingThinkingNode)
+    }
     val summaryAtEnd by remember {
-        derivedStateOf { lazyListAtContentEnd(summaryListState.layoutInfo) }
+        derivedStateOf { !summaryListState.canScrollBackward }
     }
 
     var selectedStepIndex by remember { mutableStateOf<Int?>(null) }
@@ -799,36 +798,10 @@ internal fun ClaudeActivityBottomSheet(
             follow.settle(summaryAtEnd)
         }
     }
-    LaunchedEffect(follow.enabled, activeSelectedStep) {
-        if (!follow.enabled || activeSelectedStep != null) return@LaunchedEffect
-        snapshotFlow { summaryListState.layoutInfo to summaryListState.isScrollInProgress }
-            .collect { (_, scrolling) ->
-                if (
-                    follow.enabled &&
-                    activeSelectedStep == null &&
-                    !scrolling
-                ) {
-                    var attempts = 0
-                    while (
-                        attempts < 8 &&
-                        follow.enabled &&
-                        activeSelectedStep == null &&
-                        !summaryListState.isScrollInProgress
-                    ) {
-                        attempts++
-                        val action = computeEndFollowAction(summaryListState.layoutInfo)
-                        if (action == -1) {
-                            val total = summaryListState.layoutInfo.totalItemsCount
-                            if (total <= 0) break
-                            summaryListState.scrollToItem(total - 1)
-                        } else if (action > 0) {
-                            if (summaryListState.scrollBy(action.toFloat()) <= 0f) break
-                        } else {
-                            break
-                        }
-                    }
-                }
-            }
+    LaunchedEffect(order, follow.enabled, activeSelectedStep == null) {
+        if (follow.enabled && activeSelectedStep == null && !summaryListState.isScrollInProgress) {
+            summaryListState.requestScrollToItem(0)
+        }
     }
 
     ModalBottomSheet(
@@ -843,7 +816,7 @@ internal fun ClaudeActivityBottomSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 10.dp, bottom = 4.dp),
+                    .height(48.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -985,23 +958,24 @@ internal fun ClaudeActivityBottomSheet(
                                 }
                             }
                         }
-                        .nestedScroll(rememberActivitySheetAutoFollowScroll(follow))
-                        .nestedScroll(rememberActivitySheetConsumeScroll()),
+                        .nestedScroll(rememberActivitySheetAutoFollowScroll(follow)),
                     userScrollEnabled = activeSelectedStep == null,
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
                 ) {
                     itemsIndexed(
-                        items = steps,
-                        key = { idx, step ->
-                            when (step) {
-                                is ChatPart.ToolCall -> "tool_${idx}_${step.name}"
+                        items = order,
+                        key = { _, idx ->
+                            when (val step = steps.getOrNull(idx)) {
+                                null -> "live_thinking_tail"
+                                is ChatPart.ToolCall -> "tool_${idx}_${step.id}"
                                 is ChatPart.Reasoning -> "reason_$idx"
                                 else -> "step_$idx"
                             }
                         },
-                    ) { idx, step ->
-                        val isFirst = idx == 0
-                        val isLast = idx == steps.lastIndex && !showTrailingThinkingNode
+                    ) { position, idx ->
+                        val step = steps.getOrNull(idx)
+                        val isFirst = position == 0
+                        val isLast = position == order.lastIndex
                         when (step) {
                             is ChatPart.Reasoning -> {
                                 val isLatestLiveThought = isTurnStreaming && !hasRunningTool && idx == steps.lastIndex
@@ -1024,21 +998,15 @@ internal fun ClaudeActivityBottomSheet(
                                     },
                                 )
                             }
-                            else -> Unit
-                        }
-                    }
-
-                    if (showTrailingThinkingNode) {
-                        item(key = "live_thinking_tail") {
-                            Row(
+                            null -> Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(IntrinsicSize.Min),
                                 verticalAlignment = Alignment.Top,
                             ) {
                                 ActivityTimelineRail(
-                                    showTopLine = steps.isNotEmpty(),
-                                    showBottomLine = false,
+                                    showTopLine = false,
+                                    showBottomLine = steps.isNotEmpty(),
                                     nodeContent = {
                                         Box(
                                             modifier = Modifier
@@ -1068,6 +1036,7 @@ internal fun ClaudeActivityBottomSheet(
                                     )
                                 }
                             }
+                            else -> Unit
                         }
                     }
                 }
@@ -1215,7 +1184,6 @@ private fun ActivityReasoningDetailContent(text: String) {
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .nestedScroll(rememberActivitySheetConsumeScroll())
             .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1417,7 +1385,6 @@ private fun ActivityToolDetailContent(
             .fillMaxWidth()
             .heightIn(min = 180.dp, max = 560.dp)
             .verticalScroll(rememberScrollState())
-            .nestedScroll(rememberActivitySheetConsumeScroll())
             .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1532,20 +1499,10 @@ private fun rememberActivitySheetAutoFollowScroll(follow: AutoFollow): NestedScr
     object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
             if (source == NestedScrollSource.UserInput) {
-                follow.drag(available.y)
+                // Summary follows its top edge; chat follows its bottom edge.
+                follow.drag(-available.y)
             }
             return Offset.Zero
         }
-    }
-}
-
-@Composable
-private fun rememberActivitySheetConsumeScroll(): NestedScrollConnection = remember {
-    object : NestedScrollConnection {
-        override fun onPostScroll(
-            consumed: Offset,
-            available: Offset,
-            source: NestedScrollSource,
-        ): Offset = Offset(0f, available.y)
     }
 }

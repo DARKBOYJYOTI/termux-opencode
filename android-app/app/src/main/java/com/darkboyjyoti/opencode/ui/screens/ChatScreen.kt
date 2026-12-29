@@ -317,6 +317,9 @@ fun ChatScreen(
     var wasTypingBeforePause by remember { mutableStateOf(false) }
     var lastResumeElapsedMs by remember { mutableStateOf(0L) }
     var resumeCounter by remember { mutableIntStateOf(0) }
+    var handledResume by remember { mutableIntStateOf(0) }
+    var activeSelectionKey by remember(draftKey) { mutableStateOf<String?>(null) }
+    val activeSelectionKeyState = rememberUpdatedState(activeSelectionKey)
 
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -338,7 +341,13 @@ fun ChatScreen(
     }
 
     LaunchedEffect(resumeCounter, windowInfo.isWindowFocused) {
-        if (resumeCounter > 0 && windowInfo.isWindowFocused && isAppResumed) {
+        // A toolbar or selection popup can return window focus without an app resume.
+        if (resumeCounter != handledResume && windowInfo.isWindowFocused && isAppResumed) {
+            handledResume = resumeCounter
+            if (activeSelectionKeyState.value != null || !textFieldState.selection.collapsed) {
+                wasTypingBeforePause = false
+                return@LaunchedEffect
+            }
             if (wasTypingBeforePause) {
                 wasTypingBeforePause = false
                 // Re-bind InputConnection silently in-place (NO clearFocus -> zero DOWN/UP keyboard bounce!)
@@ -355,7 +364,8 @@ fun ChatScreen(
             } else if (isKeyboardOpenState.value && !isComposerFocusedState.value) {
                 // Guard against OS restoring a stale keyboard without an active text field
                 delay(120)
-                if (isAppResumed && windowInfo.isWindowFocused && isKeyboardOpenState.value && !isComposerFocusedState.value) {
+                if (isAppResumed && windowInfo.isWindowFocused && isKeyboardOpenState.value && !isComposerFocusedState.value &&
+                    activeSelectionKeyState.value == null && textFieldState.selection.collapsed) {
                     keyboardController?.hide()
                 }
             }
@@ -363,12 +373,14 @@ fun ChatScreen(
     }
 
     var wasKeyboardOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(isKeyboardOpen) {
+    LaunchedEffect(isKeyboardOpen, draftKey) {
         if (isKeyboardOpen) {
             wasKeyboardOpen = true
         } else if (wasKeyboardOpen) {
             wasKeyboardOpen = false
+            if (!textFieldState.selection.collapsed || activeSelectionKeyState.value != null) return@LaunchedEffect
             delay(220)
+            if (!textFieldState.selection.collapsed || activeSelectionKeyState.value != null) return@LaunchedEffect
             val sinceResume = android.os.SystemClock.elapsedRealtime() - lastResumeElapsedMs
             val isResumed = isAppResumed && lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
             if (isResumed && windowInfo.isWindowFocused && !isKeyboardOpenState.value && isComposerFocusedState.value && sinceResume > 600L) {
@@ -1172,8 +1184,6 @@ fun ChatScreen(
                             var lastPendingLocalUserKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
                             var lastPendingAsstKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
                             var syntheticAsstNonce by remember(state.currentSession?.id) { mutableIntStateOf(0) }
-                            var activeSelectionKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
-                            val activeSelectionKeyState = rememberUpdatedState(activeSelectionKey)
                             BackHandler(enabled = activeSelectionKey != null) {
                                 focusManager.clearFocus()
                                 activeSelectionKey = null
@@ -1362,6 +1372,10 @@ fun ChatScreen(
                                         prevH = curH
                                         if (oldH <= 0 || curH <= 0 || curH == oldH) return@collect
                                         if (latestWaitingImeClose) return@collect
+                                        if (activeSelectionKeyState.value != null || !textFieldState.selection.collapsed) {
+                                            imePushedUpPx = 0
+                                            return@collect
+                                        }
                                         val curImePx = imeInsetsForScroll.getBottom(density)
                                         val shrinkPx = oldH - curH
                                         if (shrinkPx > 0) {
@@ -2676,9 +2690,10 @@ fun ChatScreen(
                                 )
                             }
                         }
-                        if (shells.isNotEmpty() && !state.isLoadingMessages) {
+                        val runningShells = shells.count { it.status == "running" }
+                        if (runningShells > 0 && !state.isLoadingMessages) {
                             Spacer(Modifier.width(6.dp))
-                            BackgroundShellChip(shells) { activeActivitySheetKey = SHELL_SUMMARY }
+                            BackgroundShellChip(runningShells) { activeActivitySheetKey = SHELL_SUMMARY }
                         }
                         if (orderedAgents.isNotEmpty() || state.isLoadingAgents) {
                             Spacer(Modifier.width(7.dp))
@@ -2985,7 +3000,8 @@ fun ChatScreen(
                                 .onFocusChanged { isComposerFocused = it.isFocused }
                                 .contentReceiver(receiveContentListener),
                             decorator = { inner ->
-                                Box(modifier = Modifier.fillMaxWidth()) {
+                                // Keep the inner text layout wide enough for the trailing caret.
+                                Box(modifier = Modifier.fillMaxWidth(), propagateMinConstraints = true) {
                                     if (inputText.isEmpty()) {
                                         Text(
                                             text = if (isVoiceListening) "Listening..." else "Ask anything, type / or @...",
