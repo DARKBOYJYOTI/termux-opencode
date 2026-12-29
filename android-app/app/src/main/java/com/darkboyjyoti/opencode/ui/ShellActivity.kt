@@ -3,41 +3,91 @@ package com.darkboyjyoti.opencode.ui
 import com.darkboyjyoti.opencode.data.BackgroundShell
 import com.darkboyjyoti.opencode.data.OpenCodeApi
 import com.darkboyjyoti.opencode.data.parseShellJob
+import com.darkboyjyoti.opencode.data.shellStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 
 internal class ShellActivity(
     private val api: OpenCodeApi,
     private val state: () -> AppUiState,
+    private val refreshMessages: (String) -> Unit,
 ) {
     private val revision = MutableStateFlow(0L)
+    private var eventOwner: Pair<String, String>? = null
+    private val finished = linkedMapOf<String, BackgroundShell>()
 
     fun invalidate() = revision.update { it + 1 }
 
     fun onEvent(info: JsonObject) {
         val sessionId = state().currentSession?.id ?: return
-        if (parseShellJob(info, sessionId) != null) invalidate()
+        val job = parseShellJob(info, sessionId) ?: return
+        if (job.status != "running") {
+            // The list endpoint drops consumed jobs before their notice can arrive.
+            val owner = api.baseUrl to sessionId
+            if (eventOwner != owner) finished.clear()
+            eventOwner = owner
+            finished[job.shellId] = job
+            if (finished.size > 64) finished.remove(finished.keys.first())
+        }
+        invalidate()
     }
 
     // A lifecycle restart always reloads the current list, even if SSE was offline.
     fun jobs(sessionId: String) = flow {
         val server = api.baseUrl
-        revision.collect {
-            if (!current(sessionId, server)) return@collect
+        var previous = emptyList<BackgroundShell>()
+        var retries = 0
+        while (current(sessionId, server)) {
+            val seen = revision.value
             val jobs = try {
                 api.shellJobs(sessionId)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                return@collect // Older servers still supply shell messages and notices.
+                null
             }
-            if (current(sessionId, server)) emit(jobs)
+            if (!current(sessionId, server)) break
+            val terminal = if (eventOwner == (server to sessionId)) finished.values.toList() else emptyList()
+            if (jobs != null) {
+                retries = 0
+                val known = (jobs + terminal).mapTo(mutableSetOf()) { it.shellId }
+                val missing = previous.filter { it.status == "running" && it.shellId !in known }
+                if (missing.isNotEmpty()) refreshMessages(sessionId)
+                for (job in missing) {
+                    if (!current(sessionId, server)) return@flow
+                    val info = try {
+                        api.getShellInfo(job.shellId, state().currentSession?.location?.directory)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (!current(sessionId, server)) return@flow
+                    val status = shellStatus(info?.status, info?.exitCode)
+                    previous = previous.map { if (it.shellId == job.shellId) it.copy(status = status) else it }
+                }
+                previous = (previous + jobs + terminal).associateBy { it.shellId }.values.takeLastEntries()
+            } else {
+                retries++
+                previous = (previous + terminal).associateBy { it.shellId }.values.takeLastEntries()
+            }
+            emit(previous)
+            if (previous.any { it.status == "running" } || retries in 1..2) {
+                withTimeoutOrNull(12_000L) { revision.first { it != seen } }
+            } else {
+                revision.first { it != seen }
+            }
         }
     }
+
+    private fun Collection<BackgroundShell>.takeLastEntries() =
+        filter { it.status == "running" } + filter { it.status != "running" }.takeLast(64)
 
     private fun current(id: String, server: String) =
         state().currentSession?.id == id && api.baseUrl == server &&
@@ -56,7 +106,7 @@ internal class ShellActivity(
 
     // Only the visible detail observes this flow. Keep the server's byte cursor
     // independent of UTF-16 string length and bound the retained display buffer.
-    fun output(sessionId: String, shellId: String) = flow {
+    fun output(sessionId: String, shellId: String, running: Boolean) = flow {
         if (!shellId.matches(Regex("[a-zA-Z0-9_-]+"))) return@flow
         val server = api.baseUrl
         val directory = state().currentSession?.location?.directory
@@ -73,8 +123,8 @@ internal class ShellActivity(
             }
             if (!current(sessionId, server)) break
             if (chunk == null) {
-                if (++failures == 3) {
-                    emit(text + "\nLive output unavailable. Reopen to retry.")
+                if (!running || ++failures == 3) {
+                    if (running) emit(text + "\nLive output unavailable. Reopen to retry.")
                     break
                 }
             } else {
@@ -87,6 +137,7 @@ internal class ShellActivity(
                     if (chunk.truncated) continue
                 }
             }
+            if (!running) break
             delay(1000)
         }
     }

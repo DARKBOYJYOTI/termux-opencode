@@ -42,6 +42,7 @@ private fun BackgroundShell.label() = when (status) {
     "running" -> "Running"
     "completed" -> "Completed"
     "cancelled", "killed" -> "Cancelled"
+    "unknown" -> "Status unavailable"
     else -> "Failed"
 }
 
@@ -84,13 +85,14 @@ internal fun BackgroundShellDetail(
 ) {
     val running = shell.status == "running"
     var lastOutput by remember(sessionId, shell.shellId) { mutableStateOf("") }
-    val live = if (running) {
-        val stream = remember(sessionId, shell.shellId) { activity.output(sessionId, shell.shellId) }
+    if (running || (shell.output.isEmpty() && shell.jobId != null)) {
+        val stream = remember(sessionId, shell.shellId, running) {
+            activity.output(sessionId, shell.shellId, running)
+        }
         val text by stream.collectAsStateWithLifecycle(initialValue = "")
-        LaunchedEffect(text) { lastOutput = text }
-        text
-    } else ""
-    val output = live.ifEmpty { shell.output.ifEmpty { lastOutput } }
+        LaunchedEffect(text) { if (text.isNotEmpty()) lastOutput = text }
+    }
+    val output = if (running) lastOutput.ifEmpty { shell.output } else shell.output.ifEmpty { lastOutput }
     val clipboard = LocalClipboardManager.current
     val scroll = rememberScrollState()
     var follow by remember { mutableStateOf(true) }

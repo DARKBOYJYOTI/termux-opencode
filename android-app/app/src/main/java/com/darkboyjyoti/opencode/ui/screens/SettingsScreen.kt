@@ -700,8 +700,8 @@ fun SettingsScreen(
                                 )
                                 HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 16.dp))
                                 val aboutSub = when {
-                                    state.appUpdate.updateInfo != null -> "Update available: ${state.appUpdate.updateInfo.versionTag} · Tap to view"
-                                    else -> "${com.darkboyjyoti.opencode.data.AppUpdateManager.fullVersionLabel} · Help, ToS & Updates"
+                                    state.appUpdate.updateInfo != null -> "Update available · Tap to view"
+                                    else -> "Help, ToS & Updates"
                                 }
                                 SettingsHubRow(
                                     title = "About & Updates",
