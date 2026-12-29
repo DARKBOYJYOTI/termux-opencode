@@ -19,6 +19,26 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
+internal fun shouldHandlePromptSubmit(incomingNonce: Int, lastHandledNonce: Int): Boolean =
+    incomingNonce > lastHandledNonce
+
+internal const val SEND_IME_WAIT_TIMEOUT_MS = 650L
+internal const val SEND_IME_SETTLE_FRAMES = 2
+
+internal enum class SendScrollDecision { WAIT_IME, SETTLE_FRAMES, ANIMATE }
+
+// Sequential send choreography: let the keyboard and composer finish moving first,
+// then let the resting viewport settle for two frames before scrolling the prompt once.
+internal fun sendScrollDecision(
+    imeBottomPx: Int,
+    elapsedMs: Long,
+    zeroImeSettleFrames: Int,
+): SendScrollDecision = when {
+    imeBottomPx > 0 && elapsedMs < SEND_IME_WAIT_TIMEOUT_MS -> SendScrollDecision.WAIT_IME
+    imeBottomPx == 0 && zeroImeSettleFrames < SEND_IME_SETTLE_FRAMES -> SendScrollDecision.SETTLE_FRAMES
+    else -> SendScrollDecision.ANIMATE
+}
+
 internal fun mergeDisplayMessagesWithLiveStream(
     baseMessages: List<ChatMessage>,
     hasLiveItem: Boolean,
@@ -190,8 +210,10 @@ internal fun ChatAutoFollowEffects(
     hasLiveItem: Boolean,
     isWaitingImeCloseForSend: Boolean,
     isStrictlyAtContentBottom: Boolean,
+    onTurnSettled: () -> Unit = {},
 ) {
     val latestAtBottom by rememberUpdatedState(isStrictlyAtContentBottom)
+    val latestOnTurnSettled by rememberUpdatedState(onTurnSettled)
 
     // Smart ChatGPT/Claude-style reactive auto-scroll: observes layoutInfo directly so EVERY
     // bottom growth (streaming text, thinking steps, tool calls, expanded tool list, multi-row
@@ -247,6 +269,7 @@ internal fun ChatAutoFollowEffects(
                     scrollToAbsoluteBottom(listState, animate = true)
                 }
             }
+            latestOnTurnSettled()
         }
     }
 }
