@@ -117,7 +117,7 @@ class StandaloneDocumentsProvider : DocumentsProvider() {
         val file = File(documentId)
         val base = baseDir().canonicalPath
         if (file.canonicalPath == base) return
-        if (file.isDirectory) file.deleteRecursively() else file.delete()
+        deleteRecursivelyNoFollow(file)
     }
 
     override fun renameDocument(documentId: String, displayName: String): String {
