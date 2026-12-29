@@ -757,8 +757,7 @@ fun ChatScreen(
         }
     }
 
-    var autoFollowEnabled by remember(state.currentSession?.id) { mutableStateOf(false) }
-    var userScrolledTowardBottom by remember(state.currentSession?.id) { mutableStateOf(false) }
+    val follow = remember(state.currentSession?.id) { AutoFollow(false) }
 
     // True when real content reaches the bottom edge (including when Tools/Thinking drawer is expanded).
     val isStrictlyAtContentBottom by remember {
@@ -769,50 +768,33 @@ fun ChatScreen(
             val sentinelIdx = (total - 2).coerceAtLeast(0)
             val sentinelVisible = info.visibleItemsInfo.find { it.index == sentinelIdx } ?: return@derivedStateOf false
             val contentEnd = info.viewportEndOffset - info.afterContentPadding
-            val distPx = (sentinelVisible.offset + sentinelVisible.size) - contentEnd
-            val tightPx = with(density) { 28.dp.roundToPx() }
-            (distPx in -tightPx..tightPx) || (!listState.canScrollForward && distPx >= -tightPx)
+            contentEndReached(sentinelVisible.offset + sentinelVisible.size, contentEnd)
         }
     }
 
-    // Pause auto-scroll immediately the instant the user drags upward even slightly;
-    // track downward drags so reaching the bottom naturally re-latches smart auto-follow.
-    val autoFollowNestedScroll = remember {
+    // Pause auto-scroll immediately the instant the user drags;
+    // track toward-end drags so reaching the bottom naturally re-latches smart auto-follow.
+    val autoFollowNestedScroll = remember(follow) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput) {
-                    if (available.y > 0f) {
-                        autoFollowEnabled = false
-                        userScrolledTowardBottom = false
-                    } else if (available.y < 0f) {
-                        userScrolledTowardBottom = true
-                    }
+                    follow.drag(available.y)
                 }
                 return Offset.Zero
             }
         }
     }
 
-    // Re-enable smart auto-scroll on new prompt submit, or when user scrolls to the bottom while streaming.
+    // Re-enable smart auto-scroll on new prompt submit, or when user scrolls to the bottom.
     LaunchedEffect(userSubmitNonce) {
         if (userSubmitNonce > 0) {
-            autoFollowEnabled = true
-            userScrolledTowardBottom = false
+            follow.resume()
         }
     }
-    LaunchedEffect(
-        isStrictlyAtContentBottom,
-        listState.isScrollInProgress,
-        hasLiveItem,
-    ) {
-        if (
-            !listState.isScrollInProgress &&
-            userScrolledTowardBottom &&
-            isStrictlyAtContentBottom &&
-            hasLiveItem
-        ) {
-            autoFollowEnabled = true
-            userScrolledTowardBottom = false
+    LaunchedEffect(follow, isStrictlyAtContentBottom, listState.isScrollInProgress) {
+        follow.moved(isStrictlyAtContentBottom)
+        if (!listState.isScrollInProgress) {
+            follow.settle(isStrictlyAtContentBottom)
         }
     }
 
@@ -832,7 +814,7 @@ fun ChatScreen(
     ChatAutoFollowEffects(
         sessionId = state.currentSession?.id,
         listState = listState,
-        autoFollowEnabled = autoFollowEnabled,
+        autoFollowEnabled = follow.enabled,
         hasLiveItem = hasLiveItem,
         isWaitingImeCloseForSend = isWaitingImeCloseForSend,
         isStrictlyAtContentBottom = isStrictlyAtContentBottom,
@@ -903,10 +885,7 @@ fun ChatScreen(
                     withFrameNanos { }
                     scrollToAbsoluteBottom(listState, animate = false)
                     if (hasLiveItem) {
-                        autoFollowEnabled = true
-                    }
-                    if (hasLiveItem) {
-                        autoFollowEnabled = true
+                        follow.resume()
                     }
                 }
             }
@@ -1465,6 +1444,22 @@ fun ChatScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .nestedScroll(autoFollowNestedScroll)
+                                    .pointerInput(follow) {
+                                        awaitEachGesture {
+                                            awaitFirstDown(
+                                                requireUnconsumed = false,
+                                                pass = PointerEventPass.Initial,
+                                            )
+                                            follow.touch()
+                                            try {
+                                                do {
+                                                    val event = awaitPointerEvent(PointerEventPass.Final)
+                                                } while (event.changes.any { it.pressed })
+                                            } finally {
+                                                follow.release()
+                                            }
+                                        }
+                                    }
                                     .pointerInput(Unit) {
                                         awaitEachGesture {
                                             val down = awaitFirstDown(
@@ -1612,8 +1607,7 @@ fun ChatScreen(
                                                     onSelectionFocusChanged = { focused ->
                                                         if (focused) {
                                                             activeSelectionKey = row.key
-                                                            autoFollowEnabled = false
-                                                            userScrolledTowardBottom = false
+                                                            follow.pause()
                                                         } else if (activeSelectionKey == row.key) {
                                                             activeSelectionKey = null
                                                         }
@@ -1789,7 +1783,7 @@ fun ChatScreen(
                                         )
                                         .clip(CircleShape)
                                         .clickable {
-                                            autoFollowEnabled = true
+                                            follow.resume()
                                             scope.launch {
                                                 scrollToAbsoluteBottom(listState, animate = true)
                                             }
