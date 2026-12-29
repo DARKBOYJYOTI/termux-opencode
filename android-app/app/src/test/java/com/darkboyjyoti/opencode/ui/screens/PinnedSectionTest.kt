@@ -34,7 +34,7 @@ class PinnedSectionTest {
                 hasPinned = true,
                 activeDirBlank = false,
                 hasOtherFolders = true,
-                firstVisibleKey = "pinned_section_divider",
+                firstVisibleKey = "folder_section_header",
                 otherHeaderPassed = false,
             ),
         )
