@@ -203,6 +203,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.darkboyjyoti.opencode.data.ChatMessage
+import com.darkboyjyoti.opencode.data.parseShellNotice
+import com.darkboyjyoti.opencode.data.sessionShells
 import com.darkboyjyoti.opencode.data.ChatPart
 import com.darkboyjyoti.opencode.data.HeroGreeting
 import com.darkboyjyoti.opencode.data.HeroGreetingManager
@@ -694,7 +696,23 @@ fun ChatScreen(
     val activeTurnItemHeights = remember { mutableStateMapOf<String, Int>() }
     var lastKnownActiveTurnHeightPx by remember { mutableIntStateOf(0) }
     var activeTurnTypingHeightPx by remember { mutableIntStateOf(0) }
-    var activeActivitySheetKey by remember(state.currentSession?.id) { mutableStateOf<String?>(null) }
+    val shellSession = state.currentSession?.id
+    val server = state.settings.activeServerId
+    var activeActivitySheetKey by remember(server, shellSession) { mutableStateOf<String?>(null) }
+    val jobs = androidx.compose.runtime.key(server, shellSession, state.connection) {
+        if (shellSession != null && state.connection == ConnectionState.CONNECTED) {
+            remember(vm) { vm.shellActivity.jobs(shellSession) }
+                .collectAsStateWithLifecycle(initialValue = emptyList()).value
+        } else emptyList()
+    }
+    val revertCutoffIdx = remember(state.messages, state.stagedRevertMessageId) {
+        val rid = state.stagedRevertMessageId ?: return@remember -1
+        state.messages.indexOfFirst { it.id == rid }
+    }
+    val shells = remember(state.messages, jobs, revertCutoffIdx) {
+        if (revertCutoffIdx < 0) sessionShells(state.messages, jobs)
+        else sessionShells(state.messages.take(revertCutoffIdx), emptyList())
+    }
     var imePushedUpPx by remember(state.currentSession?.id) { mutableIntStateOf(0) }
     var isWaitingImeCloseForSend by remember { mutableStateOf(false) }
 
@@ -1084,7 +1102,7 @@ fun ChatScreen(
                                 }
                             }
                         }
-                        state.messages.isEmpty() && !hasLiveItem -> {
+                        state.messages.isEmpty() && !hasLiveItem && shells.isEmpty() -> {
                             EmptyChatHero(
                                 greeting = heroGreeting,
                                 serverVersion = state.serverInfo?.version.orEmpty(),
@@ -1094,14 +1112,12 @@ fun ChatScreen(
                             )
                         }
                         else -> {
-                            val revertCutoffIdx = remember(state.messages, state.stagedRevertMessageId) {
-                                val rid = state.stagedRevertMessageId ?: return@remember -1
-                                state.messages.indexOfFirst { it.id == rid }
-                            }
-                            val visibleMessages = remember(state.messages, revertCutoffIdx, childSubagents) {
+                            val visibleMessages = remember(state.messages, revertCutoffIdx, childSubagents, shells) {
                                 val sliced = if (revertCutoffIdx >= 0) state.messages.subList(0, revertCutoffIdx) else state.messages
                                 sliced.filterNot { msg ->
                                     msg.isInjectedInstruction || when (msg.type) {
+                                        "background_shell" -> true
+                                        "shell" -> msg.shellId != null && shells.any { it.shellId == msg.shellId }
                                         "user" -> {
                                             val t = msg.text.trimStart()
                                             if (t.startsWith("The server restarted while you were working")) {
@@ -1830,8 +1846,10 @@ fun ChatScreen(
                             // Claude-style Live Activity Bottom Sheet (0px chat reflow on open/close)
                             val openSheetKey = activeActivitySheetKey
                             if (openSheetKey != null) {
-                                val resolvedSheetData = remember(openSheetKey, chatRows) {
-                                    chatRows.firstNotNullOfOrNull { r ->
+                                val resolvedSheetData = remember(openSheetKey, chatRows, shells) {
+                                    if (openSheetKey == SHELL_SUMMARY) {
+                                        shells.map { it.asActivityStep() } to false
+                                    } else chatRows.firstNotNullOfOrNull { r ->
                                         when (r) {
                                             is ChatListRow.AssistantSteps ->
                                                 if (r.segKey == openSheetKey) (r.steps to r.isTurnStreaming) else null
@@ -1839,12 +1857,25 @@ fun ChatScreen(
                                                 if ("${r.msg.id}_header" == openSheetKey) (r.allSteps to r.msg.isStreaming) else null
                                             else -> null
                                         }
+                                    }?.let { (steps, live) ->
+                                        steps.map { step ->
+                                            val tool = step as? ChatPart.ToolCall
+                                            val shell = tool?.shellId?.let { id -> shells.find { it.shellId == id } }
+                                            shell?.asActivityStep() ?: step
+                                        } to live
                                     }
                                 }
                                 if (resolvedSheetData != null && resolvedSheetData.first.isNotEmpty()) {
                                     ClaudeActivityBottomSheet(
                                         steps = resolvedSheetData.first,
                                         isTurnStreaming = resolvedSheetData.second,
+                                        shellDetail = { shell ->
+                                            if (shellSession != null) {
+                                                BackgroundShellDetail(shell, vm.shellActivity, shellSession) {
+                                                    vm.stopBackgroundShell(shellSession, shell)
+                                                }
+                                            }
+                                        },
                                         onDismiss = { activeActivitySheetKey = null },
                                         onOpenSubagentSession = { subId ->
                                             if (!curSessionIdForNav.isNullOrBlank()) {
@@ -2641,6 +2672,10 @@ fun ChatScreen(
                                     maxLines = 1,
                                 )
                             }
+                        }
+                        if (shells.isNotEmpty() && !state.isLoadingMessages) {
+                            Spacer(Modifier.width(6.dp))
+                            BackgroundShellChip(shells) { activeActivitySheetKey = SHELL_SUMMARY }
                         }
                         if (orderedAgents.isNotEmpty() || state.isLoadingAgents) {
                             Spacer(Modifier.width(7.dp))
@@ -4606,48 +4641,10 @@ private fun InlineStepGroupRow(
     }
 }
 
-internal data class BackgroundShellResult(
-    val state: String,
-    val command: String,
-    val output: String,
-)
-
-internal fun backgroundResultKind(text: String): String? {
-    val trimmed = text.trimStart()
-    if (!trimmed.startsWith("<background-result")) return null
-    val openEnd = trimmed.indexOf('>')
-    if (openEnd < 0) return null
-    val attrs = trimmed.substring("<background-result".length, openEnd)
-    return Regex("""\bkind="([^"]*)"""").find(attrs)?.groupValues?.getOrNull(1)
-}
-
-internal fun parseBackgroundShellResult(text: String): BackgroundShellResult? {
-    val trimmed = text.trim()
-    if (backgroundResultKind(trimmed) != "shell") return null
-    val openEnd = trimmed.indexOf('>')
-    val attrs = trimmed.substring("<background-result".length, openEnd)
-    val state = Regex("""\bstate="([^"]*)"""").find(attrs)?.groupValues?.getOrNull(1)
-        ?.takeIf { it.isNotBlank() } ?: "completed"
-    val commandMarker = "command=\""
-    val commandStart = attrs.indexOf(commandMarker)
-    val command = if (commandStart >= 0) {
-        attrs.substring(commandStart + commandMarker.length).removeSuffix("\"")
-    } else {
-        ""
-    }
-    val closeStart = trimmed.indexOf("</background-result>", openEnd)
-    val output = if (closeStart >= 0) {
-        trimmed.substring(openEnd + 1, closeStart).trim()
-    } else {
-        trimmed.substring(openEnd + 1).trim()
-    }
-    return BackgroundShellResult(state = state, command = command, output = output)
-}
-
 internal fun isHiddenBackgroundResult(text: String, childSubagents: List<SessionInfo>): Boolean {
     val t = text.trimStart()
     if (!t.startsWith("<background-result")) return false
-    if (backgroundResultKind(t) == "shell") return false
+    if (parseShellNotice(t) != null) return true
     val attrId = Regex("""(?:session_id|sessionId|id)="([^"]+)"""").find(t)?.groupValues?.getOrNull(1)
     val sesId = Regex("""\bses_[A-Za-z0-9_-]+""").find(t)?.value
     val matchedSub = childSubagents.any { sub ->
@@ -4663,7 +4660,6 @@ private fun ShellOutputCard(
     command: String,
     status: String?,
     output: String?,
-    isBackground: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val statusLabel = status?.trim().orEmpty()
@@ -4693,7 +4689,7 @@ private fun ShellOutputCard(
                 if (statusLabel.isNotBlank()) {
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (isBackground) "bg · $statusLabel" else statusLabel,
+                        text = statusLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = statusColor,
                         maxLines = 1,
@@ -4838,16 +4834,6 @@ private fun MessageItem(
             val isInternalBgResult = trimmedUserText.startsWith("<background-result")
             val isServerRestartResume = trimmedUserText.startsWith("The server restarted while you were working")
             if (isInternalBgResult || isServerRestartResume) {
-                val shellResult = if (isInternalBgResult) parseBackgroundShellResult(trimmedUserText) else null
-                if (shellResult != null) {
-                    ShellOutputCard(
-                        command = shellResult.command,
-                        status = shellResult.state,
-                        output = shellResult.output,
-                        isBackground = true,
-                    )
-                    return
-                }
                 val matchedSubagent = if (isInternalBgResult && childSubagents.isNotEmpty()) {
                     val attrId = Regex("""(?:session_id|sessionId|id)="([^"]+)"""").find(trimmedUserText)?.groupValues?.getOrNull(1)
                     val sesId = Regex("""\bses_[A-Za-z0-9_-]+""").find(trimmedUserText)?.value

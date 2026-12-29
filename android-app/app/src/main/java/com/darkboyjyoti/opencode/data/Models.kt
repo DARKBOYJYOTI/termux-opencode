@@ -213,6 +213,8 @@ sealed class ChatPart {
         val inputFields: List<ToolInputField> = emptyList(),
         val durationMs: Long? = null,
         val childSessionId: String? = null,
+        val shellId: String? = null,
+        val backgroundShell: BackgroundShell? = null,
     ) : ChatPart()
 }
 
@@ -233,6 +235,10 @@ data class ChatMessage(
     val shellCommand: String? = null,
     val shellOutput: String? = null,
     val shellStatus: String? = null,
+    val shellId: String? = null,
+    val shellExit: Int? = null,
+    val isBackgroundShell: Boolean = false,
+    val backgroundShell: BackgroundShell? = null,
     val skillName: String? = null,
     val isStreaming: Boolean = false,
     val inputTokens: Int = 0,

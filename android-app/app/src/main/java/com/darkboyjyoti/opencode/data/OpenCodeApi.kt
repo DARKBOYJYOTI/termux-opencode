@@ -1148,6 +1148,20 @@ class OpenCodeApi(
         )
     }
 
+    internal suspend fun shellJobs(sessionId: String): List<BackgroundShell> {
+        val query = mapOf("sessionID" to sessionId, "kind" to "shell", "descendants" to "false")
+        val result = executeJson(buildRequest("/api/experimental/job", query).get().build())
+        return (result?.jsonObject?.get("data") as? JsonArray).orEmpty().mapNotNull {
+            parseShellJob(it as? JsonObject ?: return@mapNotNull null, sessionId)
+        }
+    }
+
+    internal suspend fun cancelShellJob(jobId: String) {
+        require(jobId.matches(Regex("[a-zA-Z0-9_-]+")))
+        executeJson(buildRequest("/api/experimental/job/$jobId/cancel")
+            .post("{}".toRequestBody(jsonMediaType)).build())
+    }
+
     suspend fun getShellInfo(shellId: String, directory: String? = null): ShellRunInfo? {
         val el = executeJson(buildRequest("/api/shell/$shellId", locQuery(directory)).get().build())
             ?: return null
@@ -1352,9 +1366,13 @@ class OpenCodeApi(
                     }.getOrNull()
                 }
                 val messageText = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val notice = if (type == "synthetic") {
+                    parseShellNotice(messageText, obj["metadata"] as? JsonObject, created)
+                } else null
                 ChatMessage(
                     id = id,
-                    type = "user",
+                    type = if (notice != null) "background_shell" else "user",
+                    backgroundShell = notice,
                     createdMs = created,
                     text = messageText,
                     attachments = files,
@@ -1410,6 +1428,10 @@ class OpenCodeApi(
                                 inputFields = inputFields,
                                 durationMs = durationMs,
                                 childSessionId = childSid,
+                                shellId = metaObj?.field("shellID")
+                                    ?: (state?.get("data") as? JsonObject)?.field("shellID")
+                                    ?: Regex("""^Command moved to the background \(shell ID: ([\w-]+)\)""")
+                                        .find(outText)?.groupValues?.get(1),
                             )
                         }
                         else -> null
@@ -1456,6 +1478,10 @@ class OpenCodeApi(
                 id = id,
                 type = "shell",
                 createdMs = created,
+                completedMs = (obj["time"] as? JsonObject)?.field("completed")?.toLongOrNull() ?: 0,
+                shellId = obj.field("shellID"),
+                shellExit = obj.field("exit")?.toIntOrNull(),
+                isBackgroundShell = (obj["metadata"] as? JsonObject)?.field("background") == "true",
                 shellCommand = obj["command"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 shellStatus = obj["status"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 shellOutput = obj["output"]?.jsonObject?.get("output")?.jsonPrimitive?.contentOrNull.orEmpty(),

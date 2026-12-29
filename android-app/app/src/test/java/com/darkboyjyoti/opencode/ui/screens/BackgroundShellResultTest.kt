@@ -1,6 +1,13 @@
 package com.darkboyjyoti.opencode.ui.screens
 
 import com.darkboyjyoti.opencode.data.SessionInfo
+import com.darkboyjyoti.opencode.data.BackgroundShell
+import com.darkboyjyoti.opencode.data.ChatMessage
+import com.darkboyjyoti.opencode.data.parseShellJob
+import com.darkboyjyoti.opencode.data.parseShellNotice
+import com.darkboyjyoti.opencode.data.sessionShells
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -13,7 +20,7 @@ class BackgroundShellResultTest {
     }
 
     @Test fun preservesRedirectionAndEmbeddedClosingTags() {
-        val parsed = parseBackgroundShellResult(
+        val parsed = parseShellNotice(
             """<background-result kind="shell" id="sh_1" state="completed" command="echo hi > log">a </background-result> b</background-result>"""
         )
         assertEquals("echo hi > log", parsed?.command)
@@ -22,8 +29,8 @@ class BackgroundShellResultTest {
 
     @Test fun shellBackgroundResultParsesQuotedCommandAndBody() {
         val text = """<background-result kind="shell" id="sh_1" state="completed" command="printf "hi" && echo done">hi done</background-result>"""
-        val parsed = parseBackgroundShellResult(text)
-        assertEquals("completed", parsed?.state)
+        val parsed = parseShellNotice(text)
+        assertEquals("completed", parsed?.status)
         assertEquals("""printf "hi" && echo done""", parsed?.command)
         assertEquals("hi done", parsed?.output)
     }
@@ -36,5 +43,30 @@ class BackgroundShellResultTest {
 
     @Test fun normalUserTextIsNotHiddenByBackgroundHelper() {
         assertFalse(isHiddenBackgroundResult("hello", emptyList()))
+    }
+
+    @Test fun jobIsScopedToSessionAndNoticeOverridesRunningSnapshot() {
+        val info = Json.parseToJsonElement(
+            """{"id":"job_1","kind":"shell","shellID":"sh_1","command":"echo hi","sessionID":"ses_a","status":"running","time":{"started":10}}"""
+        ).jsonObject
+        assertEquals(null, parseShellJob(info, "ses_b"))
+        val job = requireNotNull(parseShellJob(info, "ses_a"))
+        val notice = parseShellNotice(
+            """<background-result kind="shell" id="job_1" state="completed" command="echo hi">hi</background-result>""",
+            Json.parseToJsonElement("""{"source":"shell","shellID":"sh_1","exit":1}""").jsonObject,
+            30,
+        )
+        val messages = listOf(ChatMessage("m", "background_shell", backgroundShell = notice))
+        val result = sessionShells(messages, listOf(job)).single()
+        assertEquals("error", result.status)
+        assertEquals("hi", result.output)
+        assertEquals(20L, result.asActivityStep().durationMs)
+        assertEquals(null, result.jobId)
+    }
+
+    @Test fun identicalCommandsRemainSeparateAndForegroundShellStaysInChat() {
+        val jobs = listOf("a", "b").map { BackgroundShell(it, "echo hi", "running") }
+        val messages = listOf(ChatMessage("m", "shell", shellId = "fg", shellCommand = "echo hi"))
+        assertEquals(listOf("a", "b"), sessionShells(messages, jobs).map { it.shellId })
     }
 }
