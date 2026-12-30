@@ -13,13 +13,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,13 +74,7 @@ internal fun BackgroundShell.asActivityStep() = ChatPart.ToolCall(
 
 internal fun runningActivityLabel(shells: Int, subagents: Int): String? =
     buildList {
-        if (shells > 0) add("$shells BG running")
-        if (subagents > 0) add("$subagents Sub running")
-    }.joinToString(" · ").ifEmpty { null }
-
-internal fun completedActivityLabel(shells: Int, subagents: Int): String? =
-    buildList {
-        if (shells > 0) add(if (shells == 1) "1 background shell" else "$shells background shells")
+        if (shells > 0) add(if (shells == 1) "1 bg shell" else "$shells bg shells")
         if (subagents > 0) add(if (subagents == 1) "1 subagent" else "$subagents subagents")
     }.joinToString(" · ").ifEmpty { null }
 
@@ -80,34 +83,34 @@ internal fun sessionActivitySteps(
     children: List<SessionInfo>,
     runningChildIds: Set<String> = emptySet(),
 ): List<ChatPart.ToolCall> {
-    val shellSteps = shells.distinctBy { it.shellId }.map { shell ->
-        (shell.status == "running") to (shell.started to shell.asActivityStep())
-    }
-    val childSteps = children.distinctBy { it.id }.map { child ->
-        val running = child.id in runningChildIds
-        val created = child.time.created.toLong()
-        val updated = child.time.updated.toLong()
-        val outcome = child.outcome?.lowercase().orEmpty()
-        val status = when {
-            running -> "running"
-            "error" in outcome || "fail" in outcome || "cancel" in outcome -> "error"
-            else -> "completed"
+    val shellSteps = shells.distinctBy { it.shellId }
+        .filter { it.status == "running" }
+        .map { shell -> shell.started to shell.asActivityStep() }
+    val childSteps = children.distinctBy { it.id }
+        .filter { it.id in runningChildIds }
+        .map { child ->
+            val created = child.time.created.toLong()
+            created to ChatPart.ToolCall(
+                id = "child_${child.id}",
+                name = "Subagent · ${child.title?.takeIf { it.isNotBlank() } ?: child.agent ?: child.id}",
+                status = "running",
+                childSessionId = child.id,
+                startedMs = created,
+            )
         }
-        val durationMs = if (!running && created > 0 && updated > created) updated - created else null
-        running to (created to ChatPart.ToolCall(
-            id = "child_${child.id}",
-            name = "Subagent · ${child.title?.takeIf { it.isNotBlank() } ?: child.agent ?: child.id}",
-            status = status,
-            durationMs = durationMs,
-            childSessionId = child.id,
-            startedMs = created,
-        ))
-    }
-    val combined = shellSteps + childSteps
-    val (active, history) = combined.partition { it.first }
-    // Summary reverses the chronological source list for display, so history goes first here.
-    return (history.sortedBy { it.second.first } + active.sortedBy { it.second.first })
-        .map { it.second.second }
+    return (shellSteps + childSteps)
+        .sortedBy { it.first }
+        .map { it.second }
+}
+
+internal fun mergeSessionActivitySteps(
+    previous: List<ChatPart.ToolCall>,
+    current: List<ChatPart.ToolCall>,
+): List<ChatPart.ToolCall> {
+    val currentById = current.associateBy { it.id }
+    val kept = previous.map { currentById[it.id] ?: it }
+    val known = kept.mapTo(mutableSetOf()) { it.id }
+    return kept + current.filter { it.id !in known }
 }
 
 internal fun sessionActivitySection(step: ChatPart): String? = when (step) {
@@ -134,6 +137,44 @@ internal fun ActivitySubtitle(label: String, live: Boolean = true) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun BackgroundShellBottomSheet(
+    shell: BackgroundShell,
+    activity: ShellActivity,
+    sessionId: String,
+    onStop: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+    ) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = shell.command.trim().ifBlank { "Shell output" },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", modifier = Modifier.size(22.dp))
+                }
+            }
+            BackgroundShellDetail(shell, activity, sessionId, onStop)
+        }
     }
 }
 

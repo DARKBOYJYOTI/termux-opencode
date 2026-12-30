@@ -15,6 +15,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -100,6 +101,7 @@ import androidx.compose.ui.unit.dp
 import com.darkboyjyoti.opencode.data.ChatPart
 import com.darkboyjyoti.opencode.data.BackgroundShell
 import com.darkboyjyoti.opencode.ui.components.DiffViewMode
+import com.darkboyjyoti.opencode.ui.components.MarkdownText
 import com.darkboyjyoti.opencode.ui.components.OpenCodeDiffView
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
 import com.darkboyjyoti.opencode.ui.theme.CoralError
@@ -187,10 +189,8 @@ internal fun InlineReasoningContent(
                     .fillMaxWidth()
                     .clickable { onToggle() },
             ) {
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
+                MarkdownText(
+                    markdown = text.trim(),
                     modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = if (lineCount > 6) 6.dp else 12.dp),
                 )
                 if (lineCount > 6) {
@@ -984,7 +984,8 @@ internal fun ClaudeActivityBottomSheet(
                                     Row(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .padding(start = 10.dp, top = 7.dp, bottom = 10.dp),
+                                            .padding(start = 10.dp, bottom = 10.dp)
+                                            .height(22.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
@@ -1058,30 +1059,40 @@ private fun ActivityTimelineRail(
     nodeContent: @Composable () -> Unit,
 ) {
     val lineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-    Column(
+    Box(
         modifier = Modifier
             .width(24.dp)
             .fillMaxHeight(),
-        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Canvas(modifier = Modifier.matchParentSize()) {
+            val x = size.width / 2f
+            val nodeCenterY = 11.dp.toPx()
+            val stroke = 1.5.dp.toPx()
+            if (showTopLine) {
+                drawLine(
+                    color = lineColor,
+                    start = Offset(x, 0f),
+                    end = Offset(x, nodeCenterY),
+                    strokeWidth = stroke,
+                )
+            }
+            if (showBottomLine) {
+                drawLine(
+                    color = lineColor,
+                    start = Offset(x, nodeCenterY),
+                    end = Offset(x, size.height),
+                    strokeWidth = stroke,
+                )
+            }
+        }
         Box(
             modifier = Modifier
-                .width(1.5.dp)
-                .height(10.dp)
-                .background(if (showTopLine) lineColor else androidx.compose.ui.graphics.Color.Transparent),
-        )
-        Box(
-            modifier = Modifier.size(22.dp),
+                .align(Alignment.TopCenter)
+                .size(22.dp),
             contentAlignment = Alignment.Center,
         ) {
             nodeContent()
         }
-        Box(
-            modifier = Modifier
-                .width(1.5.dp)
-                .weight(1f)
-                .background(if (showBottomLine) lineColor else androidx.compose.ui.graphics.Color.Transparent),
-        )
     }
 }
 
@@ -1120,24 +1131,27 @@ private fun ActivityTimelineReasoningRow(
                 .padding(start = 10.dp, bottom = 10.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .clickable { onClick() }
-                .padding(vertical = 6.dp, horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            val firstLineHeight = with(LocalDensity.current) { 22.dp.toSp() }
             Text(
                 text = headline,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = firstLineHeight),
                 color = if (isLive) colors.onSurface else colors.onSurface.copy(alpha = 0.9f),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = "Open thinking",
-                tint = colors.onSurfaceVariant.copy(alpha = 0.55f),
-                modifier = Modifier.size(18.dp),
-            )
+            Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "Open thinking",
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }
@@ -1161,10 +1175,8 @@ private fun ActivityReasoningDetailContent(text: String) {
                 .border(1.dp, colors.outline.copy(alpha = 0.65f), RoundedCornerShape(14.dp)),
         ) {
             Box(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = clean,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onSurface.copy(alpha = 0.92f),
+                MarkdownText(
+                    markdown = clean,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 14.dp, end = 42.dp, top = 12.dp, bottom = 14.dp),
@@ -1276,17 +1288,21 @@ private fun ActivityTimelineToolRow(
                 }
             },
         )
-        Row(
+        Column(
             modifier = Modifier
                 .weight(1f)
                 .padding(start = 10.dp, bottom = 10.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .clickable { onClick() }
-                .padding(vertical = 6.dp, horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 4.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(22.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
                     text = tool.name,
                     style = MaterialTheme.typography.bodyMedium,
@@ -1294,48 +1310,52 @@ private fun ActivityTimelineToolRow(
                     color = if (isError) CoralError else colors.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-                if (!preview.isNullOrBlank()) {
+                if (totalAdd > 0 || totalDel > 0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (totalAdd > 0) {
+                            Text("+$totalAdd", style = MaterialTheme.typography.labelSmall, color = EmeraldOk, fontWeight = FontWeight.SemiBold)
+                        }
+                        if (totalDel > 0) {
+                            Text("-$totalDel", style = MaterialTheme.typography.labelSmall, color = CoralError, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                if (isRunning && runningElapsedLabel != null) {
                     Text(
-                        text = preview,
+                        text = runningElapsedLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                        color = colors.onSurfaceVariant,
+                        color = AmberWarn.copy(alpha = 0.9f),
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else if (!isRunning && durationLabel != null) {
+                    Text(
+                        text = durationLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                        maxLines = 1,
+                    )
+                }
+                Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "Inspect tool",
+                        tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
-            if (totalAdd > 0 || totalDel > 0) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (totalAdd > 0) {
-                        Text("+$totalAdd", style = MaterialTheme.typography.labelSmall, color = EmeraldOk, fontWeight = FontWeight.SemiBold)
-                    }
-                    if (totalDel > 0) {
-                        Text("-$totalDel", style = MaterialTheme.typography.labelSmall, color = CoralError, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-            if (isRunning && runningElapsedLabel != null) {
+            if (!preview.isNullOrBlank()) {
                 Text(
-                    text = runningElapsedLabel,
+                    text = preview,
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                    color = AmberWarn.copy(alpha = 0.9f),
+                    color = colors.onSurfaceVariant,
                     maxLines = 1,
-                )
-            } else if (!isRunning && durationLabel != null) {
-                Text(
-                    text = durationLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant.copy(alpha = 0.72f),
-                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(bottom = 2.dp),
                 )
             }
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = "Inspect tool",
-                tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
-                modifier = Modifier.size(18.dp),
-            )
         }
     }
 }
