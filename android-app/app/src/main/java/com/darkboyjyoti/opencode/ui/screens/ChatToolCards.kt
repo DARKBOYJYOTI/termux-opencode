@@ -687,6 +687,7 @@ internal fun ClaudeActivityBottomSheet(
     onDismiss: () -> Unit,
     openChildrenDirectly: Boolean = false,
     onOpenSubagentSession: ((String) -> Unit)? = null,
+    sectionFor: ((ChatPart) -> String?)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val density = LocalDensity.current
@@ -750,7 +751,7 @@ internal fun ClaudeActivityBottomSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp),
+                    .height(28.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -776,7 +777,7 @@ internal fun ClaudeActivityBottomSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 0.dp),
             ) {
                 IconButton(
                     onClick = {
@@ -910,73 +911,98 @@ internal fun ClaudeActivityBottomSheet(
                         val step = steps.getOrNull(idx)
                         val isFirst = position == 0
                         val isLast = position == order.lastIndex
-                        when (step) {
-                            is ChatPart.Reasoning -> {
-                                val isLatestLiveThought = isTurnStreaming && !hasRunningTool && idx == steps.lastIndex
-                                ActivityTimelineReasoningRow(
-                                    text = step.text,
-                                    isLive = isLatestLiveThought,
-                                    showTopLine = !isFirst,
-                                    showBottomLine = !isLast,
-                                    onClick = { selectedStep = step; selectedStepIndex = idx },
+                        val classifier = sectionFor
+                        val section = if (step != null) classifier?.invoke(step) else null
+                        val prevSection = if (classifier != null && position > 0) {
+                            order.getOrNull(position - 1)?.let { steps.getOrNull(it) }?.let(classifier)
+                        } else null
+                        val nextSection = if (classifier != null && position < order.lastIndex) {
+                            order.getOrNull(position + 1)?.let { steps.getOrNull(it) }?.let(classifier)
+                        } else null
+                        val showTopLine = if (classifier == null) !isFirst else section != null && section == prevSection
+                        val showBottomLine = if (classifier == null) !isLast else section != null && section == nextSection
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (!section.isNullOrBlank() && section != prevSection) {
+                                Text(
+                                    text = section,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(
+                                        start = 34.dp,
+                                        top = if (position == 0) 2.dp else 14.dp,
+                                        bottom = 2.dp,
+                                    ),
                                 )
                             }
-                            is ChatPart.ToolCall -> {
-                                ActivityTimelineToolRow(
-                                    tool = step,
-                                    showTopLine = !isFirst,
-                                    showBottomLine = !isLast,
-                                    onClick = {
-                                        val child = step.childSessionId
-                                        if (openChildrenDirectly && child != null && onOpenSubagentSession != null) {
-                                            onDismiss()
-                                            onOpenSubagentSession(child)
-                                        } else {
-                                            selectedStep = step
-                                            selectedStepIndex = null
-                                        }
-                                    },
-                                )
-                            }
-                            null -> Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(IntrinsicSize.Min),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                ActivityTimelineRail(
-                                    showTopLine = false,
-                                    showBottomLine = steps.isNotEmpty(),
-                                    nodeContent = {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(colors.primary),
-                                        )
-                                    },
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(start = 10.dp, top = 7.dp, bottom = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = "Thinking",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                    ClaudeWaveDots(
-                                        color = colors.primary,
-                                        dotSize = 3.5.dp,
-                                        spacing = 2.dp,
-                                        travelDistance = 2.dp,
+                            when (step) {
+                                is ChatPart.Reasoning -> {
+                                    val isLatestLiveThought = isTurnStreaming && !hasRunningTool && idx == steps.lastIndex
+                                    ActivityTimelineReasoningRow(
+                                        text = step.text,
+                                        isLive = isLatestLiveThought,
+                                        showTopLine = showTopLine,
+                                        showBottomLine = showBottomLine,
+                                        onClick = { selectedStep = step; selectedStepIndex = idx },
                                     )
                                 }
+                                is ChatPart.ToolCall -> {
+                                    ActivityTimelineToolRow(
+                                        tool = step,
+                                        showTopLine = showTopLine,
+                                        showBottomLine = showBottomLine,
+                                        onClick = {
+                                            val child = step.childSessionId
+                                            if (openChildrenDirectly && child != null && onOpenSubagentSession != null) {
+                                                onDismiss()
+                                                onOpenSubagentSession(child)
+                                            } else {
+                                                selectedStep = step
+                                                selectedStepIndex = null
+                                            }
+                                        },
+                                    )
+                                }
+                                null -> Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(IntrinsicSize.Min),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    ActivityTimelineRail(
+                                        showTopLine = false,
+                                        showBottomLine = steps.isNotEmpty(),
+                                        nodeContent = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(colors.primary),
+                                            )
+                                        },
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(start = 10.dp, top = 7.dp, bottom = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = "Thinking",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                        ClaudeWaveDots(
+                                            color = colors.primary,
+                                            dotSize = 3.5.dp,
+                                            spacing = 2.dp,
+                                            travelDistance = 2.dp,
+                                        )
+                                    }
+                                }
+                                else -> Unit
                             }
-                            else -> Unit
                         }
                     }
                 }

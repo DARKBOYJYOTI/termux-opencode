@@ -949,9 +949,15 @@ fun ChatScreen(
     val runningSubagents = remember(childSubagents, state.activeSessionIds) {
         childSubagents.filter { it.id in state.activeSessionIds }.distinctBy { it.id }
     }
+    val runningSubagentIds = remember(runningSubagents) { runningSubagents.mapTo(mutableSetOf()) { it.id } }
+    val runningShellCount = shells.count { it.status == "running" }
+    val completedShellCount = (shells.size - runningShellCount).coerceAtLeast(0)
+    val completedSubagentCount = childSubagents.distinctBy { it.id }.count { it.id !in runningSubagentIds }
+    val activityLive = runningShellCount > 0 || runningSubagentIds.isNotEmpty()
     val activityLabel = if (shellSession != null && !state.isLoadingMessages &&
         state.connection == ConnectionState.CONNECTED && state.setupStep == SetupStep.NONE
-    ) runningActivityLabel(shells.count { it.status == "running" }, runningSubagents.size) else null
+    ) runningActivityLabel(runningShellCount, runningSubagentIds.size)
+        ?: completedActivityLabel(completedShellCount, completedSubagentCount) else null
     val typography = MaterialTheme.typography
     val titleHeight = with(density) {
         maxOf(42.dp, typography.titleMedium.lineHeight.toDp() + typography.labelSmall.lineHeight.toDp())
@@ -1013,7 +1019,7 @@ fun ChatScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (activityLabel != null) {
-                    ActivitySubtitle(activityLabel)
+                    ActivitySubtitle(activityLabel, live = activityLive)
                 } else if (parentSessionId != null) {
                     Text(
                         text = "Subagent",
@@ -1120,7 +1126,7 @@ fun ChatScreen(
                         else -> {
                             val visibleMessages = remember(state.messages, revertCutoffIdx, childSubagents, shells) {
                                 val sliced = if (revertCutoffIdx >= 0) state.messages.subList(0, revertCutoffIdx) else state.messages
-                                sliced.filterNot { msg ->
+                                sliced.mapNotNull { hideSubagentToolActivity(it) }.filterNot { msg ->
                                     msg.isInjectedInstruction || when (msg.type) {
                                         "background_shell" -> true
                                         "shell" -> msg.shellId != null && shells.any { it.shellId == msg.shellId }
@@ -1854,14 +1860,9 @@ fun ChatScreen(
                             // Claude-style Live Activity Bottom Sheet (0px chat reflow on open/close)
                             val openSheetKey = activeActivitySheetKey
                             if (openSheetKey != null) {
-                                // Keep output accessible if a shell finishes while this sheet is open.
-                                val priorShells = remember(server, shellSession, openSheetKey) {
-                                    if (openSheetKey == SESSION_ACTIVITY) shells.filter { it.status != "running" }
-                                        .mapTo(mutableSetOf()) { it.shellId } else emptySet()
-                                }
-                                val resolvedSheetData = remember(openSheetKey, chatRows, shells, runningSubagents, priorShells) {
+                                val resolvedSheetData = remember(openSheetKey, chatRows, shells, childSubagents, runningSubagentIds) {
                                     if (openSheetKey == SESSION_ACTIVITY) {
-                                        sessionActivitySteps(shells.filterNot { it.shellId in priorShells }, runningSubagents) to false
+                                        sessionActivitySteps(shells, childSubagents, runningSubagentIds) to false
                                     } else chatRows.firstNotNullOfOrNull { r ->
                                         when (r) {
                                             is ChatListRow.AssistantSteps ->
@@ -1901,6 +1902,9 @@ fun ChatScreen(
                                             }
                                             vm.openSessionById(subId)
                                         },
+                                        sectionFor = if (openSheetKey == SESSION_ACTIVITY) {
+                                            { step: ChatPart -> sessionActivitySection(step) }
+                                        } else null,
                                     )
                                 } else {
                                     LaunchedEffect(openSheetKey) {
@@ -3537,17 +3541,20 @@ fun ChatScreen(
                             vm.submitInput("/compact")
                         },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primary,
-                            contentColor = colors.onPrimary,
+                            containerColor = colors.secondary,
+                            contentColor = colors.onSecondary,
                         ),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = CircleShape,
                     ) {
                         Text("Compact")
                     }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showContextInfoDialog = false }) {
+                TextButton(
+                    onClick = { showContextInfoDialog = false },
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.secondary),
+                ) {
                     Text("Close")
                 }
             },
@@ -4593,19 +4600,9 @@ private fun InlineStepGroupRow(
     }
 }
 
-internal fun isHiddenBackgroundResult(text: String, childSubagents: List<SessionInfo>): Boolean {
-    val t = text.trimStart()
-    if (!t.startsWith("<background-result")) return false
-    if (parseShellNotice(t) != null) return true
-    val attrId = Regex("""(?:session_id|sessionId|id)="([^"]+)"""").find(t)?.groupValues?.getOrNull(1)
-    val sesId = Regex("""\bses_[A-Za-z0-9_-]+""").find(t)?.value
-    val matchedSub = childSubagents.any { sub ->
-        (!attrId.isNullOrBlank() && sub.id == attrId) ||
-            (!sesId.isNullOrBlank() && sub.id == sesId) ||
-            (sub.title?.trim().orEmpty().let { title -> title.length >= 3 && t.contains(title, ignoreCase = true) })
-    }
-    return !matchedSub
-}
+@Suppress("UNUSED_PARAMETER")
+internal fun isHiddenBackgroundResult(text: String, childSubagents: List<SessionInfo>): Boolean =
+    text.trimStart().startsWith("<background-result")
 
 @Composable
 private fun ShellOutputCard(
