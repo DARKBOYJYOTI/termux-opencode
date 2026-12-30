@@ -56,7 +56,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.input.pointer.pointerInput
@@ -91,17 +90,13 @@ import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.EditorSearcher
 import io.github.rosemoe.sora.widget.SelectionMovement
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Visibility
-import com.darkboyjyoti.opencode.ui.components.MarkdownText
 import io.github.rosemoe.sora.lang.diagnostic.DiagnosticRegion
 import io.github.rosemoe.sora.lang.diagnostic.DiagnosticsContainer
 import kotlinx.coroutines.Dispatchers
@@ -136,24 +131,6 @@ internal fun shortenHomePath(path: String): String {
         }
     }
 }
-
-private val CODING_SYMBOLS = listOf(
-    "{" to "{",
-    "}" to "}",
-    "(" to "(",
-    ")" to ")",
-    "[" to "[",
-    "]" to "]",
-    "<" to "<",
-    ">" to ">",
-    "=" to "=",
-    "\"" to "\"",
-    "'" to "'",
-    ";" to ";",
-    ":" to ":",
-    "/" to "/",
-    "\\" to "\\",
-)
 
 // ── Lightweight Universal Syntax Highlighter for Sora Editor ────────────────
 

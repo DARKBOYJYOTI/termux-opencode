@@ -199,22 +199,6 @@ internal fun computeAutoFollowAction(info: LazyListLayoutInfo): Int {
     }
 }
 
-internal fun lazyListAtContentEnd(info: LazyListLayoutInfo): Boolean {
-    val total = info.totalItemsCount
-    if (total <= 0) return true
-    val last = info.visibleItemsInfo.firstOrNull { it.index == total - 1 } ?: return false
-    val contentEnd = info.viewportEndOffset - info.afterContentPadding
-    return contentEndReached(last.offset + last.size, contentEnd)
-}
-
-internal fun computeEndFollowAction(info: LazyListLayoutInfo): Int {
-    val total = info.totalItemsCount
-    if (total <= 0) return 0
-    val last = info.visibleItemsInfo.firstOrNull { it.index == total - 1 } ?: return -1
-    val contentEnd = info.viewportEndOffset - info.afterContentPadding
-    return ((last.offset + last.size) - contentEnd).coerceAtLeast(0)
-}
-
 // Zero-jitter bottom scroll targeting the 1.dp chat_bottom_anchor (index = total - 2),
 // stopping cleanly at the end of real message content (never scrolling into empty canvas space).
 internal suspend fun scrollToAbsoluteBottom(

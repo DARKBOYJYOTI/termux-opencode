@@ -127,12 +127,8 @@ class ConversationOutlineTest {
         assertFalse(shouldAutoLoadOlderOutline("", true, false, false, true, -1, 0))
     }
 
-    @Test fun outlineShowsScrollHintOnlyWhenOlderContextMayLoad() {
+    @Test fun outlineKeepsScrollHintText() {
         assertEquals("Scroll down to load older context", OUTLINE_OLDER_CONTEXT_HINT)
-        assertTrue(shouldShowOutlineOlderHint("", true, false))
-        assertFalse(shouldShowOutlineOlderHint("", false, false))
-        assertFalse(shouldShowOutlineOlderHint("", true, true))
-        assertFalse(shouldShowOutlineOlderHint("needle", true, false))
     }
 
     @Test fun mergedAssistantOutlineTargetResolvesToGroupStart() {

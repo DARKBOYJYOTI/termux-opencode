@@ -27,7 +27,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,10 +39,8 @@ import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -81,9 +78,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -99,7 +94,6 @@ import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
@@ -121,13 +115,11 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Menu
@@ -135,7 +127,6 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
@@ -147,7 +138,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -189,9 +179,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -213,12 +201,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.darkboyjyoti.opencode.data.BackgroundShell
 import com.darkboyjyoti.opencode.data.liveRunningShellsForChat
 import com.darkboyjyoti.opencode.data.ChatMessage
-import com.darkboyjyoti.opencode.data.parseShellNotice
 import com.darkboyjyoti.opencode.data.sessionShells
 import com.darkboyjyoti.opencode.data.ChatPart
 import com.darkboyjyoti.opencode.data.HeroGreeting
@@ -232,9 +218,7 @@ import com.darkboyjyoti.opencode.ui.AppUiState
 import com.darkboyjyoti.opencode.ui.ConnectionState
 import com.darkboyjyoti.opencode.ui.MainViewModel
 import com.darkboyjyoti.opencode.ui.SetupStep
-import com.darkboyjyoti.opencode.ui.components.DiffViewMode
 import com.darkboyjyoti.opencode.ui.components.MarkdownText
-import com.darkboyjyoti.opencode.ui.components.OpenCodeDiffView
 import com.darkboyjyoti.opencode.ui.components.VoiceInputController
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
 import com.darkboyjyoti.opencode.ui.theme.agentAccentColor
@@ -726,7 +710,6 @@ fun ChatScreen(
     var activeTurnUserOrdinal by remember { mutableIntStateOf(-1) }
     val activeTurnItemHeights = remember { mutableStateMapOf<String, Int>() }
     var lastKnownActiveTurnHeightPx by remember { mutableIntStateOf(0) }
-    var activeTurnTypingHeightPx by remember { mutableIntStateOf(0) }
     val shellSession = state.currentSession?.id
     val server = state.settings.activeServerId
     var activeActivitySheetKey by remember(server, shellSession) { mutableStateOf<String?>(null) }
@@ -770,13 +753,11 @@ fun ChatScreen(
             activeTurnUserOrdinal = -1
             activeTurnItemHeights.clear()
             lastKnownActiveTurnHeightPx = 0
-            activeTurnTypingHeightPx = 0
         } else if (curSidForTurn != null && activeTurnSessionId != null && curSidForTurn != activeTurnSessionId) {
             activeTurnSessionId = curSidForTurn
             activeTurnUserOrdinal = -1
             activeTurnItemHeights.clear()
             lastKnownActiveTurnHeightPx = 0
-            activeTurnTypingHeightPx = 0
         } else if (curSidForTurn != null && activeTurnSessionId == null) {
             activeTurnSessionId = curSidForTurn
         }
@@ -1204,20 +1185,13 @@ fun ChatScreen(
                             )
                         }
                         else -> {
-                            val visibleMessages = remember(state.messages, revertCutoffIdx, childSubagents, shells) {
+                            val visibleMessages = remember(state.messages, revertCutoffIdx, shells) {
                                 val sliced = if (revertCutoffIdx >= 0) state.messages.subList(0, revertCutoffIdx) else state.messages
                                 sliced.mapNotNull { hideSubagentToolActivity(it) }.filterNot { msg ->
                                     msg.isInjectedInstruction || when (msg.type) {
                                         "background_shell" -> false
                                         "shell" -> msg.shellId != null && shells.any { it.shellId == msg.shellId }
-                                        "user" -> {
-                                            val t = msg.text.trimStart()
-                                            if (t.startsWith("The server restarted while you were working")) {
-                                                true
-                                            } else if (t.startsWith("<background-result")) {
-                                                isHiddenBackgroundResult(t, childSubagents)
-                                            } else false
-                                        }
+                                        "user" -> msg.text.trimStart().startsWith("The server restarted while you were working")
                                         "assistant" -> false
                                         else -> {
                                             val effectiveText = msg.warningText?.takeIf { it.isNotBlank() } ?: msg.text
@@ -1257,8 +1231,6 @@ fun ChatScreen(
                                     isCurrentSessionBusy = state.isCurrentSessionBusy,
                                 )
                             }
-                            val showTypingIndicator = false
-
                             // Preserve stable LazyColumn item keys across optimistic/synthetic ID transitions:
                             // - local_<ts> user message -> persisted server msg_xxx
                             // - active_assistant_turn -> persisted server assistant msg_xxx
@@ -1350,7 +1322,7 @@ fun ChatScreen(
                                 }.first { it }
                                 if (manualControl) return@LaunchedEffect
                                 val saved = vm.sessionScrollPosition(draftKey)
-                                val target = saved?.resolve(latestChatRowsForOutline.map { it.key })
+                                val target = saved?.takeIf { !it.bottom }?.resolve(latestChatRowsForOutline.map { it.key })
                                 if (target != null) {
                                     listState.scrollToItem(target.first, target.second)
                                 } else {
@@ -1407,7 +1379,6 @@ fun ChatScreen(
                             val activeTurnRealHeightPx by remember(
                                 activeTurnUserIndex,
                                 chatRows,
-                                showTypingIndicator,
                             ) {
                                 derivedStateOf {
                                     if (activeTurnUserIndex < 0 || activeTurnUserIndex >= chatRows.size) return@derivedStateOf 0
@@ -1417,10 +1388,6 @@ fun ChatScreen(
                                         val key = chatRows[i].key
                                         val h = visibleSizesByKey[key] ?: activeTurnItemHeights[key] ?: 0
                                         if (h > 0) sum += h
-                                    }
-                                    if (showTypingIndicator) {
-                                        val th = visibleSizesByKey["typing_indicator"] ?: activeTurnTypingHeightPx
-                                        if (th > 0) sum += th
                                     }
                                     sum
                                 }
@@ -1458,7 +1425,6 @@ fun ChatScreen(
                                     val targetOrdinal = rowsNow[targetRowIdx].userOrdinal
                                     activeTurnItemHeights.clear()
                                     lastKnownActiveTurnHeightPx = 0
-                                    activeTurnTypingHeightPx = 0
                                     activeTurnUserOrdinal = targetOrdinal
                                     withFrameNanos { }
                                     var elapsedMs = 0L
@@ -1744,13 +1710,6 @@ fun ChatScreen(
                                                     showReasoning = state.settings.showReasoning,
                                                     contextLimit = state.activeContextLimit,
                                                     models = state.models,
-                                                    childSubagents = childSubagents,
-                                                    shells = shells,
-                                                    onOpenSubagent = { sub ->
-                                                        saveReadingPosition()
-                                                        vm.selectSession(sub)
-                                                    },
-                                                    onOpenShell = { shell -> selectedShellForDetail = shell },
                                                     onHeaderCollapsed = null,
                                                     expandedGroupKey = null,
                                                     onToggleGroup = { gKey ->
@@ -1905,22 +1864,6 @@ fun ChatScreen(
                                                     Text("Commit", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                                                 }
                                             }
-                                        }
-                                    }
-                                }
-                                if (showTypingIndicator) {
-                                    item(key = "typing_indicator", contentType = "typing_indicator") {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(top = CHAT_LIST_ITEM_SPACING)
-                                                .onSizeChanged { sz ->
-                                                    if (activeTurnTypingHeightPx != sz.height) {
-                                                        activeTurnTypingHeightPx = sz.height
-                                                    }
-                                                },
-                                        ) {
-                                            TypingIndicatorRow(agent = liveAgent, modelId = state.resolvedModelLabel)
                                         }
                                     }
                                 }
@@ -4168,6 +4111,13 @@ private fun ConversationOutlineDialog(
                             )
                         }
                     } else {
+                        val loadingOlder = isLoadingOlderMessages || isLoadingFullHistory
+                        var showOutlineSpinner by remember { mutableStateOf(false) }
+                        LaunchedEffect(loadingOlder) {
+                            if (loadingOlder) delay(160)
+                            showOutlineSpinner = loadingOlder
+                        }
+                        val showListLoading = outlineListLoadingVisible(trimmedQuery, loadingOlder, showOutlineSpinner)
                         Column(
                             modifier = Modifier.fillMaxWidth().weight(1f),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -4186,17 +4136,32 @@ private fun ConversationOutlineDialog(
                                             onClick = { onSelect(item.messageId) },
                                         )
                                     }
+                                    if (showListLoading) {
+                                        item(key = "outline_loading_footer", contentType = "outline_loading") {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = colors.primary,
+                                                )
+                                                Text(
+                                                    text = "Loading…",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = colors.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            if (outlineFooterVisible(trimmedQuery, hasMoreMessages, isLoadingOlderMessages || isLoadingFullHistory)) {
-                                var showProgress by remember { mutableStateOf(false) }
-                                val loading = isLoadingOlderMessages || isLoadingFullHistory
-                                LaunchedEffect(loading) {
-                                    if (loading) delay(160)
-                                    showProgress = loading
-                                }
-                                val busy = loading && showProgress
-                                val retry = olderPageFailed && !loading
+                            if (outlineFooterVisible(trimmedQuery, hasMoreMessages, loadingOlder)) {
+                                val retry = olderPageFailed && !loadingOlder
                                 val shortList = !outlineListState.canScrollForward && !outlineListState.canScrollBackward
                                 Row(
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp)
@@ -4206,17 +4171,13 @@ private fun ConversationOutlineDialog(
                                 ) {
                                     Icon(Icons.Rounded.Info, "Older context help", tint = colors.onSurfaceVariant,
                                         modifier = Modifier.size(14.dp))
-                                    if (busy) CircularProgressIndicator(
-                                        modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = colors.primary,
-                                    )
                                     Text(
                                         text = when {
-                                            busy -> "Loading older messages…"
                                             retry -> "Could not load messages. Retry"
                                             shortList -> "Load older messages"
                                             else -> OUTLINE_OLDER_CONTEXT_HINT
                                         },
-                                        modifier = if ((retry || shortList) && !loading)
+                                        modifier = if ((retry || shortList) && !loadingOlder)
                                             Modifier.clickable { onLoadOlderMessages() }.padding(vertical = 5.dp)
                                         else Modifier,
                                         maxLines = 1,
@@ -4729,51 +4690,6 @@ private fun AnimatedStopButton(onClick: () -> Unit) {
                 modifier = Modifier.size(18.dp),
             )
         }
-    }
-}
-
-@Composable
-private fun TypingIndicatorRow(
-    agent: String,
-    modelId: String?,
-) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 2.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(agentAccentColor(agent))
-        )
-        Text(
-            text = agent,
-            style = MaterialTheme.typography.labelSmall,
-            color = agentAccentColor(agent),
-            fontWeight = FontWeight.SemiBold,
-        )
-        modelId?.let {
-            Text(
-                text = "· $it",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-        }
-        Spacer(Modifier.width(4.dp))
-        ClaudeWaveDots(
-            color = agentAccentColor(agent),
-            dotSize = 4.dp,
-            spacing = 2.5.dp,
-            travelDistance = 2.5.dp,
-        )
     }
 }
 
@@ -5390,9 +5306,6 @@ private fun InlineStepGroupRow(
     }
 }
 
-@Suppress("UNUSED_PARAMETER")
-internal fun isHiddenBackgroundResult(text: String, childSubagents: List<SessionInfo>): Boolean = false
-
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun BackgroundPillGroup(
@@ -5568,10 +5481,6 @@ private fun MessageItem(
     showReasoning: Boolean,
     contextLimit: Int = 200_000,
     models: List<com.darkboyjyoti.opencode.data.ModelInfo> = emptyList(),
-    childSubagents: List<com.darkboyjyoti.opencode.data.SessionInfo> = emptyList(),
-    shells: List<BackgroundShell> = emptyList(),
-    onOpenSubagent: (com.darkboyjyoti.opencode.data.SessionInfo) -> Unit = {},
-    onOpenShell: (BackgroundShell) -> Unit = {},
     expandedGroupKey: String? = null,
     onToggleGroup: (String) -> Unit = {},
     expandedStepItemKey: String? = null,
@@ -5682,43 +5591,9 @@ private fun MessageItem(
                 }
             }
         }
-        "background_shell" -> {
-            val shell = msg.backgroundShell
-            if (shell != null) {
-                AnimatedBackgroundResultPill(
-                    pill = backgroundShellPill(shell),
-                    icon = Icons.Rounded.Terminal,
-                    tint = EmeraldOk,
-                    onClick = { onOpenShell(shell) },
-                    clickLabel = "Open shell output",
-                )
-            }
-        }
         "user" -> {
             val trimmedUserText = msg.text.trim()
-            val isInternalBgResult = trimmedUserText.startsWith("<background-result")
             val isServerRestartResume = trimmedUserText.startsWith("The server restarted while you were working")
-            if (isInternalBgResult) {
-                val pill = parseBackgroundResultPill(trimmedUserText, childSubagents)
-                if (pill != null) {
-                    val sub = pill.targetSubagentId?.let { id -> childSubagents.firstOrNull { it.id == id } }
-                    val shell = pill.shellId?.let { id -> shells.firstOrNull { it.shellId == id } }
-                        ?: if (pill.shellId != null) parseShellNotice(trimmedUserText) else null
-                    val click = when {
-                        sub != null -> { { onOpenSubagent(sub) } }
-                        shell != null -> { { onOpenShell(shell) } }
-                        else -> null
-                    }
-                    AnimatedBackgroundResultPill(
-                        pill = pill,
-                        icon = if (pill.targetSubagentId != null) Icons.Rounded.AutoAwesome else Icons.Rounded.Terminal,
-                        tint = if (pill.targetSubagentId != null) VioletSkill else EmeraldOk,
-                        onClick = click,
-                        clickLabel = if (pill.targetSubagentId != null) "Open subagent" else "Open shell output",
-                    )
-                    return
-                }
-            }
             if (isServerRestartResume) {
                 AnimatedBackgroundResultPill(
                     pill = BackgroundResultPill("Server restarted · resumed", stateTag = "resumed"),
@@ -6447,14 +6322,15 @@ internal fun buildChatListRows(
         while (!usedRowKeys.add("${base}_$n")) n++
         return "${base}_$n"
     }
-    var group = ArrayList<BackgroundResultPill>()
+    var group: ArrayList<BackgroundResultPill>? = null
     fun appendPills(key: String, pills: List<BackgroundResultPill>) {
         if (pills.isEmpty()) return
-        if (out.lastOrNull() !is ChatListRow.Pills) {
-            group = ArrayList()
-            out.add(ChatListRow.Pills(claimRowKey(key), group, if (out.isEmpty()) 0.dp else 6.dp))
+        val existing = if (out.lastOrNull() is ChatListRow.Pills) group else null
+        val target = existing ?: ArrayList<BackgroundResultPill>().also {
+            group = it
+            out.add(ChatListRow.Pills(claimRowKey(key), it, if (out.isEmpty()) 0.dp else 6.dp))
         }
-        group.addAll(pills)
+        target.addAll(pills)
     }
     var userOrd = 0
     displayMessages.forEachIndexed { msgIdx, msg ->

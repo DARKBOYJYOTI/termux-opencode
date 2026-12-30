@@ -161,11 +161,6 @@ class BackgroundShellResultTest {
         assertEquals(listOf("*/*"), localFilePickerMimeTypes().toList())
     }
 
-    @Test fun shellResultRemainsAvailableAsInChatPill() {
-        val text = """<background-result kind="shell" id="sh_1" state="completed" command="echo hi">hi</background-result>"""
-        assertFalse(isHiddenBackgroundResult(text, emptyList()))
-    }
-
     @Test fun preservesRedirectionAndEmbeddedClosingTags() {
         val parsed = parseShellNotice(
             """<background-result kind="shell" id="sh_1" state="completed" command="echo hi > log">a </background-result> b</background-result>"""
@@ -182,14 +177,11 @@ class BackgroundShellResultTest {
         assertEquals("hi done", parsed?.output)
     }
 
-    @Test fun subagentBackgroundResultsRenderAsPillsInChat() {
+    @Test fun subagentBackgroundResultsParseAsPillsAndNormalTextStaysNull() {
         val text = """<background-result kind="subagent" id="ses_abc" state="completed">done</background-result>"""
-        assertFalse(isHiddenBackgroundResult(text, listOf(SessionInfo(id = "ses_abc"))))
-        assertFalse(isHiddenBackgroundResult(text, listOf(SessionInfo(id = "ses_other"))))
-    }
-
-    @Test fun normalUserTextIsNotHiddenByBackgroundHelper() {
-        assertFalse(isHiddenBackgroundResult("hello", emptyList()))
+        assertEquals("ses_abc", parseBackgroundResultPill(text, listOf(SessionInfo(id = "ses_abc")))?.targetSubagentId)
+        assertEquals("ses_abc", parseBackgroundResultPill(text, listOf(SessionInfo(id = "ses_other")))?.targetSubagentId)
+        assertEquals(null, parseBackgroundResultPill("hello", emptyList()))
     }
 
     @Test fun subagentToolCallsAreHiddenButNormalToolsRemain() {

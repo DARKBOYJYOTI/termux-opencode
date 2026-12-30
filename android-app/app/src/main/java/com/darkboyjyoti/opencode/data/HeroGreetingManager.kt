@@ -151,14 +151,6 @@ object HeroGreetingManager {
         "using", "trying", "looking", "based", "living",
     )
 
-    private val userMdExplicitNameRegex = Regex(
-        pattern = """(?im)^\s*[-*•]?\s*(?:full\s+|display\s+|preferred\s+)?(?:name|nickname|call\s+me)\s*[:=-]\s*([^\n,;(|]+)""",
-    )
-
-    private val userMdIntroNameRegex = Regex(
-        pattern = """(?i)\b(?:my\s+name\s+is|call\s+me|i['’]?m|i\s+am)\s+([A-Za-z][A-Za-z0-9._'-]{1,22})\b""",
-    )
-
     /**
      * Privacy-safe automatic user name detection (zero hardcoding, zero Android permissions):
      * 1. Explicit Settings Display Name override
@@ -168,16 +160,6 @@ object HeroGreetingManager {
         sanitizeName(settingsDisplayName)?.let { return it }
 
         extractNameFromGitConfig(context)?.let { return it }
-        return null
-    }
-
-    private fun extractNameFromUserMd(content: String): String? {
-        userMdExplicitNameRegex.find(content)?.groupValues?.getOrNull(1)?.let { raw ->
-            sanitizeName(raw)?.let { return it }
-        }
-        userMdIntroNameRegex.find(content)?.groupValues?.getOrNull(1)?.let { raw ->
-            sanitizeName(raw)?.let { return it }
-        }
         return null
     }
 

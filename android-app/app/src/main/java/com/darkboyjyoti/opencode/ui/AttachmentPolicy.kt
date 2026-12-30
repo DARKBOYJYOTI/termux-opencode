@@ -1,20 +1,6 @@
 package com.darkboyjyoti.opencode.ui
 
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
 import java.net.URI
-
-internal fun InputStream.readAttachmentBytes(limit: Int): ByteArray {
-    val out = ByteArrayOutputStream()
-    val buffer = ByteArray(8192)
-    while (true) {
-        val n = read(buffer, 0, minOf(buffer.size, limit - out.size() + 1))
-        if (n < 0) break
-        require(n > 0 && n <= limit - out.size()) { "File exceeds ${limit / 1024 / 1024} MB limit" }
-        out.write(buffer, 0, n)
-    }
-    return out.toByteArray()
-}
 
 internal fun serverFileUri(directory: String, path: String): String {
     val raw = path.trim()
