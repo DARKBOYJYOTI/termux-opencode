@@ -119,9 +119,10 @@ class BackgroundShellResultTest {
             ChatMessage("m4", "assistant", parts = listOf(ChatPart.Text("Ship it"))),
         )
         val outline = buildConversationOutline(messages)
-        assertEquals(listOf("First question", "Plan", "Ship it"), outline.map { it.title })
-        assertEquals(listOf("m1", "m2", "m4"), outline.map { it.messageId })
-        assertTrue(outline.first().isUser)
+        assertEquals(listOf("Ship it", "Plan", "First question"), outline.map { it.title })
+        assertEquals(listOf("m4", "m2", "m1"), outline.map { it.messageId })
+        assertFalse(outline.first().isUser)
+        assertTrue(outline.last().isUser)
     }
 
     @Test fun shareTranscriptContainsVisibleConversationOnly() {
