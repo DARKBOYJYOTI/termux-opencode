@@ -1171,6 +1171,15 @@ fun SessionDrawerRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (pinned) {
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.Outlined.PushPin,
+                    contentDescription = "Pinned",
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.8f),
+                    modifier = Modifier.size(13.dp),
+                )
+            }
             if (active) {
                 Spacer(Modifier.width(8.dp))
                 ClaudeWaveDots(

@@ -53,6 +53,22 @@ import com.darkboyjyoti.opencode.ui.AppScreen
 import com.darkboyjyoti.opencode.ui.AppUiState
 import com.darkboyjyoti.opencode.ui.MainViewModel
 
+internal fun groupSessionsByFolder(
+    sessions: List<SessionInfo>,
+    folderLabel: (SessionInfo) -> Pair<String, String?>,
+    activeDirNorm: String,
+): List<Pair<Pair<String, String?>, List<SessionInfo>>> =
+    sessions.groupBy(folderLabel)
+        .toList()
+        .sortedWith(
+            compareByDescending<Pair<Pair<String, String?>, List<SessionInfo>>> { (key, _) ->
+                val normDir = key.second?.trim()?.trimEnd('/', '\\')?.lowercase().orEmpty()
+                activeDirNorm.isNotBlank() && normDir == activeDirNorm
+            }.thenByDescending { (_, list) ->
+                list.maxOfOrNull { it.time.updated } ?: 0.0
+            }
+        )
+
 @Composable
 fun SessionsScreen(
     state: AppUiState,
@@ -110,19 +126,12 @@ fun SessionsScreen(
                 (fDir?.contains(effectiveSearchQuery, ignoreCase = true) == true)
         }
     }
-    val pinnedList = remember(filtered, pinnedIds) { buildSessionTree(filtered.filter { it.id in pinnedIds }) }
-    val groupedFolders = remember(filtered, pinnedIds, projectById, activeDirNorm) {
-        filtered.filter { it.id !in pinnedIds }
-            .groupBy { folderLabelFor(it) }
-            .toList()
-            .sortedWith(
-                compareByDescending<Pair<Pair<String, String?>, List<SessionInfo>>> { (key, _) ->
-                    val normDir = key.second?.trim()?.trimEnd('/', '\\')?.lowercase().orEmpty()
-                    activeDirNorm.isNotBlank() && normDir == activeDirNorm
-                }.thenByDescending { (_, list) ->
-                    list.maxOfOrNull { it.time.updated } ?: 0.0
-                }
-            )
+    val groupedFolders = remember(filtered, projectById, activeDirNorm) {
+        groupSessionsByFolder(
+            sessions = filtered,
+            folderLabel = { folderLabelFor(it) },
+            activeDirNorm = activeDirNorm,
+        )
     }
 
     Column(
@@ -216,68 +225,6 @@ fun SessionsScreen(
                         contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (pinnedList.isNotEmpty()) {
-                            item(key = "all_hdr_pinned") {
-                                Text(
-                                    text = "Pinned (${pinnedList.size})",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.primary,
-                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp, start = 4.dp),
-                                )
-                            }
-                            items(pinnedList, key = { "all_pin_${it.session.id}" }) { node ->
-                                val session = node.session
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(IntrinsicSize.Min),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (node.depth > 0) {
-                                        TreeConnectorCanvas(
-                                            depth = node.depth,
-                                            isLastSibling = node.isLastSibling,
-                                            ancestorHasNext = node.ancestorHasNext,
-                                            lineColor = colors.onSurfaceVariant.copy(alpha = 0.35f),
-                                        )
-                                    }
-                                    Surface(
-                                        color = colors.surfaceVariant,
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .border(1.dp, colors.outline, RoundedCornerShape(14.dp)),
-                                    ) {
-                                        SessionDrawerRow(
-                                            session = session,
-                                            selected = session.id == state.currentSession?.id,
-                                            active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
-                                            pinned = true,
-                                            showChatIcon = true,
-                                            showRelativeTime = true,
-                                            showTreeLinesInsideRow = false,
-                                            menuExpanded = menuSessionId == session.id,
-                                            onSelect = { vm.selectSession(session, fromAllSessions = true) },
-                                            onLongClick = { menuSessionId = session.id },
-                                            onDismissMenu = { menuSessionId = null },
-                                            onTogglePin = {
-                                                menuSessionId = null
-                                                vm.togglePinSession(session.id)
-                                            },
-                                            onRename = {
-                                                menuSessionId = null
-                                                renameTarget = session
-                                            },
-                                            onDelete = {
-                                                menuSessionId = null
-                                                vm.deleteSession(session.id)
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
                         groupedFolders
                             .sortedByDescending { (pair, _) ->
                                 val k = (pair.second ?: pair.first).trim().trimEnd('/', '\\').lowercase()
@@ -427,7 +374,7 @@ fun SessionsScreen(
                                                         session = session,
                                                         selected = session.id == state.currentSession?.id,
                                                         active = (session.id in state.activeSessionIds) || (session.id == state.currentSession?.id && state.isCurrentSessionBusy),
-                                                        pinned = false,
+                                                        pinned = session.id in pinnedIds,
                                                         showChatIcon = true,
                                                         showRelativeTime = true,
                                                         showTreeLinesInsideRow = false,
