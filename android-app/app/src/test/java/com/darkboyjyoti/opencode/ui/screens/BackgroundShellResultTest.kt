@@ -4,6 +4,7 @@ import com.darkboyjyoti.opencode.data.SessionInfo
 import com.darkboyjyoti.opencode.data.SessionTime
 import com.darkboyjyoti.opencode.data.BackgroundShell
 import com.darkboyjyoti.opencode.data.ChatMessage
+import com.darkboyjyoti.opencode.data.ChatPart
 import com.darkboyjyoti.opencode.data.parseShellJob
 import com.darkboyjyoti.opencode.data.parseShellNotice
 import com.darkboyjyoti.opencode.data.sessionShells
@@ -15,6 +16,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackgroundShellResultTest {
+    @Test fun idleChatDoesNotRestartAnUnfinishedToolTimer() {
+        val tool = ChatPart.ToolCall("call", "shell", "running")
+        val message = ChatMessage("m", "assistant", parts = listOf(tool))
+        fun displayed(busy: Boolean) = mergeDisplayMessagesWithLiveStream(
+            listOf(message), false, false, "build", null, "", "", busy,
+        ).single().parts.single() as ChatPart.ToolCall
+        assertEquals("running", displayed(true).status)
+        assertEquals("unknown", displayed(false).status)
+        assertEquals("running", tool.status)
+    }
+
+    @Test fun storedRunningShellNeedsLiveConfirmation() {
+        val saved = ChatMessage("m", "shell", shellId = "sh_1", shellStatus = "running", isBackgroundShell = true)
+        assertEquals("unknown", sessionShells(listOf(saved), emptyList()).single().status)
+        val active = BackgroundShell("sh_1", "build", "running", jobId = "job_1")
+        assertEquals("running", sessionShells(listOf(saved), listOf(active)).single().status)
+    }
+
     @Test fun sessionActivityPreservesShellOutputAndChildNavigationInTimeOrder() {
         val shell = BackgroundShell("sh_1", "echo ok", "completed", started = 20, output = "ok")
         val child = SessionInfo("ses_1", title = "Review", time = SessionTime(created = 10.0))
