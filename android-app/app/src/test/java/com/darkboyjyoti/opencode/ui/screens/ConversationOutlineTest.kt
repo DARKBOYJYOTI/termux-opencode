@@ -4,6 +4,7 @@ import com.darkboyjyoti.opencode.data.ChatMessage
 import com.darkboyjyoti.opencode.data.ChatPart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -18,10 +19,13 @@ class ConversationOutlineTest {
         val defaultOutline = buildConversationOutline(messages)
         assertEquals(listOf("Latest question", "Latest answer"), defaultOutline.map { it.title })
         assertEquals(listOf("m3", "m4"), defaultOutline.map { it.messageId })
+        assertEquals(0, conversationOutlineInitialIndex(defaultOutline))
 
         val fullOutline = buildConversationOutline(messages, includeEarlier = true)
         assertEquals(listOf("Earlier question", "Latest question", "Latest answer"), fullOutline.map { it.title })
         assertEquals(listOf("m1", "m3", "m4"), fullOutline.map { it.messageId })
+        assertEquals(listOf(true, false, false), fullOutline.map { it.isEarlier })
+        assertEquals(1, conversationOutlineInitialIndex(fullOutline))
         assertTrue(hasEarlierConversationOutline(messages))
     }
 
@@ -34,15 +38,21 @@ class ConversationOutlineTest {
             ChatMessage("m5", "assistant", parts = listOf(ChatPart.Text("Final answer"))),
         )
         assertEquals(listOf("Final answer"), buildConversationOutline(messages).map { it.title })
+        val full = buildConversationOutline(messages, includeEarlier = true)
         assertEquals(
             listOf("First question", "Second question", "Final answer"),
-            buildConversationOutline(messages, includeEarlier = true).map { it.title },
+            full.map { it.title },
         )
+        assertEquals(listOf(true, true, false), full.map { it.isEarlier })
+        assertEquals(2, conversationOutlineInitialIndex(full))
     }
 
-    @Test fun outlineWithoutCompactionOrOlderMessagesHasNoEarlierToggle() {
+    @Test fun outlineWithoutCompactionOrOlderMessagesHasNoEarlierItems() {
         val plain = listOf(ChatMessage("m1", "user", text = "Hello"))
-        assertEquals(listOf("Hello"), buildConversationOutline(plain).map { it.title })
+        val full = buildConversationOutline(plain, includeEarlier = true)
+        assertEquals(listOf("Hello"), full.map { it.title })
+        assertFalse(full.any { it.isEarlier })
+        assertEquals(0, conversationOutlineInitialIndex(full))
         assertFalse(hasEarlierConversationOutline(plain))
         assertFalse(hasEarlierConversationOutline(listOf(ChatMessage("m2", "compaction", text = "Compacted"))))
     }
@@ -60,5 +70,74 @@ class ConversationOutlineTest {
         assertEquals(listOf("m2"), filterConversationOutline(outline, "needle").map { it.messageId })
         assertEquals(listOf("m3"), filterConversationOutline(outline, "deploy").map { it.messageId })
         assertTrue(filterConversationOutline(outline, "missing").isEmpty())
+    }
+
+    @Test fun outlineSearchSplitsCurrentContextAndEarlierNewestFirst() {
+        val messages = listOf(
+            ChatMessage("e1", "user", text = "Earlier needle oldest"),
+            ChatMessage("e2", "user", text = "Earlier needle newer"),
+            ChatMessage("compaction", "compaction", text = "Context compacted"),
+            ChatMessage("c1", "user", text = "Needle current oldest"),
+            ChatMessage("c2", "assistant", parts = listOf(ChatPart.Text("Summary line\nneedle in body"))),
+            ChatMessage("c3", "assistant", parts = listOf(ChatPart.Text("## Needle current newest"))),
+        )
+        val full = buildConversationOutline(messages, includeEarlier = true)
+        val sections = searchConversationOutline(full, "NEEDLE")
+        assertEquals(listOf("Current context", "Earlier"), sections.map { it.title })
+        assertEquals(listOf("c3", "c2", "c1"), sections[0].items.map { it.messageId })
+        assertEquals(listOf("e2", "e1"), sections[1].items.map { it.messageId })
+        assertTrue(searchConversationOutline(full, "   ").isEmpty())
+        assertTrue(searchConversationOutline(full, "missing").isEmpty())
+    }
+
+    @Test fun outlineSearchSnippetShowsMatchContextWithoutDuplicatingTitle() {
+        val body = "Summary line\n" + "x".repeat(120) + " hidden needle phrase"
+        val messages = listOf(
+            ChatMessage("m1", "user", text = "Needle short prompt"),
+            ChatMessage("m2", "assistant", parts = listOf(ChatPart.Text(body))),
+        )
+        val outline = buildConversationOutline(messages)
+        val shortItem = outline.first { it.messageId == "m1" }
+        val bodyItem = outline.first { it.messageId == "m2" }
+        assertNull(conversationOutlineSearchSnippet(shortItem, "needle"))
+        val snippet = conversationOutlineSearchSnippet(bodyItem, "needle", maxLength = 64)
+        assertTrue(snippet != null && snippet.contains("needle", ignoreCase = true))
+        assertTrue(snippet!!.startsWith("…"))
+        assertTrue(snippet.endsWith("…"))
+        assertNull(conversationOutlineSearchSnippet(bodyItem, "missing"))
+    }
+
+    @Test fun outlineHighlightRangesAreCaseInsensitive() {
+        assertEquals(listOf(0..5, 7..12), outlineHighlightRanges("Needle needle", "needle"))
+        assertEquals(listOf(0..5), outlineHighlightRanges("Needle", "NeEdLe"))
+        assertTrue(outlineHighlightRanges("Needle", "   ").isEmpty())
+        assertTrue(outlineHighlightRanges("Needle", "missing").isEmpty())
+    }
+
+    @Test fun outlineAutoLoadRequiresUserScrollAtTheTop() {
+        assertFalse(shouldAutoLoadOlderOutline("", true, false, false, false, 0))
+        assertTrue(shouldAutoLoadOlderOutline("", true, false, false, true, 1))
+        assertTrue(shouldAutoLoadOlderOutline("", true, false, false, true, 2))
+        assertFalse(shouldAutoLoadOlderOutline("needle", true, false, false, true, 0))
+        assertFalse(shouldAutoLoadOlderOutline("", false, false, false, true, 0))
+        assertFalse(shouldAutoLoadOlderOutline("", true, true, false, true, 0))
+        assertFalse(shouldAutoLoadOlderOutline("", true, false, true, true, 0))
+        assertFalse(shouldAutoLoadOlderOutline("", true, false, false, true, 3))
+    }
+
+    @Test fun mergedAssistantOutlineTargetResolvesToGroupStart() {
+        val messages = listOf(
+            ChatMessage("u1", "user", text = "First"),
+            ChatMessage("a1", "assistant", parts = listOf(ChatPart.Text("Part one"))),
+            ChatMessage("a2", "assistant", parts = listOf(ChatPart.Text("Part two"))),
+            ChatMessage("u2", "user", text = "Second"),
+            ChatMessage("a3", "assistant", parts = listOf(ChatPart.Text("Final answer"))),
+        )
+        assertEquals("u1", resolveConversationOutlineTarget(messages, "u1"))
+        assertEquals("a1", resolveConversationOutlineTarget(messages, "a1"))
+        assertEquals("a1", resolveConversationOutlineTarget(messages, "a2"))
+        assertEquals("u2", resolveConversationOutlineTarget(messages, "u2"))
+        assertEquals("a3", resolveConversationOutlineTarget(messages, "a3"))
+        assertNull(resolveConversationOutlineTarget(messages, "missing"))
     }
 }
