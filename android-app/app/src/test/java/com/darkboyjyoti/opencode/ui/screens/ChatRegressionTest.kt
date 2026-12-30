@@ -9,6 +9,23 @@ import kotlinx.serialization.json.*
 import com.darkboyjyoti.opencode.data.*
 
 class ChatRegressionTest {
+    @Test fun adjacentResultsAndLiveJobsShareMeasuredRowsWithoutBecomingPrompts() {
+        val shell = BackgroundShell("sh1", "cmd", "cancelled")
+        val child = SessionInfo("ses_1", title = "Review")
+        val messages = listOf(
+            ChatMessage("a", "background_shell", backgroundShell = shell),
+            ChatMessage("b", "user", text = """<background-result kind="subagent" id="ses_1" state="completed">ok</background-result>"""),
+            ChatMessage("c", "user", text = "actual prompt"),
+            ChatMessage("d", "background_shell", backgroundShell = shell.copy(shellId = "sh2")),
+        )
+        val rows = buildChatListRows(messages, false, children = listOf(child),
+            livePills = listOf(BackgroundResultPill("subagent", "ses_2", stateTag = "running")))
+        assertEquals(3, rows.size)
+        assertEquals(listOf(-1, 0, -1), rows.map { it.userOrdinal })
+        assertEquals(listOf("bg shell", "subagent"), (rows.first() as ChatListRow.Pills).items.map { it.label })
+        assertEquals("running", (rows.last() as ChatListRow.Pills).items.last().stateTag)
+    }
+
     @Test fun dockMustBeIncludedBeforeBottomRestore() {
         assertFalse(restoreReady(355, 12, 12, 4, 4))
         assertFalse(restoreReady(0, 12, 12, 4, 4))
