@@ -5,6 +5,7 @@ import com.darkboyjyoti.opencode.data.SessionTime
 import com.darkboyjyoti.opencode.data.BackgroundShell
 import com.darkboyjyoti.opencode.data.ChatMessage
 import com.darkboyjyoti.opencode.data.ChatPart
+import com.darkboyjyoti.opencode.data.liveRunningShellsForChat
 import com.darkboyjyoti.opencode.data.parseShellJob
 import com.darkboyjyoti.opencode.data.parseShellNotice
 import com.darkboyjyoti.opencode.data.sessionShells
