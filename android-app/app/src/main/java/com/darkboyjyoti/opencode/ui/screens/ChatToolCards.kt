@@ -99,14 +99,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darkboyjyoti.opencode.data.ChatPart
 import com.darkboyjyoti.opencode.data.BackgroundShell
-import com.darkboyjyoti.opencode.data.SessionInfo
 import com.darkboyjyoti.opencode.ui.components.DiffViewMode
 import com.darkboyjyoti.opencode.ui.components.OpenCodeDiffView
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
 import com.darkboyjyoti.opencode.ui.theme.CoralError
 import com.darkboyjyoti.opencode.ui.theme.EmeraldOk
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
-import com.darkboyjyoti.opencode.ui.theme.VioletSkill
 import kotlinx.coroutines.delay
 
 @Composable
@@ -263,76 +261,6 @@ internal fun formatQuestionToolSummary(inputSummary: String): String? {
             if (isNotEmpty()) append("\n\n")
             append("Options: ")
             append(labels.joinToString(" · "))
-        }
-    }
-}
-
-@Composable
-internal fun SubagentsStrip(
-    subagents: List<SessionInfo>,
-    activeIds: Set<String>,
-    onOpenSubagent: (SessionInfo) -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.surfaceVariant)
-            .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Rounded.AutoAwesome, null, tint = VioletSkill, modifier = Modifier.size(16.dp))
-            Text(
-                text = "Subagents (${subagents.size})",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.onSurface,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-        subagents.forEach { sub ->
-            val running = sub.id in activeIds
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colors.background)
-                    .clickable { onOpenSubagent(sub) }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (running) {
-                    ClaudeWaveDots(
-                        color = EmeraldOk,
-                        dotSize = 3.8.dp,
-                        spacing = 2.2.dp,
-                        travelDistance = 2.dp,
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(EmeraldOk)
-                    )
-                }
-                Text(
-                    text = sub.title?.ifBlank { sub.agent ?: "Subagent" } ?: (sub.agent ?: "Subagent"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = if (running) "running" else "done",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (running) AmberWarn else EmeraldOk,
-                )
-            }
         }
     }
 }
@@ -757,6 +685,7 @@ internal fun ClaudeActivityBottomSheet(
     isTurnStreaming: Boolean,
     shellDetail: @Composable (BackgroundShell) -> Unit,
     onDismiss: () -> Unit,
+    openChildrenDirectly: Boolean = false,
     onOpenSubagentSession: ((String) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -998,8 +927,14 @@ internal fun ClaudeActivityBottomSheet(
                                     showTopLine = !isFirst,
                                     showBottomLine = !isLast,
                                     onClick = {
-                                        selectedStep = step
-                                        selectedStepIndex = null
+                                        val child = step.childSessionId
+                                        if (openChildrenDirectly && child != null && onOpenSubagentSession != null) {
+                                            onDismiss()
+                                            onOpenSubagentSession(child)
+                                        } else {
+                                            selectedStep = step
+                                            selectedStepIndex = null
+                                        }
                                     },
                                 )
                             }
