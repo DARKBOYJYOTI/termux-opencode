@@ -869,32 +869,25 @@ fun ChatScreen(
         },
     )
 
-    val transitionOffsetX = remember { androidx.compose.animation.core.Animatable(0f) }
-    val transitionAlpha = remember { androidx.compose.animation.core.Animatable(1f) }
-    var prevSessionNav by remember { mutableStateOf<Pair<String?, Boolean>?>(null) }
+    var prevSessionNav by remember(server) { mutableStateOf<Pair<String?, Boolean>?>(null) }
 
     val curSessionIdForNav = state.currentSession?.id
     val curIsSubagentForNav = !state.currentSession?.parentID.isNullOrBlank()
-    LaunchedEffect(curSessionIdForNav) {
+    // A cancelled transition must never leave the next session shifted or dimmed.
+    var slide by remember(server, curSessionIdForNav) { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    LaunchedEffect(server, curSessionIdForNav) {
         val prev = prevSessionNav
         prevSessionNav = curSessionIdForNav to curIsSubagentForNav
         if (prev != null && prev.first != null && curSessionIdForNav != null && prev.first != curSessionIdForNav) {
             if (prev.second != curIsSubagentForNav || curIsSubagentForNav) {
-                val shiftPx = with(density) { 36.dp.toPx() }
-                val startX = if (curIsSubagentForNav) shiftPx else -shiftPx
-                transitionOffsetX.snapTo(startX)
-                transitionAlpha.snapTo(0.45f)
-                launch {
-                    transitionOffsetX.animateTo(
+                try {
+                    androidx.compose.animation.core.animate(
+                        initialValue = if (curIsSubagentForNav) 1f else -1f,
                         targetValue = 0f,
                         animationSpec = tween(210, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-                    )
-                }
-                launch {
-                    transitionAlpha.animateTo(
-                        targetValue = 1f,
-                        animationSpec = tween(190, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-                    )
+                    ) { value, _ -> slide = value }
+                } finally {
+                    slide = 0f
                 }
             }
         }
@@ -987,8 +980,8 @@ fun ChatScreen(
                     .weight(1f)
                     .padding(horizontal = 10.dp)
                     .graphicsLayer {
-                        translationX = transitionOffsetX.value * 0.45f
-                        alpha = transitionAlpha.value
+                        translationX = slide * 36.dp.toPx() * 0.45f
+                        alpha = 1f - kotlin.math.abs(slide) * 0.55f
                     },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
@@ -1062,8 +1055,8 @@ fun ChatScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            translationX = transitionOffsetX.value
-                            alpha = transitionAlpha.value
+                            translationX = slide * 36.dp.toPx()
+                            alpha = 1f - kotlin.math.abs(slide) * 0.55f
                         },
                 ) {
                     when {
@@ -4449,7 +4442,14 @@ private fun extractReasoningHeadline(raw: String): String? {
     return if (firstSentence.length > 72) firstSentence.take(69).trimEnd() + "…" else firstSentence
 }
 
-internal fun summarizeStepGroup(steps: List<ChatPart>): Pair<String, String?> {
+// A failed attempt stays in the timeline, but it must not override a retry.
+private fun currentToolFailure(steps: List<ChatPart>): ChatPart.ToolCall? {
+    if (steps.any { it is ChatPart.ToolCall && (it.status == "running" || it.status == "streaming") }) return null
+    val latest = steps.lastOrNull { it is ChatPart.ToolCall } as? ChatPart.ToolCall
+    return latest?.takeIf { it.status == "error" }
+}
+
+internal fun summarizeStepGroup(steps: List<ChatPart>, streaming: Boolean = false): Pair<String, String?> {
     val tools = steps.filterIsInstance<ChatPart.ToolCall>()
     val runningTool = tools.lastOrNull { it.status == "running" || it.status == "streaming" }
     if (runningTool != null) {
@@ -4458,13 +4458,11 @@ internal fun summarizeStepGroup(steps: List<ChatPart>): Pair<String, String?> {
         val stepBadge = if (tools.size > 1) "· step ${tools.size}" else null
         return title to stepBadge
     }
-    val failedTools = tools.filter { it.status == "error" }
-    if (failedTools.isNotEmpty()) {
-        val lastFailed = failedTools.last()
+    val lastFailed = currentToolFailure(steps)
+    if (lastFailed != null && !streaming) {
         val preview = extractToolPreview(lastFailed.name, lastFailed.inputSummary)
         val title = if (!preview.isNullOrBlank()) "${lastFailed.name} failed · $preview" else "${lastFailed.name} failed"
-        val badge = if (failedTools.size > 1) "· +${failedTools.size - 1} failed" else null
-        return title to badge
+        return title to null
     }
     val reasoningList = steps.filterIsInstance<ChatPart.Reasoning>()
     val headline = reasoningList.firstNotNullOfOrNull { extractReasoningHeadline(it.text) }
@@ -4483,9 +4481,9 @@ internal fun summarizeStepGroup(steps: List<ChatPart>): Pair<String, String?> {
         return title to null
     }
     if (tools.size > 1) {
-        val first = tools.first()
-        val preview = extractToolPreview(first.name, first.inputSummary)
-        val title = if (!preview.isNullOrBlank()) "${first.name} · $preview" else first.name
+        val latest = tools.last()
+        val preview = extractToolPreview(latest.name, latest.inputSummary)
+        val title = if (!preview.isNullOrBlank()) "${latest.name} · $preview" else latest.name
         return title to "· +${tools.size - 1} more"
     }
     return (if (reasoningList.isNotEmpty()) "Thinking" else "Working") to null
@@ -4516,10 +4514,10 @@ private fun InlineStepGroupRow(
         return
     }
     val tools = remember(steps) { steps.filterIsInstance<ChatPart.ToolCall>() }
-    val hasError = remember(tools) { tools.any { it.status == "error" } }
     val isRunning = remember(tools) { tools.any { it.status == "running" || it.status == "streaming" } }
     val isActiveLive = isRunning || isTurnStreaming
-    val (summaryTitle, summaryBadge) = remember(steps) { summarizeStepGroup(steps) }
+    val hasError = !isActiveLive && currentToolFailure(steps) != null
+    val (summaryTitle, summaryBadge) = remember(steps, isTurnStreaming) { summarizeStepGroup(steps, isTurnStreaming) }
 
     var liveElapsedSec by remember(stateKey) { mutableIntStateOf(0) }
     LaunchedEffect(stateKey, isActiveLive) {
@@ -4565,7 +4563,7 @@ private fun InlineStepGroupRow(
                     Icon(
                         imageVector = Icons.Rounded.Error,
                         contentDescription = null,
-                        tint = CoralError,
+                        tint = colors.onSurfaceVariant,
                         modifier = Modifier.size(15.dp),
                     )
                 }
@@ -4600,7 +4598,6 @@ private fun InlineStepGroupRow(
                 text = titleText,
                 style = MaterialTheme.typography.bodySmall,
                 color = when {
-                    hasError -> CoralError
                     isActiveLive -> colors.onSurface.copy(alpha = 0.88f)
                     else -> colors.onSurfaceVariant.copy(alpha = 0.9f)
                 },
@@ -5145,18 +5142,9 @@ private fun MessageItem(
             val hasSteps = allSteps.isNotEmpty()
             val hasHeaderSteps = hasSteps && !isDeepInterleaved
             val hasNormalTextReply = textParts.isNotEmpty()
-            val failedTools = remember(allSteps) {
-                allSteps.filterIsInstance<ChatPart.ToolCall>().filter { it.status == "error" }
+            val failedToolLabel = remember(allSteps, msg.isStreaming) {
+                if (msg.isStreaming) null else currentToolFailure(allSteps)?.let { "${it.name} failed" }
             }
-            val failedToolLabel = remember(failedTools) {
-                if (failedTools.isEmpty()) null
-                else {
-                    val last = failedTools.last()
-                    if (failedTools.size == 1) "${last.name} failed"
-                    else "${last.name} failed (+${failedTools.size - 1})"
-                }
-            }
-            val stepsHasError = failedTools.isNotEmpty()
             val stepsHasRunningTool = allSteps.filterIsInstance<ChatPart.ToolCall>().any { it.status == "running" || it.status == "streaming" }
             val stepsStateKey = msg.id
             // Auto-expand disabled + single-open accordion across the chat
@@ -5266,7 +5254,6 @@ private fun MessageItem(
                                 text = statusTxt,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = when {
-                                    stepsHasError -> CoralError
                                     statusTxt.startsWith("(") -> colors.primary
                                     else -> colors.onSurfaceVariant.copy(alpha = 0.9f)
                                 },
@@ -5786,18 +5773,9 @@ private fun AssistantMessageHeader(
     }
     val displayModelName = matchedModel?.name?.ifBlank { msg.modelId } ?: msg.modelId
     val hasHeaderSteps = allSteps.isNotEmpty() && !isDeepInterleaved
-    val failedTools = remember(allSteps) {
-        allSteps.filterIsInstance<ChatPart.ToolCall>().filter { it.status == "error" }
+    val failedToolLabel = remember(allSteps, msg.isStreaming) {
+        if (msg.isStreaming) null else currentToolFailure(allSteps)?.let { "${it.name} failed" }
     }
-    val failedToolLabel = remember(failedTools) {
-        if (failedTools.isEmpty()) null
-        else {
-            val last = failedTools.last()
-            if (failedTools.size == 1) "${last.name} failed"
-            else "${last.name} failed (+${failedTools.size - 1})"
-        }
-    }
-    val stepsHasError = failedTools.isNotEmpty()
     val stepsHasRunningTool = allSteps.filterIsInstance<ChatPart.ToolCall>().any { it.status == "running" || it.status == "streaming" }
     val headerGroupKey = "${msg.id}_header"
     val stepsCountLabel = remember(allSteps) {
@@ -5890,7 +5868,7 @@ private fun AssistantMessageHeader(
                 Text(
                     text = statusTxt,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (stepsHasError) CoralError else colors.onSurfaceVariant.copy(alpha = 0.9f),
+                    color = colors.onSurfaceVariant.copy(alpha = 0.9f),
                     fontWeight = FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

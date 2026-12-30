@@ -12,6 +12,8 @@ class AutoFollowTest {
         val retry = ChatPart.ToolCall("b", "shell", "completed")
         assertEquals("shell", summarizeStepGroup(listOf(failed, retry)).first)
         assertEquals("shell failed", summarizeStepGroup(listOf(retry, failed)).first)
+        assertEquals("shell", summarizeStepGroup(listOf(failed), streaming = true).first)
+        assertEquals("read", summarizeStepGroup(listOf(failed, retry.copy(name = "read"))).first)
         assertEquals("read", summarizeStepGroup(listOf(failed, retry.copy(name = "read", status = "running"))).first)
     }
 
