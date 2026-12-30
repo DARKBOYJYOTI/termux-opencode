@@ -54,7 +54,10 @@ private fun BackgroundShell.label() = when (status) {
 internal fun BackgroundShell.asActivityStep() = ChatPart.ToolCall(
     id = "bg_$shellId",
     name = "Shell · ${label()}",
-    status = if (status == "running" || status == "completed") status else "error",
+    status = when (status) {
+        "running", "completed", "unknown" -> status
+        else -> "error"
+    },
     durationMs = if (started > 0 && completed >= started) completed - started else null,
     shellId = shellId,
     backgroundShell = this,

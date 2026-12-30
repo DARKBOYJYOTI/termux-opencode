@@ -1168,7 +1168,7 @@ class OpenCodeApi(
         val data = el.jsonObject["data"]?.jsonObject ?: return null
         return ShellRunInfo(
             id = data["id"]?.jsonPrimitive?.contentOrNull ?: shellId,
-            status = data["status"]?.jsonPrimitive?.contentOrNull ?: "exited",
+            status = data["status"]?.jsonPrimitive?.contentOrNull ?: "unknown",
             cwd = data["cwd"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             exitCode = data["exit"]?.jsonPrimitive?.doubleOrNull?.toInt(),
         )
@@ -1397,7 +1397,7 @@ class OpenCodeApi(
                             val tid = p["id"]?.jsonPrimitive?.contentOrNull ?: ""
                             val tname = p["name"]?.jsonPrimitive?.contentOrNull ?: "tool"
                             val state = p["state"]?.jsonObject
-                            val status = state?.get("status")?.jsonPrimitive?.contentOrNull ?: "running"
+                            val status = state?.get("status")?.jsonPrimitive?.contentOrNull ?: "unknown"
                             val inputObj = state?.get("input") as? JsonObject
                             val input = state?.get("input")?.toString()?.take(1200).orEmpty()
                             val error = extractStructuredError(state?.get("error"))
@@ -1405,8 +1405,8 @@ class OpenCodeApi(
                             val diffs = extractToolFileDiffs(tname, state)
                             val inputFields = extractToolInputFields(inputObj, hasFileDiffs = diffs.isNotEmpty())
                             val timeObj = state?.get("time") as? JsonObject
-                            val startMs = timeObj?.get("start")?.jsonPrimitive?.doubleOrNull?.toLong()
-                            val endMs = timeObj?.get("end")?.jsonPrimitive?.doubleOrNull?.toLong()
+                            val startMs = (timeObj?.get("start") ?: timeObj?.get("started"))?.jsonPrimitive?.doubleOrNull?.toLong()
+                            val endMs = (timeObj?.get("end") ?: timeObj?.get("completed"))?.jsonPrimitive?.doubleOrNull?.toLong()
                             val durationMs = if (startMs != null && endMs != null && endMs > startMs) {
                                 endMs - startMs
                             } else {
@@ -1420,7 +1420,12 @@ class OpenCodeApi(
                             ChatPart.ToolCall(
                                 id = tid,
                                 name = tname,
-                                status = status,
+                                status = when {
+                                    !error.isNullOrBlank() -> "error"
+                                    status in listOf("running", "streaming", "unknown") && (endMs ?: 0) > 0 -> "completed"
+                                    else -> status
+                                },
+                                startedMs = startMs ?: 0L,
                                 inputSummary = input,
                                 outputSummary = outText,
                                 error = error,

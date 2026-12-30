@@ -95,5 +95,8 @@ internal fun sessionShells(messages: List<ChatMessage>, jobs: List<BackgroundShe
             completed = item.completed.takeIf { it > 0 } ?: old?.completed ?: 0,
         )
     }
-    return byId.values.sortedBy { it.started.takeIf { t -> t > 0 } ?: it.completed }
+    val liveIds = jobs.filter { it.status == "running" }.mapTo(mutableSetOf()) { it.shellId }
+    return byId.values.map {
+        if (it.status == "running" && it.shellId !in liveIds) it.copy(status = "unknown") else it
+    }.sortedBy { it.started.takeIf { t -> t > 0 } ?: it.completed }
 }

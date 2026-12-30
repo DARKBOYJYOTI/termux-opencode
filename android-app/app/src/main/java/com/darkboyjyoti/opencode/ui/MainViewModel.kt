@@ -192,6 +192,7 @@ data class AppUiState(
     val streamingText: String = "",
     val streamingReasoning: String = "",
     val pendingAttachments: List<PromptAttachment> = emptyList(),
+    val attachmentProgress: String? = null,
     val isSending: Boolean = false,
     val agents: List<AgentInfo> = emptyList(),
     val models: List<ModelInfo> = emptyList(),
@@ -205,7 +206,6 @@ data class AppUiState(
     val mcpResources: List<McpResourceInfo> = emptyList(),
     val serverCommands: List<CommandInfo> = emptyList(),
     val skills: List<SkillInfo> = emptyList(),
-    val fileSearchResults: List<FsEntry> = emptyList(),
     val pendingPermissions: List<PermissionRequest> = emptyList(),
     val pendingForms: List<PendingForm> = emptyList(),
     val sessionDiffs: List<FileDiffInfo> = emptyList(),
@@ -986,81 +986,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }.getOrDefault(rawBytes to mime)
     }
 
-    fun attachContentUri(uri: Uri, displayName: String = "image.png") {
+    fun attachContentUri(uri: Uri, displayName: String = "image.png") =
+        attachPickedFiles(listOf(uri), images = true, fallback = displayName)
+
+    private fun readPickedFile(uri: Uri, images: Boolean, fallback: String): PromptAttachment {
+        val cr = getApplication<Application>().contentResolver
+        val name = runCatching {
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
+        val mime = cr.getType(uri)?.takeUnless { it.isBlank() || it == "application/octet-stream" }
+            ?: if (images) "image/png" else "text/plain"
+        val image = mime.startsWith("image/")
+        require(!images || image) { "Unsupported image" }
+        val limit = (if (image) 15 else 2) * 1024 * 1024
+        val bytes = cr.openInputStream(uri)?.use { it.readAttachmentBytes(limit) }
+            ?: error("Could not read $name")
+        if (!image) require(bytes.none { it == 0.toByte() }) { "Binary file: $name" }
+        val (data, type) = if (image) compressImageBytesIfNeeded(bytes, mime) else bytes to mime
+        return PromptAttachment(UUID.randomUUID().toString(), "data:$type;base64,${Base64.encodeToString(data, Base64.NO_WRAP)}",
+            name, if (image) "image" else "text")
+    }
+
+    fun attachPickedFiles(uris: List<Uri>, images: Boolean, fallback: String? = null) {
+        if (uris.isEmpty()) return
+        val owner = activeDraftKey()
+        val server = _state.value.settings.activeServerId
+        fun current() = owner == activeDraftKey() && server == _state.value.settings.activeServerId
+        val files = uris.distinct().take(MAX_PICKED_FILES)
         viewModelScope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    val cr = getApplication<Application>().contentResolver
-                    val mime = cr.getType(uri) ?: "image/png"
-                    val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw IllegalStateException("Could not read selected file")
-                    if (bytes.size > 15 * 1024 * 1024) {
-                        throw IllegalStateException("File exceeds 15 MB limit")
+            if (!current()) return@launch
+            if (_state.value.attachmentProgress != null) {
+                showToast("Please wait for attachments to finish")
+                return@launch
+            }
+            val added = mutableListOf<PromptAttachment>()
+            var reason: String? = null
+            var used = _state.value.pendingAttachments.sumOf { it.uri.length.toLong() }
+            try {
+                for ((index, uri) in files.withIndex()) {
+                    if (!current()) return@launch
+                    _state.update { it.copy(attachmentProgress = "Attaching ${index + 1}/${files.size}") }
+                    try {
+                        val att = withContext(Dispatchers.IO) {
+                            readPickedFile(uri, images, fallback ?: if (images) "photo_${index + 1}.jpg" else "file_${index + 1}.txt")
+                        }
+                        if (!current()) return@launch
+                        require(used + att.uri.length <= MAX_DRAFT_DATA) { "24 MB encoded attachment limit" }
+                        require((_state.value.pendingAttachments + added).none { it.uri == att.uri && it.name == att.name }) {
+                            "Duplicate file"
+                        }
+                        used += att.uri.length
+                        added.add(att)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        reason = e.message ?: "Unreadable file"
                     }
-                    val (finalBytes, finalMime) = compressImageBytesIfNeeded(bytes, mime)
-                    val b64 = Base64.encodeToString(finalBytes, Base64.NO_WRAP)
-                    PromptAttachment(
-                        id = UUID.randomUUID().toString(),
-                        uri = "data:$finalMime;base64,$b64",
-                        name = displayName,
-                        kind = "image",
-                    )
                 }
-            }.onSuccess { att ->
-                feedback.hapticTick(_state.value.settings.hapticFeedback)
-                val next = _state.value.pendingAttachments + att
-                updateDraftAttachments(activeDraftKey(), next)
-                _state.update { it.copy(pendingAttachments = next, toastMessage = "Attached ${att.name}") }
-            }.onFailure { e ->
-                _state.update { it.copy(errorMessage = "Attach failed: ${e.message}") }
+                if (!current()) return@launch
+                if (added.isNotEmpty()) appendAttachments(added)
+                val skipped = uris.size - added.size
+                if (skipped > 0) showToast("Attached ${added.size}, skipped $skipped: ${reason ?: "duplicate or selection limit"}")
+            } finally {
+                _state.update { it.copy(attachmentProgress = null) }
             }
         }
     }
 
-    fun attachTextDocumentUri(uri: Uri) {
-        viewModelScope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    val cr = getApplication<Application>().contentResolver
-                    var displayName = "file.txt"
-                    cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            if (idx >= 0) {
-                                cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
-                            }
-                        }
-                    }
-                    val rawMime = cr.getType(uri).orEmpty()
-                    val isImage = rawMime.startsWith("image/")
-                    val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw IllegalStateException("Could not read selected file")
-                    val maxBytes = if (isImage) 15 * 1024 * 1024 else 2 * 1024 * 1024
-                    if (bytes.size > maxBytes) {
-                        throw IllegalStateException(if (isImage) "Image exceeds 15 MB limit" else "Text file exceeds 2 MB limit")
-                    }
-                    val mime = when {
-                        rawMime.isNotBlank() && rawMime != "application/octet-stream" -> rawMime
-                        isImage -> "image/png"
-                        else -> "text/plain"
-                    }
-                    val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                    PromptAttachment(
-                        id = UUID.randomUUID().toString(),
-                        uri = "data:$mime;base64,$b64",
-                        name = displayName,
-                        kind = if (isImage) "image" else "text",
-                    )
-                }
-            }.onSuccess { att ->
-                feedback.hapticTick(_state.value.settings.hapticFeedback)
-                val next = _state.value.pendingAttachments + att
-                updateDraftAttachments(activeDraftKey(), next)
-                _state.update { it.copy(pendingAttachments = next, toastMessage = "Attached ${att.name}") }
-            }.onFailure { e ->
-                _state.update { it.copy(errorMessage = "Attach failed: ${e.message}") }
-            }
-        }
+    private fun appendAttachments(items: List<PromptAttachment>) {
+        val next = _state.value.pendingAttachments + items
+        feedback.hapticTick(_state.value.settings.hapticFeedback)
+        updateDraftAttachments(activeDraftKey(), next)
+        _state.update { it.copy(pendingAttachments = next, toastMessage = "Attached ${items.size}") }
     }
 
     fun attachImageUrl(url: String) {
@@ -1079,37 +1078,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun attachFilePath(path: String) {
-        val clean = path.trim()
-        if (clean.isBlank()) return
-        val fullUri = when {
-            clean.startsWith("file://") -> clean
-            clean.startsWith("/") -> "file://$clean"
-            else -> "file://${_state.value.settings.workingDirectory.trimEnd('/')}/$clean"
+    fun attachmentDirectory(): String =
+        _state.value.currentSession?.location?.directory?.takeIf { it.isNotBlank() } ?: effectiveDir()
+
+    suspend fun attachmentEntries(path: String, query: String): Pair<String, List<FsEntry>> {
+        if (query.isNotBlank()) return path to api.findFiles(query, path.ifBlank { null })
+        val (resolved, entries) = api.listDirectoryResolved(path.ifBlank { null }, path.ifBlank { null })
+        return path.ifBlank { resolved.orEmpty() } to entries
+    }
+
+    fun attachFilePaths(paths: List<String>): Boolean {
+        val existing = _state.value.pendingAttachments.mapTo(mutableSetOf()) { it.uri }
+        val items = try {
+            paths.mapNotNull { path ->
+                val uri = serverFileUri(attachmentDirectory(), path)
+                if (!existing.add(uri)) null else PromptAttachment(UUID.randomUUID().toString(), uri,
+                    path.substringAfterLast('/').substringAfterLast('\\').ifBlank { path }, "file")
+            }
+        } catch (e: Exception) {
+            showToast(e.message ?: "Invalid server path")
+            return false
         }
-        val name = clean.substringAfterLast('/')
-        val att = PromptAttachment(UUID.randomUUID().toString(), fullUri, name.ifBlank { clean }, "file")
-        feedback.hapticTick(_state.value.settings.hapticFeedback)
-        val next = _state.value.pendingAttachments + att
-        updateDraftAttachments(activeDraftKey(), next)
-        _state.update { it.copy(pendingAttachments = next, toastMessage = "Attached $name") }
+        if (items.isEmpty()) {
+            showToast("Already attached")
+            return false
+        }
+        appendAttachments(items)
+        return true
     }
 
     fun removeAttachment(id: String) {
         val next = _state.value.pendingAttachments.filterNot { a -> a.id == id }
         updateDraftAttachments(activeDraftKey(), next)
         _state.update { it.copy(pendingAttachments = next) }
-    }
-
-    fun searchProjectFiles(query: String) {
-        if (query.isBlank()) {
-            _state.update { it.copy(fileSearchResults = emptyList()) }
-            return
-        }
-        viewModelScope.launch {
-            val res = runCatching { api.findFiles(query, _state.value.settings.workingDirectory) }.getOrDefault(emptyList())
-            _state.update { it.copy(fileSearchResults = res) }
-        }
     }
 
     // ── Connection & Termux Server Control ───────────────────────────────────

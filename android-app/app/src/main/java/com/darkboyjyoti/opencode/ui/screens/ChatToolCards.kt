@@ -1193,6 +1193,7 @@ private fun ActivityTimelineToolRow(
     val effectiveDurationMs = tool.durationMs ?: if (!isRunning && observedDurationMs > 0L) observedDurationMs else null
     val durationLabel = remember(effectiveDurationMs) { formatToolDurationCompact(effectiveDurationMs) }
     val runningStartMs = if (isRunning) tool.backgroundShell?.started?.takeIf { it > 0 }
+        ?: tool.startedMs.takeIf { it > 0 }
         ?: toolRunStartMsMap.getOrPut(toolKey) { liveNowMs } else null
     val runningElapsedLabel = if (isRunning && runningStartMs != null) {
         formatLiveElapsedCompact(liveNowMs - runningStartMs)
@@ -1233,6 +1234,12 @@ private fun ActivityTimelineToolRow(
                         contentDescription = null,
                         tint = CoralError,
                         modifier = Modifier.size(17.dp),
+                    )
+                    tool.status == "unknown" -> Icon(
+                        imageVector = toolCategoryIcon(tool.name),
+                        contentDescription = "Status unavailable",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
                     )
                     else -> Icon(
                         imageVector = toolCategoryIcon(tool.name),

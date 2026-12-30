@@ -154,6 +154,8 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -281,8 +283,10 @@ fun ChatScreen(
     var showAttachMenu by remember { mutableStateOf(false) }
     var showCameraOnboarding by remember { mutableStateOf(false) }
     var cameraDeniedPermanently by remember { mutableStateOf(false) }
-    var pendingCameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    var showFileDialog by remember { mutableStateOf(false) }
+    val pickerOwner = "${state.settings.activeServerId}:$draftKey"
+    var pendingOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCameraUri by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
+    var showFileDialog by remember(pickerOwner, state.connection) { mutableStateOf(false) }
     var showContextInfoDialog by remember { mutableStateOf(false) }
     var isVoiceListening by remember { mutableStateOf(false) }
     var voiceBaseText by remember { mutableStateOf("") }
@@ -418,7 +422,7 @@ fun ChatScreen(
     ) { success ->
         val uri = pendingCameraUri
         pendingCameraUri = null
-        if (success && uri != null) {
+        if (success && uri != null && pendingOwner == pickerOwner) {
             vm.attachContentUri(uri, "camera_${System.currentTimeMillis() % 10000}.jpg")
         }
     }
@@ -433,6 +437,7 @@ fun ChatScreen(
                 file,
             )
             pendingCameraUri = uri
+            pendingOwner = pickerOwner
             cameraLauncher.launch(uri)
         }.onFailure {
             vm.showToast("Camera unavailable: ${it.message ?: "error"}")
@@ -457,17 +462,17 @@ fun ChatScreen(
     }
 
     val imagePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            vm.attachContentUri(uri, "gallery_${System.currentTimeMillis() % 10000}.jpg")
-        }
+        ActivityResultContracts.PickMultipleVisualMedia(com.darkboyjyoti.opencode.ui.MAX_PICKED_FILES)
+    ) { uris ->
+        if (pendingOwner == pickerOwner) vm.attachPickedFiles(uris, images = true)
+        else if (uris.isNotEmpty()) vm.showToast("Chat changed. Select photos again.")
     }
 
     val textFilePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        uris.forEach { uri -> vm.attachTextDocumentUri(uri) }
+        if (pendingOwner == pickerOwner) vm.attachPickedFiles(uris, images = false)
+        else if (uris.isNotEmpty()) vm.showToast("Chat changed. Select files again.")
     }
 
     // Fallback system voice dialog if on-device SpeechRecognizer service isn't available
@@ -1137,8 +1142,10 @@ fun ChatScreen(
                                 }
                             }
                             val revertedCount = if (revertCutoffIdx >= 0) state.messages.size - revertCutoffIdx else 0
-                            val baseMessages = remember(visibleMessages) {
-                                mergeConsecutiveAssistantTurns(visibleMessages)
+                            val baseMessages = remember(visibleMessages, state.isCurrentSessionBusy) {
+                                val source = if (state.isCurrentSessionBusy) reconcileToolActivity(visibleMessages, true)
+                                    else visibleMessages
+                                mergeConsecutiveAssistantTurns(source)
                             }
                             val liveAgent = state.currentSession?.agent?.ifBlank { null } ?: "build"
                             val liveMergedIntoLast = hasLiveItem && baseMessages.lastOrNull()?.type == "assistant"
@@ -2921,6 +2928,9 @@ fun ChatScreen(
                             .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        state.attachmentProgress?.let {
+                            Text(it, style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                        }
                         AnimatedVisibility(
                             visible = state.pendingAttachments.isNotEmpty(),
                             enter = fadeIn(tween(150)) + expandVertically(tween(180)),
@@ -2989,7 +2999,7 @@ fun ChatScreen(
                                         .minimumInteractiveComponentSize()
                                         .size(38.dp)
                                         .clip(CircleShape)
-                                        .clickable { showAttachMenu = true },
+                                        .clickable(enabled = state.attachmentProgress == null) { showAttachMenu = true },
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(Icons.Rounded.Add, contentDescription = "Attach", tint = colors.onSurface, modifier = Modifier.size(21.dp))
@@ -3019,18 +3029,20 @@ fun ChatScreen(
                                         },
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Image from Gallery") },
+                                        text = { Text("Photos") },
                                         leadingIcon = { Icon(Icons.Rounded.Image, null, tint = colors.primary) },
                                         onClick = {
                                             showAttachMenu = false
+                                            pendingOwner = pickerOwner
                                             imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                         },
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Text / Code File") },
+                                        text = { Text("Files & Code") },
                                         leadingIcon = { Icon(Icons.Rounded.Description, null, tint = colors.primary) },
                                         onClick = {
                                             showAttachMenu = false
+                                            pendingOwner = pickerOwner
                                             textFilePicker.launch(
                                                 arrayOf(
                                                     "text/*",
@@ -3038,13 +3050,18 @@ fun ChatScreen(
                                                     "application/xml",
                                                     "application/javascript",
                                                     "application/x-yaml",
+                                                    "application/yaml",
+                                                    "application/x-kotlin",
+                                                    "application/x-python",
+                                                    "application/x-sh",
+                                                    "application/typescript",
                                                     "application/octet-stream",
                                                 )
                                             )
                                         },
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Server File Path") },
+                                        text = { Text("Browse Server Files") },
                                         leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, tint = colors.primary) },
                                         onClick = {
                                             showAttachMenu = false
@@ -3274,7 +3291,7 @@ fun ChatScreen(
                             }
 
                             val canSend = (inputText.isNotBlank() || state.pendingAttachments.isNotEmpty()) &&
-                                state.connection == ConnectionState.CONNECTED
+                                state.connection == ConnectionState.CONNECTED && state.attachmentProgress == null
                             val sendHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
                             if (state.isCurrentSessionBusy) {
@@ -3604,52 +3621,11 @@ fun ChatScreen(
     }
 
     if (showFileDialog) {
-        var pathInput by remember { mutableStateOf("") }
-        AlertDialog(
-            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp)),
-            onDismissRequest = { showFileDialog = false },
-            containerColor = colors.surfaceVariant,
-            title = { Text("Attach File Path") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = pathInput,
-                        onValueChange = {
-                            pathInput = it
-                            vm.searchProjectFiles(it)
-                        },
-                        label = { Text("Relative or absolute path") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                    )
-                    if (state.fileSearchResults.isNotEmpty()) {
-                        LazyColumn(modifier = Modifier.heightIn(max = 180.dp)) {
-                            items(state.fileSearchResults.take(8)) { entry ->
-                                Text(
-                                    text = entry.path.ifBlank { entry.name },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.primary,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            vm.attachFilePath(entry.path.ifBlank { entry.name })
-                                            showFileDialog = false
-                                        }
-                                        .padding(vertical = 6.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    vm.attachFilePath(pathInput)
-                    showFileDialog = false
-                }) { Text("Attach") }
-            },
-            dismissButton = { TextButton(onClick = { showFileDialog = false }) { Text("Cancel") } },
+        ServerAttachmentDialog(
+            root = vm.attachmentDirectory(),
+            load = vm::attachmentEntries,
+            attach = vm::attachFilePaths,
+            dismiss = { showFileDialog = false },
         )
     }
 
@@ -4513,13 +4489,13 @@ private fun InlineStepGroupRow(
     val hasError = !isActiveLive && currentToolFailure(steps) != null
     val (summaryTitle, summaryBadge) = remember(steps, isTurnStreaming) { summarizeStepGroup(steps, isTurnStreaming) }
 
-    var liveElapsedSec by remember(stateKey) { mutableIntStateOf(0) }
-    LaunchedEffect(stateKey, isActiveLive) {
-        if (isActiveLive) {
-            while (true) {
-                delay(1000L)
-                liveElapsedSec += 1
-            }
+    val liveTool = tools.lastOrNull { it.status == "running" || it.status == "streaming" }
+    val started = liveTool?.startedMs ?: 0L
+    var liveElapsedSec by remember(stateKey, liveTool?.id, started) { mutableLongStateOf(0L) }
+    LaunchedEffect(stateKey, liveTool?.id, started) {
+        while (started > 0L) {
+            liveElapsedSec = (System.currentTimeMillis() - started).coerceAtLeast(0L) / 1000L
+            delay(1000L)
         }
     }
 

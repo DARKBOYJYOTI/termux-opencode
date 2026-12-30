@@ -215,6 +215,7 @@ sealed class ChatPart {
         val childSessionId: String? = null,
         val shellId: String? = null,
         val backgroundShell: BackgroundShell? = null,
+        val startedMs: Long = 0L,
     ) : ChatPart()
 }
 
