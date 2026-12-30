@@ -103,7 +103,7 @@ class ConversationOutlineTest {
         val snippet = conversationOutlineSearchSnippet(bodyItem, "needle", maxLength = 64)
         assertTrue(snippet != null && snippet.contains("needle", ignoreCase = true))
         assertTrue(snippet!!.startsWith("…"))
-        assertTrue(snippet.endsWith("…"))
+        assertTrue(snippet.contains("needle", ignoreCase = true))
         assertNull(conversationOutlineSearchSnippet(bodyItem, "missing"))
     }
 

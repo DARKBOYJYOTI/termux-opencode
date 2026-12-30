@@ -189,6 +189,8 @@ data class AppUiState(
     val isLoadingMessages: Boolean = false,
     val hasMoreMessages: Boolean = false,
     val isLoadingOlderMessages: Boolean = false,
+    val isLoadingFullHistory: Boolean = false,
+    val fullHistoryLoadFailed: Boolean = false,
     val streamingText: String = "",
     val streamingReasoning: String = "",
     val pendingAttachments: List<PromptAttachment> = emptyList(),
@@ -2166,6 +2168,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isLoadingMessages = cachedEntry == null,
                 hasMoreMessages = cachedEntry?.second != null,
                 isLoadingOlderMessages = false,
+                isLoadingFullHistory = false,
+                fullHistoryLoadFailed = false,
                 streamingText = "",
                 streamingReasoning = "",
                 pendingAttachments = getDraftAttachments(session.id),
@@ -2237,6 +2241,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isLoadingMessages = false,
                 hasMoreMessages = false,
                 isLoadingOlderMessages = false,
+                isLoadingFullHistory = false,
+                fullHistoryLoadFailed = false,
                 streamingText = "",
                 streamingReasoning = "",
                 pendingAttachments = getDraftAttachments("__new_chat__"),
@@ -2683,7 +2689,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val stNow = _state.value
         val sid = stNow.currentSession?.id ?: return
         val cursor = currentMessagesNextCursor ?: return
-        if (stNow.isLoadingOlderMessages || stNow.isLoadingMessages) return
+        if (stNow.isLoadingOlderMessages || stNow.isLoadingFullHistory || stNow.isLoadingMessages) return
         loadOlderMessagesJob?.cancel()
         loadOlderMessagesJob = viewModelScope.launch {
             _state.update { it.copy(isLoadingOlderMessages = true) }
@@ -2723,6 +2729,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: Exception) {
                 if (_state.value.currentSession?.id == sid) {
                     _state.update { it.copy(isLoadingOlderMessages = false) }
+                }
+            }
+        }
+    }
+
+    fun loadAllOlderMessages() {
+        val stNow = _state.value
+        val sid = stNow.currentSession?.id ?: return
+        val initialCursor = currentMessagesNextCursor
+        if (initialCursor == null) {
+            if (stNow.hasMoreMessages) {
+                _state.update { it.copy(hasMoreMessages = false, fullHistoryLoadFailed = false) }
+            }
+            return
+        }
+        if (stNow.isLoadingOlderMessages || stNow.isLoadingFullHistory || stNow.isLoadingMessages) return
+        loadOlderMessagesJob?.cancel()
+        loadOlderMessagesJob = viewModelScope.launch {
+            _state.update { it.copy(isLoadingFullHistory = true, fullHistoryLoadFailed = false) }
+            var cursor: String? = initialCursor
+            val seenCursors = HashSet<String>()
+            var failed = false
+            try {
+                while (cursor != null) {
+                    if (_state.value.currentSession?.id != sid) return@launch
+                    if (!seenCursors.add(cursor)) {
+                        failed = true
+                        break
+                    }
+                    val page = runCatching {
+                        api.getSessionMessagesPage(sid, limit = 200, cursor = cursor)
+                    }.getOrNull()
+                    if (page == null) {
+                        failed = true
+                        break
+                    }
+                    var cachedPair: Pair<List<ChatMessage>, String?>? = null
+                    var sessionChanged = false
+                    _state.update { st ->
+                        if (st.currentSession?.id != sid) {
+                            sessionChanged = true
+                            return@update st
+                        }
+                        val existingIds = st.messages.map { it.id }.toSet()
+                        val older = page.messages.filter { it.id !in existingIds }
+                        val nextCursor = page.nextCursor
+                        currentMessagesNextCursor = nextCursor
+                        if (older.isEmpty()) {
+                            cachedPair = st.messages to nextCursor
+                            st.copy(hasMoreMessages = nextCursor != null)
+                        } else {
+                            val combined = older + st.messages
+                            cachedPair = combined to nextCursor
+                            st.copy(
+                                messages = combined,
+                                hasMoreMessages = nextCursor != null,
+                            )
+                        }
+                    }
+                    if (sessionChanged) return@launch
+                    cachedPair?.let { pair ->
+                        synchronized(sessionMessagesCache) { sessionMessagesCache[sid] = pair }
+                    }
+                    cursor = page.nextCursor
+                }
+                if (_state.value.currentSession?.id == sid) {
+                    if (failed) {
+                        _state.update { it.copy(fullHistoryLoadFailed = true) }
+                    } else {
+                        currentMessagesNextCursor = null
+                        _state.update { st ->
+                            if (st.currentSession?.id == sid) st.copy(hasMoreMessages = false) else st
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                if (_state.value.currentSession?.id == sid) {
+                    _state.update { it.copy(fullHistoryLoadFailed = true) }
+                }
+            } finally {
+                if (_state.value.currentSession?.id == sid) {
+                    _state.update { it.copy(isLoadingFullHistory = false) }
                 }
             }
         }
@@ -4956,6 +5044,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fallbackPollJob?.cancel()
         refreshJob?.cancel()
         loadMessagesJob?.cancel()
+        loadOlderMessagesJob?.cancel()
+        currentMessagesNextCursor = null
         _liveStream.value = "" to ""
         feedback.hapticTick(_state.value.settings.hapticFeedback)
         viewModelScope.launch { prefs.setWorkingDirectory(clean) }
@@ -4968,6 +5058,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 openedChatFromAllSessions = false,
                 messages = emptyList(),
                 isLoadingMessages = false,
+                hasMoreMessages = false,
+                isLoadingOlderMessages = false,
+                isLoadingFullHistory = false,
+                fullHistoryLoadFailed = false,
                 streamingText = "",
                 streamingReasoning = "",
                 pendingAttachments = emptyList(),
@@ -5790,6 +5884,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fallbackPollJob?.cancel()
         refreshJob?.cancel()
         loadMessagesJob?.cancel()
+        loadOlderMessagesJob?.cancel()
         terminalInitJob?.cancel()
         ptyResizeJob?.cancel()
         lastSentPtySize.clear()
@@ -5813,6 +5908,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sessions = emptyList(),
                 currentSession = null,
                 messages = emptyList(),
+                hasMoreMessages = false,
+                isLoadingOlderMessages = false,
+                isLoadingFullHistory = false,
+                fullHistoryLoadFailed = false,
                 streamingText = "",
                 streamingReasoning = "",
                 activeSessionIds = emptySet(),

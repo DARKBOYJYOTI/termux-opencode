@@ -62,6 +62,12 @@ internal data class ConversationOutlineItem(
     val title: String,
     val isUser: Boolean,
     val searchText: String = title,
+    val isEarlier: Boolean = false,
+)
+
+internal data class ConversationOutlineSearchSection(
+    val title: String,
+    val items: List<ConversationOutlineItem>,
 )
 
 private fun refreshInternalText(text: String): Boolean {
@@ -97,11 +103,18 @@ internal fun buildConversationOutline(
     messages: List<ChatMessage>,
     includeEarlier: Boolean = false,
 ): List<ConversationOutlineItem> {
-    val startIndex = if (includeEarlier) 0 else (latestCompactionIndex(messages) + 1).coerceAtLeast(0)
-    return messages.asSequence()
-        .drop(startIndex)
-        .mapNotNull(::conversationOutlineItem)
-        .toList()
+    val compactionIndex = latestCompactionIndex(messages)
+    val full = messages.mapIndexedNotNull { index, msg ->
+        conversationOutlineItem(msg)?.copy(
+            isEarlier = compactionIndex >= 0 && index < compactionIndex,
+        )
+    }
+    return if (includeEarlier) full else full.filterNot { it.isEarlier }
+}
+
+internal fun conversationOutlineInitialIndex(outline: List<ConversationOutlineItem>): Int {
+    val firstCurrent = outline.indexOfFirst { !it.isEarlier }
+    return if (firstCurrent >= 0) firstCurrent else 0
 }
 
 internal fun hasEarlierConversationOutline(messages: List<ChatMessage>): Boolean {
@@ -120,6 +133,97 @@ internal fun filterConversationOutline(
         item.title.contains(trimmed, ignoreCase = true) ||
             item.searchText.contains(trimmed, ignoreCase = true)
     }
+}
+
+internal fun searchConversationOutline(
+    outline: List<ConversationOutlineItem>,
+    query: String,
+): List<ConversationOutlineSearchSection> {
+    if (query.isBlank()) return emptyList()
+    val matches = filterConversationOutline(outline, query)
+    if (matches.isEmpty()) return emptyList()
+    val current = matches.filterNot { it.isEarlier }.asReversed()
+    val earlier = matches.filter { it.isEarlier }.asReversed()
+    return buildList {
+        if (current.isNotEmpty()) add(ConversationOutlineSearchSection("Current context", current))
+        if (earlier.isNotEmpty()) add(ConversationOutlineSearchSection("Earlier", earlier))
+    }
+}
+
+internal fun conversationOutlineSearchSnippet(
+    item: ConversationOutlineItem,
+    query: String,
+    maxLength: Int = 120,
+): String? {
+    val trimmedQuery = query.trim()
+    if (trimmedQuery.isEmpty() || maxLength <= 0) return null
+    if (item.title.contains(trimmedQuery, ignoreCase = true)) return null
+    val normalizedText = item.searchText.replace(Regex("\\s+"), " ").trim()
+    val normalizedTitle = item.title.replace(Regex("\\s+"), " ").trim()
+    val normalizedQuery = trimmedQuery.replace(Regex("\\s+"), " ")
+    val matchIndex = normalizedText.indexOf(normalizedQuery, ignoreCase = true)
+    if (matchIndex < 0) return null
+    val contextBefore = (maxLength - normalizedQuery.length).coerceAtLeast(0) / 2
+    val contextAfter = (maxLength - normalizedQuery.length - contextBefore).coerceAtLeast(0)
+    var start = (matchIndex - contextBefore).coerceAtLeast(0)
+    var end = (matchIndex + normalizedQuery.length + contextAfter).coerceAtMost(normalizedText.length)
+    if (start > 0) {
+        val nextSpace = normalizedText.indexOf(' ', start)
+        if (nextSpace in (start + 1) until matchIndex) start = nextSpace + 1
+    }
+    if (end < normalizedText.length) {
+        val prevSpace = normalizedText.lastIndexOf(' ', end)
+        if (prevSpace > matchIndex + normalizedQuery.length) end = prevSpace
+    }
+    val core = normalizedText.substring(start, end).trim()
+    val snippet = buildString {
+        if (start > 0) append('…')
+        append(core)
+        if (end < normalizedText.length) append('…')
+    }
+    if (snippet == normalizedTitle || snippet == normalizedText) return null
+    return snippet
+}
+
+internal fun outlineHighlightRanges(text: String, query: String): List<IntRange> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty() || text.isEmpty()) return emptyList()
+    val ranges = mutableListOf<IntRange>()
+    var from = 0
+    while (from <= text.length - trimmed.length) {
+        val found = text.indexOf(trimmed, from, ignoreCase = true)
+        if (found < 0) break
+        ranges.add(found until found + trimmed.length)
+        from = found + trimmed.length
+    }
+    return ranges
+}
+
+internal fun shouldAutoLoadOlderOutline(
+    query: String,
+    hasMoreMessages: Boolean,
+    isLoadingOlderMessages: Boolean,
+    isLoadingMessages: Boolean,
+    isScrollInProgress: Boolean,
+    firstVisibleItemIndex: Int,
+): Boolean =
+    query.isBlank() &&
+        hasMoreMessages &&
+        !isLoadingOlderMessages &&
+        !isLoadingMessages &&
+        isScrollInProgress &&
+        firstVisibleItemIndex <= 2
+
+internal fun resolveConversationOutlineTarget(
+    messages: List<ChatMessage>,
+    targetId: String,
+): String? {
+    val index = messages.indexOfFirst { it.id == targetId }
+    if (index < 0) return null
+    if (messages[index].type != "assistant") return targetId
+    var start = index
+    while (start > 0 && messages[start - 1].type == "assistant") start--
+    return messages[start].id
 }
 
 internal fun buildSessionShareText(title: String?, messages: List<ChatMessage>): String {

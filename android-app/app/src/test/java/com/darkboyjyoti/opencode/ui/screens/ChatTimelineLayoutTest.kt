@@ -16,7 +16,8 @@ class ChatTimelineLayoutTest {
         assertEquals(ACTIVITY_TIMELINE_ROW_VERTICAL_PADDING_DP, activityTimelineContentBottomPaddingDp())
     }
 
-    @Test fun timelineHeaderAlignsWithRowTextColumn() {
+    @Test fun timelineHeaderKeepsOriginalStartWhileRowsShareTextColumn() {
+        assertEquals(34, ACTIVITY_TIMELINE_HEADER_START_DP)
         assertEquals(
             ACTIVITY_TIMELINE_TEXT_START_DP,
             ACTIVITY_TIMELINE_RAIL_WIDTH_DP +

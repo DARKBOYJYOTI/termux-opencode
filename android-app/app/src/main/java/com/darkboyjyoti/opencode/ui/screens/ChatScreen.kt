@@ -202,6 +202,9 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -1335,9 +1338,13 @@ fun ChatScreen(
                                 if (activeTurnUserOrdinal >= 0) chatRows.indexOfFirst { it.userOrdinal == activeTurnUserOrdinal } else -1
                             }
                             val latestChatRowsForOutline by rememberUpdatedState(chatRows)
+                            val latestMessagesForOutline by rememberUpdatedState(state.messages)
                             LaunchedEffect(outlineScrollRequest) {
                                 val request = outlineScrollRequest ?: return@LaunchedEffect
-                                val targetId = request.first
+                                val targetId = resolveConversationOutlineTarget(
+                                    latestMessagesForOutline,
+                                    request.first,
+                                ) ?: request.first
                                 val targetIndex = latestChatRowsForOutline.indexOfFirst { row ->
                                     when (row) {
                                         is ChatListRow.FullMessage -> row.msg.id == targetId
@@ -3796,6 +3803,13 @@ fun ChatScreen(
     if (showConversationOutline) {
         ConversationOutlineDialog(
             messages = state.messages,
+            hasMoreMessages = state.hasMoreMessages,
+            isLoadingMessages = state.isLoadingMessages,
+            isLoadingOlderMessages = state.isLoadingOlderMessages,
+            isLoadingFullHistory = state.isLoadingFullHistory,
+            fullHistoryLoadFailed = state.fullHistoryLoadFailed,
+            onLoadOlderMessages = { vm.loadOlderMessages() },
+            onLoadAllOlderMessages = { vm.loadAllOlderMessages() },
             onSelect = { messageId ->
                 showConversationOutline = false
                 outlineScrollNonce += 1
@@ -3818,17 +3832,138 @@ fun ChatScreen(
 @Composable
 private fun ConversationOutlineDialog(
     messages: List<ChatMessage>,
+    hasMoreMessages: Boolean,
+    isLoadingMessages: Boolean,
+    isLoadingOlderMessages: Boolean,
+    isLoadingFullHistory: Boolean,
+    fullHistoryLoadFailed: Boolean,
+    onLoadOlderMessages: () -> Unit,
+    onLoadAllOlderMessages: () -> Unit,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     var query by remember { mutableStateOf("") }
-    var includeEarlier by remember { mutableStateOf(false) }
-    val hasEarlier = remember(messages) { hasEarlierConversationOutline(messages) }
-    val outline = remember(messages, includeEarlier) {
-        buildConversationOutline(messages, includeEarlier = includeEarlier)
+    val trimmedQuery = query.trim()
+    val fullOutline = remember(messages) {
+        buildConversationOutline(messages, includeEarlier = true)
     }
-    val filteredOutline = remember(outline, query) { filterConversationOutline(outline, query) }
+    val initialIndex = remember(fullOutline) { conversationOutlineInitialIndex(fullOutline) }
+    val outlineListState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    val searchListState = rememberLazyListState()
+    val searchSections = remember(fullOutline, trimmedQuery) {
+        searchConversationOutline(fullOutline, trimmedQuery)
+    }
+    var pendingAnchorId by remember { mutableStateOf<String?>(null) }
+    var pendingAnchorOffset by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(
+        trimmedQuery.isNotBlank(),
+        hasMoreMessages,
+        isLoadingMessages,
+        isLoadingOlderMessages,
+        isLoadingFullHistory,
+        fullHistoryLoadFailed,
+    ) {
+        if (
+            trimmedQuery.isNotBlank() &&
+            hasMoreMessages &&
+            !isLoadingMessages &&
+            !isLoadingOlderMessages &&
+            !isLoadingFullHistory &&
+            !fullHistoryLoadFailed
+        ) {
+            onLoadAllOlderMessages()
+        }
+    }
+
+    LaunchedEffect(trimmedQuery) {
+        if (trimmedQuery.isNotEmpty() && searchSections.isNotEmpty() && searchListState.firstVisibleItemIndex != 0) {
+            searchListState.scrollToItem(0)
+        }
+    }
+
+    LaunchedEffect(
+        outlineListState,
+        trimmedQuery.isBlank(),
+        hasMoreMessages,
+        isLoadingOlderMessages,
+        isLoadingMessages,
+        isLoadingFullHistory,
+    ) {
+        if (
+            trimmedQuery.isNotBlank() ||
+            !hasMoreMessages ||
+            isLoadingOlderMessages ||
+            isLoadingMessages ||
+            isLoadingFullHistory
+        ) return@LaunchedEffect
+        snapshotFlow {
+            Triple(
+                outlineListState.firstVisibleItemIndex,
+                outlineListState.isScrollInProgress,
+                outlineListState.layoutInfo.visibleItemsInfo.firstOrNull()?.key,
+            )
+        }
+            .distinctUntilChanged()
+            .collect { (firstIndex, scrolling, firstKey) ->
+                if (
+                    shouldAutoLoadOlderOutline(
+                        query = "",
+                        hasMoreMessages = true,
+                        isLoadingOlderMessages = false,
+                        isLoadingMessages = false,
+                        isScrollInProgress = scrolling,
+                        firstVisibleItemIndex = firstIndex,
+                    )
+                ) {
+                    if (pendingAnchorId == null) {
+                        pendingAnchorId = firstKey as? String
+                            ?: fullOutline.getOrNull(firstIndex)?.messageId
+                        pendingAnchorOffset = outlineListState.firstVisibleItemScrollOffset
+                        onLoadOlderMessages()
+                    }
+                }
+            }
+    }
+
+    LaunchedEffect(fullOutline.size, isLoadingOlderMessages) {
+        if (isLoadingOlderMessages) return@LaunchedEffect
+        val anchorId = pendingAnchorId ?: return@LaunchedEffect
+        val targetIndex = fullOutline.indexOfFirst { it.messageId == anchorId }
+        if (targetIndex >= 0) {
+            val currentFirstKey = outlineListState.layoutInfo.visibleItemsInfo.firstOrNull()?.key
+            if (currentFirstKey != anchorId) {
+                outlineListState.scrollToItem(targetIndex, pendingAnchorOffset)
+            }
+        }
+        pendingAnchorId = null
+        pendingAnchorOffset = 0
+    }
+
+    var hadSearchQuery by remember { mutableStateOf(false) }
+    LaunchedEffect(trimmedQuery.isBlank()) {
+        if (trimmedQuery.isBlank()) {
+            if (hadSearchQuery) {
+                outlineListState.scrollToItem(conversationOutlineInitialIndex(fullOutline))
+            }
+            hadSearchQuery = false
+        } else {
+            hadSearchQuery = true
+        }
+    }
+
+    val searchLoading = trimmedQuery.isNotEmpty() && (
+        isLoadingFullHistory ||
+            isLoadingOlderMessages ||
+            (hasMoreMessages && !fullHistoryLoadFailed) ||
+            (isLoadingMessages && hasMoreMessages)
+    )
+    val searchHistoryIncomplete = trimmedQuery.isNotEmpty() &&
+        fullHistoryLoadFailed &&
+        hasMoreMessages &&
+        !isLoadingFullHistory
+
     androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(
@@ -3919,77 +4054,153 @@ private fun ConversationOutlineDialog(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (hasEarlier) {
-                        Surface(
-                            color = if (includeEarlier) colors.onSurface.copy(alpha = 0.12f) else colors.surfaceVariant,
-                            contentColor = colors.onSurface,
-                            shape = RoundedCornerShape(999.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable { includeEarlier = !includeEarlier },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    if (trimmedQuery.isNotEmpty()) {
+                        if (searchSections.isEmpty()) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = if (includeEarlier) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                    contentDescription = null,
-                                    tint = colors.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = if (includeEarlier) "Hide earlier" else "Show earlier",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.onSurface,
-                                )
+                                if (searchLoading) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = colors.primary,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                        Text(
+                                            text = "Loading full chat history…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = "No matching messages",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (searchLoading || searchHistoryIncomplete) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (searchLoading) {
+                                            CircularProgressIndicator(
+                                                color = colors.primary,
+                                                strokeWidth = 1.8.dp,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Text(
+                                                text = "Loading older messages…",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant,
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "Some earlier messages could not be loaded",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = CoralError,
+                                            )
+                                        }
+                                    }
+                                }
+                                LazyColumn(
+                                    state = searchListState,
+                                    modifier = Modifier.fillMaxWidth().weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    searchSections.forEach { section ->
+                                        item(key = "outline_search_hdr_${section.title}") {
+                                            Text(
+                                                text = "${section.title} (${section.items.size})",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.primary,
+                                                modifier = Modifier.padding(
+                                                    start = 4.dp,
+                                                    top = 4.dp,
+                                                    bottom = 2.dp,
+                                                ),
+                                            )
+                                        }
+                                        items(section.items, key = { "search_${it.messageId}" }) { item ->
+                                            OutlineItemCard(
+                                                item = item,
+                                                query = trimmedQuery,
+                                                highlight = true,
+                                                onClick = { onSelect(item.messageId) },
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
-                    }
-                    if (filteredOutline.isEmpty()) {
+                    } else if (fullOutline.isEmpty()) {
                         Box(
                             modifier = Modifier.fillMaxWidth().weight(1f),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = if (query.isBlank()) "No conversation outline yet" else "No matching messages",
+                                text = "No conversation outline yet",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                             )
                         }
                     } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            items(filteredOutline, key = { it.messageId }) { item ->
+                        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                            LazyColumn(
+                                state = outlineListState,
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                items(fullOutline, key = { it.messageId }) { item ->
+                                    OutlineItemCard(
+                                        item = item,
+                                        query = "",
+                                        highlight = false,
+                                        onClick = { onSelect(item.messageId) },
+                                    )
+                                }
+                            }
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = isLoadingOlderMessages,
+                                enter = fadeIn(tween(150)),
+                                exit = fadeOut(tween(180)),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 4.dp),
+                            ) {
                                 Surface(
                                     color = colors.surfaceVariant,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable { onSelect(item.messageId) },
+                                    contentColor = colors.onSurface,
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Icon(
-                                            imageVector = if (item.isUser) Icons.Rounded.ChatBubbleOutline else Icons.Rounded.Description,
-                                            contentDescription = null,
-                                            tint = if (item.isUser) colors.primary else colors.onSurfaceVariant,
-                                            modifier = Modifier.size(15.dp),
+                                        CircularProgressIndicator(
+                                            color = colors.primary,
+                                            strokeWidth = 1.8.dp,
+                                            modifier = Modifier.size(12.dp),
                                         )
                                         Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.onSurface,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
+                                            text = "Loading older messages…",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.onSurfaceVariant,
                                         )
                                     }
                                 }
@@ -3999,6 +4210,113 @@ private fun ConversationOutlineDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OutlineItemCard(
+    item: ConversationOutlineItem,
+    query: String,
+    highlight: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val snippet = remember(item, query, highlight) {
+        if (highlight) conversationOutlineSearchSnippet(item, query) else null
+    }
+    Surface(
+        color = colors.surfaceVariant,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onClick() },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = if (item.isUser) Icons.Rounded.ChatBubbleOutline else Icons.Rounded.Description,
+                contentDescription = null,
+                tint = if (item.isUser) colors.primary else colors.onSurfaceVariant,
+                modifier = Modifier.size(15.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                OutlineHighlightedText(
+                    text = item.title,
+                    query = query,
+                    highlight = highlight,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurface,
+                    maxLines = 2,
+                )
+                if (!snippet.isNullOrBlank()) {
+                    OutlineHighlightedText(
+                        text = snippet,
+                        query = query,
+                        highlight = true,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 2,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OutlineHighlightedText(
+    text: String,
+    query: String,
+    highlight: Boolean,
+    style: androidx.compose.ui.text.TextStyle,
+    color: Color,
+    maxLines: Int,
+) {
+    val colors = MaterialTheme.colorScheme
+    val ranges = remember(text, query, highlight) {
+        if (highlight) outlineHighlightRanges(text, query) else emptyList()
+    }
+    if (ranges.isEmpty()) {
+        Text(
+            text = text,
+            style = style,
+            color = color,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+        )
+    } else {
+        val annotated = remember(text, ranges, colors.primary) {
+            buildAnnotatedString {
+                var cursor = 0
+                ranges.forEach { range ->
+                    if (range.first > cursor) append(text.substring(cursor, range.first))
+                    withStyle(
+                        SpanStyle(
+                            color = colors.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    ) {
+                        append(text.substring(range.first, range.last + 1))
+                    }
+                    cursor = range.last + 1
+                }
+                if (cursor < text.length) append(text.substring(cursor))
+            }
+        }
+        Text(
+            text = annotated,
+            style = style,
+            color = color,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

@@ -929,7 +929,7 @@ internal fun ClaudeActivityBottomSheet(
                                     color = colors.onSurfaceVariant,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(
-                                        start = 34.dp,
+                                        start = ACTIVITY_TIMELINE_HEADER_START_DP.dp,
                                         top = if (position == 0) 2.dp else 14.dp,
                                         bottom = 2.dp,
                                     ),
@@ -967,7 +967,7 @@ internal fun ClaudeActivityBottomSheet(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(IntrinsicSize.Min),
-                                    verticalAlignment = Alignment.Top,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     ActivityTimelineRail(
                                         showTopLine = false,
@@ -984,7 +984,11 @@ internal fun ClaudeActivityBottomSheet(
                                     Row(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .padding(start = 10.dp, bottom = 10.dp)
+                                            .padding(
+                                                start = ACTIVITY_TIMELINE_TEXT_GAP_DP.dp,
+                                                top = activityTimelineContentTopPaddingDp().dp,
+                                                bottom = activityTimelineContentBottomPaddingDp().dp,
+                                            )
                                             .height(22.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1058,15 +1062,16 @@ private fun ActivityTimelineRail(
     showBottomLine: Boolean,
     nodeContent: @Composable () -> Unit,
 ) {
-    val lineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+    val colors = MaterialTheme.colorScheme
+    val lineColor = colors.outline.copy(alpha = 0.45f)
     Box(
         modifier = Modifier
-            .width(24.dp)
+            .width(ACTIVITY_TIMELINE_RAIL_WIDTH_DP.dp)
             .fillMaxHeight(),
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
             val x = size.width / 2f
-            val nodeCenterY = 11.dp.toPx()
+            val nodeCenterY = activityTimelineNodeCenterY(size.height)
             val stroke = 1.5.dp.toPx()
             if (showTopLine) {
                 drawLine(
@@ -1087,8 +1092,10 @@ private fun ActivityTimelineRail(
         }
         Box(
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .size(22.dp),
+                .align(Alignment.Center)
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(colors.surface),
             contentAlignment = Alignment.Center,
         ) {
             nodeContent()
@@ -1111,7 +1118,7 @@ private fun ActivityTimelineReasoningRow(
         modifier = Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min),
-        verticalAlignment = Alignment.Top,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         ActivityTimelineRail(
             showTopLine = showTopLine,
@@ -1128,11 +1135,15 @@ private fun ActivityTimelineReasoningRow(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .padding(start = 10.dp, bottom = 10.dp)
+                .padding(
+                    start = ACTIVITY_TIMELINE_TEXT_GAP_DP.dp,
+                    top = activityTimelineContentTopPaddingDp().dp,
+                    bottom = activityTimelineContentBottomPaddingDp().dp,
+                )
                 .clip(RoundedCornerShape(10.dp))
                 .clickable { onClick() }
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.Top,
+                .padding(horizontal = ACTIVITY_TIMELINE_INNER_HORIZONTAL_PADDING_DP.dp),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val firstLineHeight = with(LocalDensity.current) { 22.dp.toSp() }
@@ -1144,7 +1155,10 @@ private fun ActivityTimelineReasoningRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier.size(ACTIVITY_TIMELINE_CHEVRON_SLOT_DP.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(
                     imageVector = Icons.Rounded.ChevronRight,
                     contentDescription = "Open thinking",
@@ -1243,7 +1257,7 @@ private fun ActivityTimelineToolRow(
         modifier = Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min),
-        verticalAlignment = Alignment.Top,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         ActivityTimelineRail(
             showTopLine = showTopLine,
@@ -1288,72 +1302,83 @@ private fun ActivityTimelineToolRow(
                 }
             },
         )
-        Column(
+        Row(
             modifier = Modifier
                 .weight(1f)
-                .padding(start = 10.dp, bottom = 10.dp)
+                .padding(
+                    start = ACTIVITY_TIMELINE_TEXT_GAP_DP.dp,
+                    top = activityTimelineContentTopPaddingDp().dp,
+                    bottom = activityTimelineContentBottomPaddingDp().dp,
+                )
                 .clip(RoundedCornerShape(10.dp))
                 .clickable { onClick() }
-                .padding(horizontal = 4.dp),
+                .padding(horizontal = ACTIVITY_TIMELINE_INNER_HORIZONTAL_PADDING_DP.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(22.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = tool.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = if (isError) CoralError else colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (totalAdd > 0 || totalDel > 0) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (totalAdd > 0) {
-                            Text("+$totalAdd", style = MaterialTheme.typography.labelSmall, color = EmeraldOk, fontWeight = FontWeight.SemiBold)
-                        }
-                        if (totalDel > 0) {
-                            Text("-$totalDel", style = MaterialTheme.typography.labelSmall, color = CoralError, fontWeight = FontWeight.SemiBold)
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(22.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = tool.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = if (isError) CoralError else colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (totalAdd > 0 || totalDel > 0) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (totalAdd > 0) {
+                                Text("+$totalAdd", style = MaterialTheme.typography.labelSmall, color = EmeraldOk, fontWeight = FontWeight.SemiBold)
+                            }
+                            if (totalDel > 0) {
+                                Text("-$totalDel", style = MaterialTheme.typography.labelSmall, color = CoralError, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
+                    if (isRunning && runningElapsedLabel != null) {
+                        Text(
+                            text = runningElapsedLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                            color = AmberWarn.copy(alpha = 0.9f),
+                            maxLines = 1,
+                        )
+                    } else if (!isRunning && durationLabel != null) {
+                        Text(
+                            text = durationLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                            maxLines = 1,
+                        )
+                    }
                 }
-                if (isRunning && runningElapsedLabel != null) {
+                if (!preview.isNullOrBlank()) {
                     Text(
-                        text = runningElapsedLabel,
+                        text = preview,
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                        color = AmberWarn.copy(alpha = 0.9f),
+                        color = colors.onSurfaceVariant,
                         maxLines = 1,
-                    )
-                } else if (!isRunning && durationLabel != null) {
-                    Text(
-                        text = durationLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant.copy(alpha = 0.72f),
-                        maxLines = 1,
-                    )
-                }
-                Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = "Inspect tool",
-                        tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
-                        modifier = Modifier.size(18.dp),
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(bottom = 2.dp),
                     )
                 }
             }
-            if (!preview.isNullOrBlank()) {
-                Text(
-                    text = preview,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(bottom = 2.dp),
+            Box(
+                modifier = Modifier.size(ACTIVITY_TIMELINE_CHEVRON_SLOT_DP.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "Inspect tool",
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
