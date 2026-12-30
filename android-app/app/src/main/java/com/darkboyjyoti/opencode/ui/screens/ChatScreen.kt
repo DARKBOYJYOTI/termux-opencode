@@ -224,6 +224,7 @@ import com.darkboyjyoti.opencode.data.ChatPart
 import com.darkboyjyoti.opencode.data.HeroGreeting
 import com.darkboyjyoti.opencode.data.HeroGreetingManager
 import com.darkboyjyoti.opencode.data.PromptAttachment
+import com.darkboyjyoti.opencode.data.localFile
 import com.darkboyjyoti.opencode.data.SessionInfo
 import com.darkboyjyoti.opencode.data.TermuxBridge
 import com.darkboyjyoti.opencode.ui.AppScreen
@@ -249,7 +250,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 private val CHAT_LIST_TOP_PADDING = 16.dp
 private val CHAT_LIST_ITEM_SPACING = 20.dp
@@ -271,7 +271,7 @@ fun ChatScreen(
     //   session's exact saved draft (zero cross-session bleed, zero rememberSaveable carryover across tabs).
     // - drop(1) skips the initial snapshot emission so hydration/session switches never overwrite disk drafts.
     // - Explicit __new_chat__ -> new session migration is handled atomically inside MainViewModel.ensureActiveSession().
-    val draftKey = state.currentSession?.id ?: "__new_chat__"
+    val draftKey = vm.draftOwner(state.settings.activeServerId, state.currentSession?.id)
     val textFieldState = remember(draftKey) {
         TextFieldState(initialText = vm.getDraftText(draftKey))
     }
@@ -304,7 +304,7 @@ fun ChatScreen(
     var isVoiceListening by remember { mutableStateOf(false) }
     var voiceBaseText by remember { mutableStateOf("") }
     var lastVoiceInjectedText by remember { mutableStateOf<String?>(null) }
-    val listState = rememberLazyListState()
+    val listState = androidx.compose.runtime.key(draftKey) { rememberLazyListState() }
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -475,7 +475,7 @@ fun ChatScreen(
     }
 
     val imagePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(com.darkboyjyoti.opencode.ui.MAX_PICKED_FILES)
+        ActivityResultContracts.PickMultipleVisualMedia()
     ) { uris ->
         if (pendingOwner == pickerOwner) vm.attachPickedFiles(uris, images = true)
         else if (uris.isNotEmpty()) vm.showToast("Chat changed. Select photos again.")
@@ -718,7 +718,8 @@ fun ChatScreen(
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val userSubmitNonce by vm.userSubmitNonce.collectAsStateWithLifecycle()
     var lastHandledSubmitNonce by remember { mutableIntStateOf(userSubmitNonce) }
-    var initialHistorySynced by remember(state.currentSession?.id) { mutableStateOf(false) }
+    var initialHistorySynced by remember(draftKey) { mutableStateOf(false) }
+    var manualControl by remember(draftKey) { mutableStateOf(false) }
     var bottomDockHeightPx by remember { mutableIntStateOf(0) }
     val bottomDockHeightDp = with(density) { bottomDockHeightPx.toDp() }
     var activeTurnSessionId by remember { mutableStateOf(state.currentSession?.id) }
@@ -730,7 +731,7 @@ fun ChatScreen(
     val server = state.settings.activeServerId
     var activeActivitySheetKey by remember(server, shellSession) { mutableStateOf<String?>(null) }
     var sessionSheetSteps by remember(server, shellSession) { mutableStateOf<List<ChatPart.ToolCall>>(emptyList()) }
-    var showHeaderMenu by remember(server, shellSession) { mutableStateOf(false) }
+    val headerMenu = remember(server, shellSession) { ChatMenuState() }
     var showRenameChatDialog by remember(server, shellSession) { mutableStateOf(false) }
     var renameChatInput by remember(server, shellSession) { mutableStateOf("") }
     var showConversationOutline by remember(server, shellSession) { mutableStateOf(false) }
@@ -803,7 +804,7 @@ fun ChatScreen(
 
     // Checks whether real message content (up to the 1.dp chat_bottom_anchor at total - 2,
     // excluding the blank chat_canvas_spacer at total - 1) is visible within the viewport.
-    val isAtBottom by remember {
+    val isAtBottom by remember(listState, density) {
         derivedStateOf {
             val info = listState.layoutInfo
             val total = info.totalItemsCount
@@ -820,11 +821,11 @@ fun ChatScreen(
         }
     }
 
-    val follow = remember(state.currentSession?.id) { AutoFollow(false) }
+    val follow = remember(draftKey) { AutoFollow(false) }
     var followTurnActive by remember(state.currentSession?.id) { mutableStateOf(false) }
 
     // True when real content reaches the bottom edge (including when Tools/Thinking drawer is expanded).
-    val isStrictlyAtContentBottom by remember {
+    val isStrictlyAtContentBottom by remember(listState) {
         derivedStateOf {
             val info = listState.layoutInfo
             val total = info.totalItemsCount
@@ -842,6 +843,7 @@ fun ChatScreen(
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput) {
+                    manualControl = true
                     follow.drag(available.y)
                 }
                 return Offset.Zero
@@ -922,46 +924,14 @@ fun ChatScreen(
         }
     }
 
-    // Persist scroll position across tab switches / subagent navigation / config changes
-    DisposableEffect(state.currentSession?.id) {
-        val sid = state.currentSession?.id
-        onDispose {
-            if (!sid.isNullOrBlank() && listState.layoutInfo.totalItemsCount > 0) {
-                vm.saveSessionScrollPosition(
-                    sid,
-                    listState.firstVisibleItemIndex,
-                    listState.firstVisibleItemScrollOffset,
-                )
-            }
+    // The old session must read its own measured list even when the new one is loading.
+    fun saveReadingPosition() {
+        if (shellSession != null && (initialHistorySynced || manualControl)) {
+            listState.bookmark()?.let { vm.saveSessionScrollPosition(draftKey, it) }
         }
     }
-
-    // Initial jump to bottom when opening an existing historical session (or restore saved scroll position)
-    LaunchedEffect(state.currentSession?.id, state.isLoadingMessages) {
-        if (!state.isLoadingMessages) {
-            if (!initialHistorySynced) {
-                initialHistorySynced = true
-                val sid = state.currentSession?.id
-                val savedPos = sid?.let { vm.consumeSessionScrollPosition(it) }
-                if (savedPos != null && state.messages.isNotEmpty()) {
-                    val maxIdx = (listState.layoutInfo.totalItemsCount - 1).takeIf { it > 0 } ?: Int.MAX_VALUE
-                    val safeIdx = savedPos.first.coerceIn(0, maxIdx)
-                    listState.scrollToItem(safeIdx, savedPos.second.coerceAtLeast(0))
-                } else if (activeTurnUserOrdinal < 0 && (state.messages.isNotEmpty() || hasLiveItem)) {
-                    if (bottomDockHeightPx == 0) {
-                        withTimeoutOrNull(350) {
-                            androidx.compose.runtime.snapshotFlow { bottomDockHeightPx }.first { it > 0 }
-                        }
-                    }
-                    withFrameNanos { }
-                    scrollToAbsoluteBottom(listState, animate = false)
-                    if (hasLiveItem) {
-                        followTurnActive = true
-                        follow.resume()
-                    }
-                }
-            }
-        }
+    DisposableEffect(draftKey, listState) {
+        onDispose { saveReadingPosition() }
     }
 
     val parentSessionId = state.currentSession?.parentID?.takeIf { it.isNotBlank() }
@@ -995,7 +965,8 @@ fun ChatScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .heightIn(min = titleHeight + 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -1080,7 +1051,7 @@ fun ChatScreen(
                     )
                 }
                 Box {
-                    CircularChromeButton(onClick = { showHeaderMenu = true }) {
+                    CircularChromeButton(onClick = headerMenu::open) {
                         Icon(
                             Icons.Rounded.MoreVert,
                             contentDescription = "Chat options",
@@ -1089,12 +1060,15 @@ fun ChatScreen(
                         )
                     }
                     DropdownMenu(
-                        expanded = showHeaderMenu,
-                        onDismissRequest = { showHeaderMenu = false },
+                        expanded = headerMenu.expanded,
+                        onDismissRequest = { headerMenu.dismiss() },
                         shape = RoundedCornerShape(18.dp),
                         containerColor = colors.surfaceVariant,
-                        modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
                     ) {
+                        DisposableEffect(headerMenu) {
+                            onDispose { headerMenu.exited() }
+                        }
                         DropdownMenuItem(
                             text = { Text(if (autoSpeakEnabled) "Mute auto voice replies" else "Enable auto voice replies") },
                             leadingIcon = {
@@ -1106,10 +1080,11 @@ fun ChatScreen(
                                 )
                             },
                             onClick = {
-                                showHeaderMenu = false
-                                val next = !autoSpeakEnabled
-                                com.darkboyjyoti.opencode.data.EdgeTtsManager.setAutoSpeakEnabled(context, next)
-                                vm.showToast(if (next) "Auto voice replies ON" else "Auto voice replies muted")
+                                headerMenu.dismiss {
+                                    val next = !autoSpeakEnabled
+                                    com.darkboyjyoti.opencode.data.EdgeTtsManager.setAutoSpeakEnabled(context, next)
+                                    vm.showToast(if (next) "Auto voice replies ON" else "Auto voice replies muted")
+                                }
                             },
                         )
                         val currentSessionId = state.currentSession?.id
@@ -1119,27 +1094,29 @@ fun ChatScreen(
                                 text = { Text(if (isPinned) "Unpin" else "Pin") },
                                 leadingIcon = { Icon(Icons.Rounded.PushPin, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(19.dp)) },
                                 onClick = {
-                                    showHeaderMenu = false
-                                    vm.togglePinSession(currentSessionId)
+                                    headerMenu.dismiss {
+                                        vm.togglePinSession(currentSessionId)
+                                    }
                                 },
                             )
                             DropdownMenuItem(
                                 text = { Text("Share") },
                                 leadingIcon = { Icon(Icons.Rounded.Share, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(19.dp)) },
                                 onClick = {
-                                    showHeaderMenu = false
-                                    val shareText = buildSessionShareText(state.currentSession?.title, state.messages)
-                                    if (shareText.isBlank()) {
-                                        vm.showToast("Nothing to share yet")
-                                    } else {
-                                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(android.content.Intent.EXTRA_SUBJECT, state.currentSession?.title?.ifBlank { "Chat" } ?: "Chat")
-                                            putExtra(android.content.Intent.EXTRA_TEXT, shareText)
+                                    headerMenu.dismiss {
+                                        val shareText = buildSessionShareText(state.currentSession?.title, state.messages)
+                                        if (shareText.isBlank()) {
+                                            vm.showToast("Nothing to share yet")
+                                        } else {
+                                            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(android.content.Intent.EXTRA_SUBJECT, state.currentSession?.title?.ifBlank { "Chat" } ?: "Chat")
+                                                putExtra(android.content.Intent.EXTRA_TEXT, shareText)
+                                            }
+                                            runCatching {
+                                                context.startActivity(android.content.Intent.createChooser(send, "Share chat"))
+                                            }.onFailure { vm.showToast("No app available to share") }
                                         }
-                                        runCatching {
-                                            context.startActivity(android.content.Intent.createChooser(send, "Share chat"))
-                                        }.onFailure { vm.showToast("No app available to share") }
                                     }
                                 },
                             )
@@ -1147,9 +1124,10 @@ fun ChatScreen(
                                 text = { Text("Rename") },
                                 leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(19.dp)) },
                                 onClick = {
-                                    showHeaderMenu = false
-                                    renameChatInput = state.currentSession?.title.orEmpty()
-                                    showRenameChatDialog = true
+                                    headerMenu.dismiss {
+                                        renameChatInput = state.currentSession?.title.orEmpty()
+                                        showRenameChatDialog = true
+                                    }
                                 },
                             )
                         }
@@ -1157,8 +1135,9 @@ fun ChatScreen(
                             text = { Text("Conversation outline") },
                             leadingIcon = { Icon(Icons.Rounded.FormatListBulleted, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(19.dp)) },
                             onClick = {
-                                showHeaderMenu = false
-                                showConversationOutline = true
+                                headerMenu.dismiss {
+                                    showConversationOutline = true
+                                }
                             },
                         )
                     }
@@ -1294,10 +1273,15 @@ fun ChatScreen(
                             val assistantRowCache = remember(state.currentSession?.id, state.settings.showReasoning) {
                                 HashMap<String, Pair<List<ChatPart>, List<ChatListRow>>>()
                             }
-                            val chatRows = remember(displayMessages, state.settings.showReasoning) {
+                            val livePills = remember(liveShellPills, runningSubagents) {
+                                liveShellPills.map(::backgroundShellPill) + runningSubagents.map {
+                                    BackgroundResultPill("subagent", targetSubagentId = it.id, stateTag = "running")
+                                }
+                            }
+                            val chatRows = remember(displayMessages, state.settings.showReasoning, childSubagents, livePills, draftKey) {
                                 // Bind any optimistic local user ID or synthetic active_assistant_turn to the
                                 // real server ID that replaces it so LazyListState NEVER loses its anchor key.
-                                val lastUser = displayMessages.lastOrNull { it.type == "user" }
+                                val lastUser = displayMessages.lastOrNull { it.type == "user" && !it.text.trimStart().startsWith("<background-result") }
                                 if (lastUser != null) {
                                     if (lastUser.id.startsWith("local_")) {
                                         lastPendingLocalUserKey = "user_${lastUser.id}"
@@ -1336,12 +1320,44 @@ fun ChatScreen(
                                     assistantRowCache = assistantRowCache,
                                     stableKeyAliases = stableKeyAliasMap,
                                     activeSyntheticAsstKey = lastPendingAsstKey,
+                                    children = childSubagents,
+                                    livePills = livePills,
                                 )
                             }
                             val activeTurnUserIndex = remember(chatRows, activeTurnUserOrdinal) {
                                 if (activeTurnUserOrdinal >= 0) chatRows.indexOfFirst { it.userOrdinal == activeTurnUserOrdinal } else -1
                             }
                             val latestChatRowsForOutline by rememberUpdatedState(chatRows)
+                            val extraRows = if (revertedCount > 0) 1 else 0
+                            val expectedRows by rememberUpdatedState(chatRows.size + extraRows + 2)
+                            val latestLive by rememberUpdatedState(hasLiveItem)
+                            val basePadding = with(density) { CHAT_LIST_BASE_BOTTOM_PADDING.roundToPx() }
+                            LaunchedEffect(listState, manualControl, userSubmitNonce, outlineScrollRequest, basePadding) {
+                                if (initialHistorySynced) return@LaunchedEffect
+                                if (manualControl || outlineScrollRequest != null || activeTurnUserOrdinal >= 0 ||
+                                    shouldHandlePromptSubmit(userSubmitNonce, lastHandledSubmitNonce)) {
+                                    initialHistorySynced = true
+                                    return@LaunchedEffect
+                                }
+                                snapshotFlow {
+                                    val layout = listState.layoutInfo
+                                    restoreReady(bottomDockHeightPx, basePadding, layout.afterContentPadding,
+                                        layout.totalItemsCount, expectedRows)
+                                }.first { it }
+                                if (manualControl) return@LaunchedEffect
+                                val saved = vm.sessionScrollPosition(draftKey)
+                                val target = saved?.resolve(latestChatRowsForOutline.map { it.key })
+                                if (target != null) {
+                                    listState.scrollToItem(target.first, target.second)
+                                } else {
+                                    scrollToAbsoluteBottom(listState, animate = false)
+                                    if (latestLive && !manualControl) {
+                                        followTurnActive = true
+                                        follow.resume()
+                                    }
+                                }
+                                initialHistorySynced = true
+                            }
                             val latestMessagesForOutline by rememberUpdatedState(state.messages)
                             LaunchedEffect(outlineScrollRequest) {
                                 val request = outlineScrollRequest ?: return@LaunchedEffect
@@ -1559,12 +1575,12 @@ fun ChatScreen(
                             var prevSessionIdForPrepend by remember { mutableStateOf(state.currentSession?.id) }
                             var prevFirstMsgIdForPrepend by remember { mutableStateOf(displayMessages.firstOrNull()?.id) }
                             var prevRowCountForPrepend by remember { mutableIntStateOf(chatRows.size) }
-                            var prevUserCountForPrepend by remember { mutableIntStateOf(displayMessages.count { it.type == "user" }) }
+                            var prevUserCountForPrepend by remember { mutableIntStateOf(chatRows.count { it.userOrdinal >= 0 }) }
                             LaunchedEffect(state.currentSession?.id, displayMessages.firstOrNull()?.id, chatRows.size) {
                                 val curSid = state.currentSession?.id
                                 val curFirstId = displayMessages.firstOrNull()?.id
                                 val curCount = chatRows.size
-                                val curUserCount = displayMessages.count { it.type == "user" }
+                                val curUserCount = chatRows.count { it.userOrdinal >= 0 }
                                 if (
                                     curSid != null &&
                                     curSid == prevSessionIdForPrepend &&
@@ -1600,13 +1616,18 @@ fun ChatScreen(
                                 state.currentSession?.id,
                                 state.hasMoreMessages,
                                 state.isLoadingOlderMessages,
+                                initialHistorySynced,
+                                showConversationOutline,
+                                state.olderPageFailed,
                                 state.isLoadingMessages,
                             ) {
-                                if (state.hasMoreMessages && !state.isLoadingOlderMessages && !state.isLoadingMessages) {
+                                if (initialHistorySynced && !showConversationOutline &&
+                                    state.hasMoreMessages && !state.isLoadingOlderMessages && !state.isLoadingMessages) {
                                     snapshotFlow { listState.firstVisibleItemIndex }
                                         .distinctUntilChanged()
                                         .collect { firstIdx ->
-                                            if (firstIdx <= 12 && displayMessages.isNotEmpty()) {
+                                            if (firstIdx <= 12 && displayMessages.isNotEmpty() &&
+                                                (!state.olderPageFailed || listState.isScrollInProgress)) {
                                                 vm.loadOlderMessages()
                                             }
                                         }
@@ -1628,6 +1649,7 @@ fun ChatScreen(
                                 verticalArrangement = Arrangement.Top,
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .graphicsLayer { alpha = if (initialHistorySynced || manualControl) 1f else 0f }
                                     .nestedScroll(autoFollowNestedScroll)
                                     .pointerInput(follow) {
                                         awaitEachGesture {
@@ -1635,6 +1657,7 @@ fun ChatScreen(
                                                 requireUnconsumed = false,
                                                 pass = PointerEventPass.Initial,
                                             )
+                                            manualControl = true
                                             follow.touch()
                                             try {
                                                 do {
@@ -1692,6 +1715,16 @@ fun ChatScreen(
                                             },
                                     ) {
                                         when (row) {
+                                            is ChatListRow.Pills -> BackgroundPillGroup(
+                                                items = row.items,
+                                                shells = shells,
+                                                children = childSubagents,
+                                                openShell = { selectedShellForDetail = it },
+                                                openChild = {
+                                                    saveReadingPosition()
+                                                    vm.selectSession(it)
+                                                },
+                                            )
                                             is ChatListRow.FullMessage -> {
                                                 val msg = row.msg
                                                 val lastUserPromptForTurn = remember(displayMessages, row.msgIndex) {
@@ -1712,13 +1745,7 @@ fun ChatScreen(
                                                     childSubagents = childSubagents,
                                                     shells = shells,
                                                     onOpenSubagent = { sub ->
-                                                        state.currentSession?.id?.let { curId ->
-                                                            vm.saveSessionScrollPosition(
-                                                                curId,
-                                                                listState.firstVisibleItemIndex,
-                                                                listState.firstVisibleItemScrollOffset,
-                                                            )
-                                                        }
+                                                        saveReadingPosition()
                                                         vm.selectSession(sub)
                                                     },
                                                     onOpenShell = { shell -> selectedShellForDetail = shell },
@@ -1895,22 +1922,6 @@ fun ChatScreen(
                                         }
                                     }
                                 }
-                                if (liveShellPills.isNotEmpty()) {
-                                    items(
-                                        items = liveShellPills,
-                                        key = { "live_shell_${it.shellId}" },
-                                        contentType = { "live_shell_pill" },
-                                    ) { shell ->
-                                        AnimatedBackgroundResultPill(
-                                            pill = backgroundShellPill(shell),
-                                            icon = Icons.Rounded.Terminal,
-                                            tint = EmeraldOk,
-                                            onClick = { selectedShellForDetail = shell },
-                                            clickLabel = "Open shell output",
-                                            isLive = true,
-                                        )
-                                    }
-                                }
                                 item(key = "chat_bottom_anchor", contentType = "bottom_anchor") {
                                     Spacer(Modifier.height(1.dp))
                                 }
@@ -2049,13 +2060,7 @@ fun ChatScreen(
                                         },
                                         onDismiss = { activeActivitySheetKey = null },
                                         onOpenSubagentSession = { subId ->
-                                            if (!curSessionIdForNav.isNullOrBlank()) {
-                                                vm.saveSessionScrollPosition(
-                                                    curSessionIdForNav,
-                                                    listState.firstVisibleItemIndex,
-                                                    listState.firstVisibleItemScrollOffset,
-                                                )
-                                            }
+                                            saveReadingPosition()
                                             vm.openSessionById(subId)
                                         },
                                     )
@@ -3093,15 +3098,14 @@ fun ChatScreen(
                             enter = fadeIn(tween(150)) + expandVertically(tween(180)),
                             exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
                         ) {
-                            Row(
+                            androidx.compose.foundation.lazy.LazyRow(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
                                     .padding(top = 2.dp, bottom = 2.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                state.pendingAttachments.forEach { att ->
+                                items(state.pendingAttachments, key = { it.id }) { att ->
                                     AttachmentPreviewTile(
                                         attachment = att,
                                         onRemove = { vm.removeAttachment(att.id) },
@@ -3826,6 +3830,7 @@ fun ChatScreen(
             hasMoreMessages = state.hasMoreMessages,
             isLoadingMessages = state.isLoadingMessages,
             isLoadingOlderMessages = state.isLoadingOlderMessages,
+            olderPageFailed = state.olderPageFailed,
             isLoadingFullHistory = state.isLoadingFullHistory,
             fullHistoryLoadFailed = state.fullHistoryLoadFailed,
             onLoadOlderMessages = { vm.loadOlderMessages() },
@@ -3855,6 +3860,7 @@ private fun ConversationOutlineDialog(
     hasMoreMessages: Boolean,
     isLoadingMessages: Boolean,
     isLoadingOlderMessages: Boolean,
+    olderPageFailed: Boolean,
     isLoadingFullHistory: Boolean,
     fullHistoryLoadFailed: Boolean,
     onLoadOlderMessages: () -> Unit,
@@ -3903,6 +3909,7 @@ private fun ConversationOutlineDialog(
 
     LaunchedEffect(
         outlineListState,
+        olderPageFailed,
         trimmedQuery.isBlank(),
         hasMoreMessages,
         isLoadingOlderMessages,
@@ -3910,7 +3917,7 @@ private fun ConversationOutlineDialog(
         isLoadingFullHistory,
     ) {
         if (
-            trimmedQuery.isNotBlank() ||
+            trimmedQuery.isNotBlank() || olderPageFailed ||
             !hasMoreMessages ||
             isLoadingOlderMessages ||
             isLoadingMessages ||
@@ -4147,7 +4154,7 @@ private fun ConversationOutlineDialog(
                                 }
                             }
                         }
-                    } else if (fullOutline.isEmpty()) {
+                    } else if (fullOutline.isEmpty() && !hasMoreMessages) {
                         Box(
                             modifier = Modifier.fillMaxWidth().weight(1f),
                             contentAlignment = Alignment.Center,
@@ -4178,59 +4185,42 @@ private fun ConversationOutlineDialog(
                                         )
                                     }
                                 }
-                                androidx.compose.animation.AnimatedVisibility(
-                                    visible = isLoadingOlderMessages,
-                                    enter = fadeIn(tween(150)),
-                                    exit = fadeOut(tween(180)),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .padding(bottom = 4.dp),
-                                ) {
-                                    Surface(
-                                        color = colors.surfaceVariant,
-                                        contentColor = colors.onSurface,
-                                        shape = RoundedCornerShape(999.dp),
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            CircularProgressIndicator(
-                                                color = colors.primary,
-                                                strokeWidth = 1.8.dp,
-                                                modifier = Modifier.size(12.dp),
-                                            )
-                                            Text(
-                                                text = "Loading older messages…",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                }
                             }
-                            if (shouldShowOutlineOlderHint(trimmedQuery, hasMoreMessages, isLoadingOlderMessages)) {
+                            if (outlineFooterVisible(trimmedQuery, hasMoreMessages, isLoadingOlderMessages || isLoadingFullHistory)) {
+                                var showProgress by remember { mutableStateOf(false) }
+                                val loading = isLoadingOlderMessages || isLoadingFullHistory
+                                LaunchedEffect(loading) {
+                                    if (loading) delay(160)
+                                    showProgress = loading
+                                }
+                                val busy = loading && showProgress
+                                val retry = olderPageFailed && !loading
+                                val shortList = !outlineListState.canScrollForward && !outlineListState.canScrollBackward
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { showOlderContextInfo = true }
-                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp)
+                                        .clickable { showOlderContextInfo = true },
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Info,
-                                        contentDescription = "Older context help",
-                                        tint = colors.onSurfaceVariant.copy(alpha = 0.75f),
-                                        modifier = Modifier.size(13.dp),
+                                    Icon(Icons.Rounded.Info, "Older context help", tint = colors.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp))
+                                    if (busy) CircularProgressIndicator(
+                                        modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = colors.primary,
                                     )
-                                    Spacer(Modifier.width(4.dp))
                                     Text(
-                                        text = OUTLINE_OLDER_CONTEXT_HINT,
+                                        text = when {
+                                            busy -> "Loading older messages…"
+                                            retry -> "Could not load messages. Retry"
+                                            shortList -> "Load older messages"
+                                            else -> OUTLINE_OLDER_CONTEXT_HINT
+                                        },
+                                        modifier = if ((retry || shortList) && !loading)
+                                            Modifier.clickable { onLoadOlderMessages() }.padding(vertical = 5.dp)
+                                        else Modifier,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant.copy(alpha = 0.75f),
+                                        color = if (retry) colors.primary else colors.onSurfaceVariant,
                                     )
                                 }
                             }
@@ -4893,9 +4883,32 @@ fun ClaudeBottomNavBar(
 }
 
 @Composable
-private fun rememberDecodedThumbnail(dataUri: String): ImageBitmap? {
+private fun rememberDecodedThumbnail(attachment: PromptAttachment): ImageBitmap? {
+    val dataUri = attachment.uri
+    val context = LocalContext.current
     var bmp by remember(dataUri) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(dataUri) {
+        if (attachment.blobKey != null && attachment.kind == "image") {
+            bmp = withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = attachment.localFile(java.io.File(context.noBackupFilesDir, "prompt-files"))!!
+                    if (android.os.Build.VERSION.SDK_INT >= 28) {
+                        android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(file)) { decoder, info, _ ->
+                            decoder.setTargetSampleSize(((maxOf(info.size.width, info.size.height) + 319) / 320).coerceAtLeast(1))
+                        }.asImageBitmap()
+                    } else {
+                        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(file.path, opts)
+                        opts.inJustDecodeBounds = false
+                        var sample = 1
+                        while (maxOf(opts.outWidth, opts.outHeight) / sample > 320) sample *= 2
+                        opts.inSampleSize = sample
+                        BitmapFactory.decodeFile(file.path, opts)?.asImageBitmap()
+                    }
+                }.getOrNull()
+            }
+            return@LaunchedEffect
+        }
         if (!dataUri.startsWith("data:image/")) {
             bmp = null
             return@LaunchedEffect
@@ -4924,7 +4937,7 @@ private fun AttachmentPreviewTile(
     onRemove: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    val thumb = rememberDecodedThumbnail(attachment.uri)
+    val thumb = rememberDecodedThumbnail(attachment)
 
     if (thumb != null) {
         Box(modifier = Modifier.size(72.dp)) {
@@ -5378,6 +5391,42 @@ private fun InlineStepGroupRow(
 @Suppress("UNUSED_PARAMETER")
 internal fun isHiddenBackgroundResult(text: String, childSubagents: List<SessionInfo>): Boolean = false
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun BackgroundPillGroup(
+    items: List<BackgroundResultPill>,
+    shells: List<BackgroundShell>,
+    children: List<SessionInfo>,
+    openShell: (BackgroundShell) -> Unit,
+    openChild: (SessionInfo) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    androidx.compose.foundation.layout.FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        items.forEach { pill ->
+            val child = children.firstOrNull { it.id == pill.targetSubagentId }
+            val shell = pill.shellId?.let { id -> shells.firstOrNull { it.shellId == id || it.jobId == id } }
+            val click: (() -> Unit)? = when {
+                child != null -> { { openChild(child) } }
+                shell != null -> { { openShell(shell) } }
+                else -> null
+            }
+            val agent = pill.label == "subagent"
+            AnimatedBackgroundResultPill(
+                pill = pill,
+                icon = if (agent) Icons.Rounded.AutoAwesome else Icons.Rounded.Terminal,
+                tint = if (agent) VioletSkill else EmeraldOk,
+                onClick = click,
+                clickLabel = if (agent) "Open subagent" else "Open shell output",
+                isLive = pill.stateTag == "running",
+            )
+        }
+    }
+}
+
 @Composable
 private fun AnimatedBackgroundResultPill(
     pill: BackgroundResultPill,
@@ -5388,79 +5437,68 @@ private fun AnimatedBackgroundResultPill(
     isLive: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
-    var visible by remember(pill) { mutableStateOf(false) }
-    LaunchedEffect(pill) { visible = true }
     val label = backgroundPillDisplayLabel(pill)
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.86f),
-        exit = fadeOut(tween(120)) + scaleOut(tween(140), targetScale = 0.9f),
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    val opacity by animateFloatAsState(if (entered) 1f else 0f, tween(160), label = "pill_enter")
+    Surface(
+        color = colors.surfaceVariant.copy(alpha = 0.78f),
+        shape = RoundedCornerShape(999.dp),
+        modifier = Modifier
+            .widthIn(max = 190.dp)
+            .graphicsLayer { alpha = opacity }
+            .border(
+                1.dp,
+                if (onClick != null) colors.primary.copy(alpha = 0.35f) else colors.outline.copy(alpha = 0.6f),
+                RoundedCornerShape(999.dp),
+            )
+            .clip(RoundedCornerShape(999.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 1.dp),
-            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Surface(
-                color = colors.surfaceVariant.copy(alpha = 0.78f),
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier
-                    .widthIn(max = 190.dp)
-                    .border(
-                        1.dp,
-                        if (onClick != null) colors.primary.copy(alpha = 0.35f) else colors.outline.copy(alpha = 0.6f),
-                        RoundedCornerShape(999.dp),
-                    )
-                    .clip(RoundedCornerShape(999.dp))
-                    .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (isLive) {
-                        val pulse = rememberInfiniteTransition(label = "bg_pill_pulse")
-                        val pulseAlpha by pulse.animateFloat(
-                            initialValue = 0.4f,
-                            targetValue = 1f,
-                            animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
-                            label = "bg_pill_alpha",
-                        )
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier
-                                .size(11.dp)
-                                .graphicsLayer { alpha = pulseAlpha },
-                        )
-                    } else {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier.size(11.dp),
-                        )
-                    }
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (onClick != null) colors.onSurface else colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (onClick != null) {
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = clickLabel,
-                            tint = colors.primary,
-                            modifier = Modifier.size(13.dp),
-                        )
-                    }
-                }
+            if (isLive) {
+                val pulse = rememberInfiniteTransition(label = "bg_pill_pulse")
+                val pulseAlpha by pulse.animateFloat(
+                    initialValue = 0.4f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
+                    label = "bg_pill_alpha",
+                )
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier
+                        .size(11.dp)
+                        .graphicsLayer { alpha = pulseAlpha },
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(11.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (onClick != null) colors.onSurface else colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (onClick != null) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = clickLabel,
+                    tint = colors.primary,
+                    modifier = Modifier.size(13.dp),
+                )
             }
         }
     }
@@ -6319,11 +6357,20 @@ private fun MessageItem(
     }
 }
 
-private sealed interface ChatListRow {
+internal sealed interface ChatListRow {
     val key: String
     val contentType: String
     val topSpacingDp: Dp
     val userOrdinal: Int
+
+    data class Pills(
+        override val key: String,
+        val items: List<BackgroundResultPill>,
+        override val topSpacingDp: Dp,
+    ) : ChatListRow {
+        override val contentType = "background_pills"
+        override val userOrdinal = -1
+    }
 
     data class FullMessage(
         override val key: String,
@@ -6381,12 +6428,14 @@ private sealed interface ChatListRow {
 
 private const val MAX_BLOCKS_PER_SELECTION_GROUP = 16
 
-private fun buildChatListRows(
+internal fun buildChatListRows(
     displayMessages: List<ChatMessage>,
     showReasoning: Boolean,
     assistantRowCache: MutableMap<String, Pair<List<ChatPart>, List<ChatListRow>>>? = null,
     stableKeyAliases: Map<String, String> = emptyMap(),
     activeSyntheticAsstKey: String? = null,
+    children: List<SessionInfo> = emptyList(),
+    livePills: List<BackgroundResultPill> = emptyList(),
 ): List<ChatListRow> {
     val out = ArrayList<ChatListRow>(displayMessages.size * 3)
     val usedStableIds = HashSet<String>(displayMessages.size)
@@ -6397,8 +6446,26 @@ private fun buildChatListRows(
         while (!usedRowKeys.add("${base}_$n")) n++
         return "${base}_$n"
     }
+    fun appendPills(key: String, pills: List<BackgroundResultPill>) {
+        if (pills.isEmpty()) return
+        val previous = out.lastOrNull() as? ChatListRow.Pills
+        if (previous != null) {
+            out[out.lastIndex] = previous.copy(items = previous.items + pills)
+        } else {
+            out.add(ChatListRow.Pills(claimRowKey(key), pills, if (out.isEmpty()) 0.dp else 6.dp))
+        }
+    }
     var userOrd = 0
     displayMessages.forEachIndexed { msgIdx, msg ->
+        val pill = when (msg.type) {
+            "background_shell" -> msg.backgroundShell?.let(::backgroundShellPill)
+            "user" -> parseBackgroundResultPill(msg.text, children)
+            else -> null
+        }
+        if (pill != null) {
+            appendPills("pills_${msg.id}", listOf(pill))
+            return@forEachIndexed
+        }
         val topPad = if (msgIdx == 0) 0.dp else CHAT_LIST_ITEM_SPACING
         if (msg.type != "assistant") {
             val ord = if (msg.type == "user") userOrd++ else -1
@@ -6528,6 +6595,7 @@ private fun buildChatListRows(
             }
         }
     }
+    appendPills("live_background_pills", livePills)
     // Final defensive deduplication pass for cached body rows
     val dedupSeen = HashSet<String>(out.size)
     for (i in out.indices) {
@@ -6540,6 +6608,7 @@ private fun buildChatListRows(
                 k = "${r.key}_$n"
             }
             out[i] = when (r) {
+                is ChatListRow.Pills -> r.copy(key = k)
                 is ChatListRow.FullMessage -> r.copy(key = k)
                 is ChatListRow.AssistantHeader -> r.copy(key = k)
                 is ChatListRow.AssistantSteps -> r.copy(key = k)

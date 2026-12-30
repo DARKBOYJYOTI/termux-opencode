@@ -4,6 +4,9 @@ import android.app.Application
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import com.darkboyjyoti.opencode.ui.screens.ChatBookmark
+import com.darkboyjyoti.opencode.data.stageAttachment
+import com.darkboyjyoti.opencode.data.selectedFiles
 import android.webkit.MimeTypeMap
 import android.os.StatFs
 import androidx.core.content.FileProvider
@@ -189,6 +192,7 @@ data class AppUiState(
     val isLoadingMessages: Boolean = false,
     val hasMoreMessages: Boolean = false,
     val isLoadingOlderMessages: Boolean = false,
+    val olderPageFailed: Boolean = false,
     val isLoadingFullHistory: Boolean = false,
     val fullHistoryLoadFailed: Boolean = false,
     val streamingText: String = "",
@@ -336,7 +340,8 @@ data class AppUiState(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = AppPrefs(application)
-    private val api = OpenCodeApi()
+    private val attachmentDir = File(application.noBackupFilesDir, "prompt-files")
+    private val api = OpenCodeApi(attachmentDir)
     val feedback = FeedbackManager(application)
 
     private val _state = MutableStateFlow(AppUiState())
@@ -402,7 +407,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var saveDraftsJob: Job? = null
 
     private val scrollPositionsLock = Any()
-    private val savedScrollPositions = LinkedHashMap<String, Pair<Int, Int>>()
+    private val savedScrollPositions = LinkedHashMap<String, ChatBookmark>()
 
     private val _userSubmitNonce = MutableStateFlow(0)
     val userSubmitNonce: StateFlow<Int> = _userSubmitNonce.asStateFlow()
@@ -410,11 +415,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _newChatFocusNonce = MutableStateFlow(0)
     val newChatFocusNonce: StateFlow<Int> = _newChatFocusNonce.asStateFlow()
 
-    fun saveSessionScrollPosition(sessionId: String, firstVisibleIndex: Int, firstVisibleOffset: Int) {
+    internal fun saveSessionScrollPosition(sessionId: String, position: ChatBookmark) {
         if (sessionId.isBlank()) return
         synchronized(scrollPositionsLock) {
             savedScrollPositions.remove(sessionId)
-            savedScrollPositions[sessionId] = firstVisibleIndex.coerceAtLeast(0) to firstVisibleOffset.coerceAtLeast(0)
+            savedScrollPositions[sessionId] = position
             while (savedScrollPositions.size > 40) {
                 val oldest = savedScrollPositions.keys.firstOrNull() ?: break
                 savedScrollPositions.remove(oldest)
@@ -422,11 +427,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun consumeSessionScrollPosition(sessionId: String): Pair<Int, Int>? =
-        synchronized(scrollPositionsLock) { savedScrollPositions.remove(sessionId) }
+    internal fun sessionScrollPosition(sessionId: String): ChatBookmark? =
+        synchronized(scrollPositionsLock) { savedScrollPositions[sessionId] }
 
     fun activeDraftKey(sessionId: String? = _state.value.currentSession?.id): String =
-        sessionId ?: "__new_chat__"
+        draftOwner(_state.value.settings.activeServerId, sessionId)
+
+    fun draftOwner(server: String, sessionId: String?): String =
+        "$server:${sessionId ?: "__new_chat__"}"
 
     fun getDraftText(key: String): String =
         synchronized(draftsLock) { promptDrafts[key]?.text.orEmpty() }
@@ -501,16 +509,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ),
                     snapshot,
                 )
-                draftsFile.writeText(encoded)
+                synchronized(draftsFile) {
+                    coroutineContext.ensureActive()
+                    val atomic = android.util.AtomicFile(draftsFile)
+                    val stream = atomic.startWrite()
+                    try {
+                        stream.write(encoded.toByteArray())
+                        atomic.finishWrite(stream)
+                    } catch (e: Exception) {
+                        atomic.failWrite(stream)
+                        throw e
+                    }
+                }
             }
         }
     }
 
-    private suspend fun loadDraftsFromDisk() {
+    // Only collect on startup, before imports or sends can hold references.
+    private fun cleanupAttachments(retained: Set<String>) {
+        attachmentDir.listFiles()?.forEach { file ->
+            if (file.name !in retained && file.isFile) file.delete()
+        }
+    }
+
+    private suspend fun loadDraftsFromDisk(server: String) {
         withContext(Dispatchers.IO) {
             runCatching {
-                if (!draftsFile.exists()) return@runCatching
-                val raw = draftsFile.readText()
+                if (!draftsFile.exists()) {
+                    cleanupAttachments(emptySet())
+                    return@runCatching
+                }
+                val raw = android.util.AtomicFile(draftsFile).openRead().bufferedReader().use { it.readText() }
                 if (raw.isBlank()) return@runCatching
                 val decoded = draftJson.decodeFromString(
                     kotlinx.serialization.builtins.MapSerializer(
@@ -521,22 +550,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 synchronized(draftsLock) {
                     decoded.forEach { (k, v) ->
-                        if (!promptDrafts.containsKey(k)) {
-                            promptDrafts[k] = v
+                        val key = if (':' in k) k else draftOwner(server, k)
+                        if (!promptDrafts.containsKey(key)) {
+                            promptDrafts[key] = v
                         }
                     }
                 }
-                _state.update { st ->
-                    val curKey = activeDraftKey(st.currentSession?.id)
-                    st.copy(
-                        draftsLoadedVersion = st.draftsLoadedVersion + 1,
-                        pendingAttachments = if (st.pendingAttachments.isEmpty()) {
-                            getDraftAttachments(curKey)
-                        } else {
-                            st.pendingAttachments
-                        },
-                    )
-                }
+                cleanupAttachments(decoded.values.flatMap { it.attachments }.mapNotNull { it.blobKey }.toSet())
             }
         }
     }
@@ -563,13 +583,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            loadDraftsFromDisk()
             var s = prefs.settingsFlow.first()
             // On cold app launch, always connect to the user's chosen Default Server!
             if (s.defaultServerId != s.activeServerId && s.servers.any { it.id == s.defaultServerId }) {
                 prefs.setActiveServer(s.defaultServerId)
                 s = prefs.settingsFlow.first()
             }
+            loadDraftsFromDisk(s.activeServerId)
             api.baseUrl = s.serverUrl
             api.password = s.serverPassword
             val needsSetup = !s.onboardingCompleted
@@ -579,7 +599,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     setupStep = if (needsSetup) SetupStep.CHOOSE_MODE else SetupStep.NONE,
                     currentSession = null,
                     messages = emptyList(),
-                    pendingAttachments = getDraftAttachments("__new_chat__"),
+                    pendingAttachments = getDraftAttachments(draftOwner(s.activeServerId, null)),
+                    draftsLoadedVersion = it.draftsLoadedVersion + 1,
                 )
             }
             prefsLoaded = true
@@ -596,7 +617,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 prefs.settingsFlow.collect { updated ->
                     api.baseUrl = updated.serverUrl
                     api.password = updated.serverPassword
-                    _state.update { it.copy(settings = updated) }
+                    _state.update { st ->
+                        if (st.settings.activeServerId == updated.activeServerId) st.copy(settings = updated)
+                        else st.copy(settings = updated, pendingAttachments = getDraftAttachments(draftOwner(updated.activeServerId, null)))
+                    }
                 }
             }
 
@@ -947,68 +971,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ── Attachments (Gallery Image, Image URL, Local File) ───────────────────
 
-    private fun compressImageBytesIfNeeded(rawBytes: ByteArray, mime: String): Pair<ByteArray, String> {
-        // Keep small PNGs/WebPs/GIFs untouched; downsample & JPEG-compress large photos to prevent OOM & slow draft JSON writes.
-        if (mime.equals("image/gif", ignoreCase = true) || mime.equals("image/svg+xml", ignoreCase = true)) {
-            return rawBytes to mime
-        }
-        if (rawBytes.size <= 700 * 1024) {
-            return rawBytes to mime
-        }
-        return runCatching {
-            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
-            val srcW = bounds.outWidth
-            val srcH = bounds.outHeight
-            if (srcW <= 0 || srcH <= 0) return@runCatching rawBytes to mime
-            val maxEdge = 2048
-            var sample = 1
-            while (maxOf(srcW / sample, srcH / sample) > maxEdge * 2) {
-                sample *= 2
-            }
-            val decodeOpts = android.graphics.BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
-            }
-            val decoded = android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
-                ?: return@runCatching rawBytes to mime
-            val scaled = if (maxOf(decoded.width, decoded.height) > maxEdge) {
-                val ratio = maxEdge.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
-                val nw = (decoded.width * ratio).toInt().coerceAtLeast(1)
-                val nh = (decoded.height * ratio).toInt().coerceAtLeast(1)
-                android.graphics.Bitmap.createScaledBitmap(decoded, nw, nh, true).also {
-                    if (it !== decoded) decoded.recycle()
-                }
-            } else decoded
-            val out = java.io.ByteArrayOutputStream()
-            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
-            scaled.recycle()
-            val compressed = out.toByteArray()
-            if (compressed.size < rawBytes.size) compressed to "image/jpeg" else rawBytes to mime
-        }.getOrDefault(rawBytes to mime)
-    }
-
     fun attachContentUri(uri: Uri, displayName: String = "image.png") =
         attachPickedFiles(listOf(uri), images = true, fallback = displayName)
 
-    private fun readPickedFile(uri: Uri, images: Boolean, fallback: String): PromptAttachment {
+    private suspend fun readPickedFile(uri: Uri, images: Boolean, fallback: String): PromptAttachment {
         val cr = getApplication<Application>().contentResolver
         val name = runCatching {
             cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             }
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
-        val mime = cr.getType(uri)?.takeUnless { it.isBlank() || it == "application/octet-stream" }
-            ?: if (images) "image/png" else "text/plain"
-        val image = mime.startsWith("image/")
-        require(!images || image) { "Unsupported image" }
-        val limit = (if (image) 15 else 2) * 1024 * 1024
-        val bytes = cr.openInputStream(uri)?.use { it.readAttachmentBytes(limit) }
-            ?: error("Could not read $name")
-        if (!image) require(bytes.none { it == 0.toByte() }) { "Binary file: $name" }
-        val (data, type) = if (image) compressImageBytesIfNeeded(bytes, mime) else bytes to mime
-        return PromptAttachment(UUID.randomUUID().toString(), "data:$type;base64,${Base64.encodeToString(data, Base64.NO_WRAP)}",
-            name, if (image) "image" else "text")
+        val job = kotlinx.coroutines.currentCoroutineContext()
+        return cr.openInputStream(uri)?.use { stream ->
+            stageAttachment(attachmentDir, stream, name, images) { job.ensureActive() }
+        } ?: error("Could not read $name")
     }
 
     fun attachPickedFiles(uris: List<Uri>, images: Boolean, fallback: String? = null) {
@@ -1016,7 +992,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val owner = activeDraftKey()
         val server = _state.value.settings.activeServerId
         fun current() = owner == activeDraftKey() && server == _state.value.settings.activeServerId
-        val files = uris.distinct().take(MAX_PICKED_FILES)
+        val files = selectedFiles(uris)
         viewModelScope.launch {
             if (!current()) return@launch
             if (_state.value.attachmentProgress != null) {
@@ -1025,21 +1001,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val added = mutableListOf<PromptAttachment>()
             var reason: String? = null
-            var used = _state.value.pendingAttachments.sumOf { it.uri.length.toLong() }
             try {
                 for ((index, uri) in files.withIndex()) {
                     if (!current()) return@launch
+                    coroutineContext.ensureActive()
                     _state.update { it.copy(attachmentProgress = "Attaching ${index + 1}/${files.size}") }
                     try {
                         val att = withContext(Dispatchers.IO) {
                             readPickedFile(uri, images, fallback ?: if (images) "photo_${index + 1}.jpg" else "file_${index + 1}.txt")
                         }
                         if (!current()) return@launch
-                        require(used + att.uri.length <= MAX_DRAFT_DATA) { "24 MB encoded attachment limit" }
                         require((_state.value.pendingAttachments + added).none { it.uri == att.uri && it.name == att.name }) {
                             "Duplicate file"
                         }
-                        used += att.uri.length
                         added.add(att)
                     } catch (e: CancellationException) {
                         throw e
@@ -1050,7 +1024,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (!current()) return@launch
                 if (added.isNotEmpty()) appendAttachments(added)
                 val skipped = uris.size - added.size
-                if (skipped > 0) showToast("Attached ${added.size}, skipped $skipped: ${reason ?: "duplicate or selection limit"}")
+                if (skipped > 0) showToast("Attached ${added.size}, skipped $skipped: ${reason ?: "duplicate"}")
             } finally {
                 _state.update { it.copy(attachmentProgress = null) }
             }
@@ -1067,16 +1041,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun attachImageUrl(url: String) {
         if (url.isBlank()) return
         viewModelScope.launch {
+            val owner = activeDraftKey()
             _state.update { it.copy(toastMessage = "Fetching image...") }
-            runCatching { api.fetchImageAsDataUri(url) }
-                .onSuccess { (dataUri, name) ->
-                    val att = PromptAttachment(UUID.randomUUID().toString(), dataUri, name, "url")
-                    feedback.hapticTick(_state.value.settings.hapticFeedback)
-                    _state.update { it.copy(pendingAttachments = it.pendingAttachments + att, toastMessage = "Attached $name") }
-                }
-                .onFailure { e ->
-                    _state.update { it.copy(errorMessage = e.message) }
-                }
+            try {
+                val att = api.fetchImageAttachment(url)
+                if (owner != activeDraftKey()) return@launch
+                if (_state.value.pendingAttachments.any { it.uri == att.uri && it.name == att.name }) showToast("Duplicate file")
+                else appendAttachments(listOf(att))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (owner == activeDraftKey()) showToast(e.message ?: "Cannot attach image")
+            }
         }
     }
 
@@ -1131,6 +1107,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update {
                 it.copy(
                     settings = latestSettings,
+                    pendingAttachments = if (it.settings.activeServerId == activeId) it.pendingAttachments
+                        else getDraftAttachments(draftOwner(activeId, null)),
                     connection = ConnectionState.CONNECTING,
                     isStartingServer = false,
                     termuxExternalAppsDisabled = false,
@@ -2168,11 +2146,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isLoadingMessages = cachedEntry == null,
                 hasMoreMessages = cachedEntry?.second != null,
                 isLoadingOlderMessages = false,
+                olderPageFailed = false,
                 isLoadingFullHistory = false,
                 fullHistoryLoadFailed = false,
                 streamingText = "",
                 streamingReasoning = "",
-                pendingAttachments = getDraftAttachments(session.id),
+                pendingAttachments = getDraftAttachments(activeDraftKey(session.id)),
             )
         }
         if (sessionDir.isNotBlank() && !sessionDir.trimEnd('/', '\\').equals(prevDir.trimEnd('/', '\\'), ignoreCase = false)) {
@@ -2241,11 +2220,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isLoadingMessages = false,
                 hasMoreMessages = false,
                 isLoadingOlderMessages = false,
+                olderPageFailed = false,
                 isLoadingFullHistory = false,
                 fullHistoryLoadFailed = false,
                 streamingText = "",
                 streamingReasoning = "",
-                pendingAttachments = getDraftAttachments("__new_chat__"),
+                pendingAttachments = getDraftAttachments(activeDraftKey(null)),
                 screen = AppScreen.CHAT,
             )
         }
@@ -2690,23 +2670,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val sid = stNow.currentSession?.id ?: return
         val cursor = currentMessagesNextCursor ?: return
         if (stNow.isLoadingOlderMessages || stNow.isLoadingFullHistory || stNow.isLoadingMessages) return
-        loadOlderMessagesJob?.cancel()
+        if (loadOlderMessagesJob?.isActive == true || !stNow.hasMoreMessages) return
+        val owner = activeDraftKey()
+        _state.update { it.copy(isLoadingOlderMessages = true, olderPageFailed = false) }
         loadOlderMessagesJob = viewModelScope.launch {
-            _state.update { it.copy(isLoadingOlderMessages = true) }
             try {
-                val page = runCatching {
-                    api.getSessionMessagesPage(sid, limit = 30, cursor = cursor)
-                }.getOrNull()
-                if (_state.value.currentSession?.id != sid) return@launch
-                if (page == null) {
-                    _state.update { it.copy(isLoadingOlderMessages = false) }
+                val page = api.getSessionMessagesPage(sid, limit = 30, cursor = cursor)
+                coroutineContext.ensureActive()
+                if (activeDraftKey() != owner) return@launch
+                if (page.nextCursor == cursor) {
+                    _state.update { it.copy(isLoadingOlderMessages = false, olderPageFailed = true) }
                     return@launch
                 }
                 var cachedPair: Pair<List<ChatMessage>, String?>? = null
                 _state.update { st ->
                     val existingIds = st.messages.map { it.id }.toSet()
                     val older = page.messages.filter { it.id !in existingIds }
-                    if (older.isEmpty()) {
+                    if (older.isEmpty() && page.nextCursor == null) {
                         currentMessagesNextCursor = null
                         cachedPair = st.messages to null
                         st.copy(hasMoreMessages = false, isLoadingOlderMessages = false)
@@ -2726,9 +2706,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         sessionMessagesCache[sid] = pair
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
-                if (_state.value.currentSession?.id == sid) {
-                    _state.update { it.copy(isLoadingOlderMessages = false) }
+                if (activeDraftKey() == owner) {
+                    _state.update { it.copy(isLoadingOlderMessages = false, olderPageFailed = true) }
                 }
             }
         }
@@ -2747,7 +2729,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (stNow.isLoadingOlderMessages || stNow.isLoadingFullHistory || stNow.isLoadingMessages) return
         loadOlderMessagesJob?.cancel()
         loadOlderMessagesJob = viewModelScope.launch {
-            _state.update { it.copy(isLoadingFullHistory = true, fullHistoryLoadFailed = false) }
+            _state.update { it.copy(isLoadingFullHistory = true, fullHistoryLoadFailed = false, olderPageFailed = false) }
             var cursor: String? = initialCursor
             val seenCursors = HashSet<String>()
             var failed = false
@@ -2761,6 +2743,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val page = runCatching {
                         api.getSessionMessagesPage(sid, limit = 200, cursor = cursor)
                     }.getOrNull()
+                    coroutineContext.ensureActive()
                     if (page == null) {
                         failed = true
                         break
@@ -2934,19 +2917,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val draftKeyBefore = activeDraftKey()
+        val sendServer = _state.value.settings.activeServerId
         _state.update { it.copy(isSending = true) }
         viewModelScope.launch {
             if (sseJob?.isActive != true) {
                 startSseLoop()
             }
             val session = ensureActiveSession() ?: run {
-                _state.update { it.copy(isSending = false, pendingComposerInsert = text) }
+                _state.update { it.copy(isSending = false,
+                    pendingComposerInsert = if (draftKeyBefore == activeDraftKey()) text else it.pendingComposerInsert) }
+                return@launch
+            }
+            if (_state.value.settings.activeServerId != sendServer || _state.value.currentSession?.id != session.id) {
+                _state.update { it.copy(isSending = false) }
                 return@launch
             }
             pendingStreamClear = false
             pendingMarkIdleSessionId = null
             clearDraft(draftKeyBefore)
-            clearDraft(session.id)
+            val sendKey = activeDraftKey(session.id)
+            clearDraft(sendKey)
             _liveStream.value = "" to ""
             feedback.hapticTick(_state.value.settings.hapticFeedback)
             feedback.playSendPop(_state.value.settings.soundFeedback)
@@ -2970,16 +2960,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _userSubmitNonce.value = _userSubmitNonce.value + 1
             runCatching { api.sendPrompt(session.id, promptText, attachments) }
                 .onSuccess {
+                    if (sendKey != activeDraftKey()) {
+                        _state.update { it.copy(isSending = false) }
+                        return@onSuccess
+                    }
                     _state.update { it.copy(isSending = false, activeSessionIds = it.activeSessionIds + session.id) }
                     startActivePollingFallback(session.id)
                 }
                 .onFailure { e ->
+                    if (e is CancellationException) throw e
+                    val retry = (attachments + getDraftAttachments(sendKey)).distinctBy { it.id }
+                    updateDraftAttachments(sendKey, retry)
+                    if (getDraftText(sendKey).isBlank()) updateDraftText(sendKey, text)
+                    if (sendKey != activeDraftKey()) {
+                        _state.update { it.copy(isSending = false) }
+                        return@onFailure
+                    }
                     _state.update { it.copy(
                         isSending = false,
                         messages = it.messages.filterNot { m -> m.id == optimistic.id },
                         errorMessage = "Send failed: ${e.message}",
                         pendingComposerInsert = text,
-                        pendingAttachments = attachments + it.pendingAttachments,
+                        pendingAttachments = retry,
                     ) }
                 }
         }
@@ -3080,18 +3082,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun ensureActiveSession(): SessionInfo? {
         _state.value.currentSession?.let { return it }
+        val owner = activeDraftKey()
         val chosenModel = _state.value.activeModelInfo?.let {
             ModelRef(id = it.id, providerID = it.providerID)
         }
         return runCatching {
             api.createSession(directory = effectiveDir(), model = chosenModel)
         }.onSuccess { created ->
+            if (owner != activeDraftKey()) return null
             val synced = if (created.model == null && chosenModel != null) {
                 created.copy(model = chosenModel)
             } else {
                 created
             }
-            migrateDraft("__new_chat__", synced.id)
+            migrateDraft(activeDraftKey(null), activeDraftKey(synced.id))
             _state.update { it.copy(sessions = listOf(synced) + it.sessions, currentSession = synced) }
         }.onFailure { e ->
             _state.update { it.copy(errorMessage = "Could not create session: ${e.message}") }
@@ -5060,6 +5064,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isLoadingMessages = false,
                 hasMoreMessages = false,
                 isLoadingOlderMessages = false,
+                olderPageFailed = false,
                 isLoadingFullHistory = false,
                 fullHistoryLoadFailed = false,
                 streamingText = "",
@@ -5906,10 +5911,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 connection = ConnectionState.CONNECTING,
                 serverInfo = null,
                 sessions = emptyList(),
+                pendingAttachments = getDraftAttachments(activeDraftKey(null)),
                 currentSession = null,
                 messages = emptyList(),
                 hasMoreMessages = false,
                 isLoadingOlderMessages = false,
+                olderPageFailed = false,
                 isLoadingFullHistory = false,
                 fullHistoryLoadFailed = false,
                 streamingText = "",

@@ -4,9 +4,6 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.URI
 
-internal const val MAX_PICKED_FILES = 20
-internal const val MAX_DRAFT_DATA = 24 * 1024 * 1024
-
 internal fun InputStream.readAttachmentBytes(limit: Int): ByteArray {
     val out = ByteArrayOutputStream()
     val buffer = ByteArray(8192)

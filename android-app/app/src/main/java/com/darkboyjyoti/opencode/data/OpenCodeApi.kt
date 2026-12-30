@@ -43,6 +43,7 @@ internal fun isInjectedInstructionMessage(type: String?, metadata: JsonObject?, 
 }
 
 class OpenCodeApi(
+    private val attachmentDir: java.io.File,
     @Volatile var baseUrl: String = "http://127.0.0.1:4096",
     @Volatile var password: String = "",
 ) {
@@ -335,22 +336,9 @@ class OpenCodeApi(
         text: String,
         files: List<PromptAttachment> = emptyList(),
     ) {
-        val payload = buildJsonObject {
-            put("text", text)
-            if (files.isNotEmpty()) {
-                put("files", buildJsonArray {
-                    files.forEach { f ->
-                        add(buildJsonObject {
-                            put("uri", f.uri)
-                            if (f.name.isNotBlank()) put("name", f.name)
-                        })
-                    }
-                })
-            }
-        }
         executeJson(
             buildRequest("/api/session/$sessionId/prompt")
-                .post(payload.toString().toRequestBody(jsonMediaType))
+                .post(promptBody(attachmentDir, text, files))
                 .build()
         )
     }
@@ -1272,17 +1260,16 @@ class OpenCodeApi(
         return sseClient.newWebSocket(reqBuilder.build(), listener)
     }
 
-    suspend fun fetchImageAsDataUri(imageUrl: String): Pair<String, String> = withContext(Dispatchers.IO) {
+    suspend fun fetchImageAttachment(imageUrl: String): PromptAttachment = withContext(Dispatchers.IO) {
         val req = Request.Builder().url(imageUrl.trim()).get().build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IOException("Image download failed: HTTP ${resp.code}")
-            val bytes = resp.body?.bytes() ?: throw IOException("Empty image body")
-            if (bytes.size > 15 * 1024 * 1024) throw IOException("Image exceeds 15 MB limit")
-            val mime = resp.header("Content-Type")?.substringBefore(";")?.trim()
-                ?.takeIf { it.startsWith("image/") } ?: "image/png"
-            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-            val fileName = imageUrl.substringAfterLast('/').substringBefore('?').ifBlank { "image.png" }
-            "data:$mime;base64,$b64" to fileName
+            val body = resp.body ?: throw IOException("Empty image body")
+            val name = imageUrl.substringAfterLast('/').substringBefore('?').ifBlank { "image.png" }
+            val job = kotlinx.coroutines.currentCoroutineContext()
+            body.byteStream().use { stream ->
+                stageAttachment(attachmentDir, stream, name, true) { job.ensureActive() }
+            }
         }
     }
 
