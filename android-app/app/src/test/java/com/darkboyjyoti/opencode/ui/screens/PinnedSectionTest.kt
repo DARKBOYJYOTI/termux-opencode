@@ -99,7 +99,7 @@ class PinnedSectionTest {
             sessions = listOf(pinned, regular, active),
             folderLabel = { session ->
                 val dir = session.location?.directory
-                dir?.trimEnd('/')?.substringAfterLast('/') to dir
+                (dir?.trimEnd('/')?.substringAfterLast('/') ?: "General") to dir
             },
             activeDirNorm = "/work/beta",
         )
