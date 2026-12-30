@@ -25,7 +25,7 @@ internal fun parseBackgroundResultPill(
         val shell = parseShellNotice(trimmed)
         val id = shell?.shellId ?: Regex("""id="([^"]+)"""").find(trimmed)?.groupValues?.getOrNull(1)
         return BackgroundResultPill(
-            label = shell?.command?.trim()?.ifBlank { null } ?: "Shell",
+            label = "bg shell",
             shellId = id,
             stateTag = shell?.status ?: stateTag,
         )
@@ -40,9 +40,8 @@ internal fun parseBackgroundResultPill(
             val title = sub.title?.trim().orEmpty()
             title.length >= 3 && trimmed.contains(title, ignoreCase = true)
         }
-        val title = matched?.title?.trim()?.takeIf { it.isNotBlank() }
         return BackgroundResultPill(
-            label = if (title != null) "$title · $stateTag" else "Subagent · $stateTag",
+            label = "subagent",
             targetSubagentId = matched?.id ?: attrId ?: sesId,
             stateTag = stateTag,
         )
@@ -52,10 +51,20 @@ internal fun parseBackgroundResultPill(
 
 internal fun backgroundShellPill(shell: BackgroundShell): BackgroundResultPill =
     BackgroundResultPill(
-        label = shell.command.trim().ifBlank { "Shell" },
+        label = "bg shell",
         shellId = shell.shellId,
         stateTag = shell.status,
     )
+
+internal fun backgroundPillDisplayLabel(pill: BackgroundResultPill): String {
+    val base = when {
+        pill.shellId != null || pill.label.startsWith("bg shell", ignoreCase = true) -> "bg shell"
+        pill.targetSubagentId != null || pill.label.startsWith("subagent", ignoreCase = true) -> "subagent"
+        else -> pill.label
+    }
+    val state = pill.stateTag.trim()
+    return if (state.isNotEmpty() && !base.contains(" · ")) "$base · $state" else base
+}
 
 internal data class ConversationOutlineItem(
     val messageId: String,
@@ -196,6 +205,14 @@ internal fun outlineHighlightRanges(text: String, query: String): List<IntRange>
     }
     return ranges
 }
+
+internal const val OUTLINE_OLDER_CONTEXT_HINT = "Scroll down to load older context"
+
+internal fun shouldShowOutlineOlderHint(
+    query: String,
+    hasMoreMessages: Boolean,
+    isLoadingOlderMessages: Boolean,
+): Boolean = query.isBlank() && hasMoreMessages && !isLoadingOlderMessages
 
 internal fun shouldAutoLoadOlderOutline(
     query: String,

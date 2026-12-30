@@ -1266,6 +1266,9 @@ fun ChatScreen(
                                     }
                                 }
                             }
+                            val liveShellPills = remember(shells, visibleMessages) {
+                                liveRunningShellsForChat(shells, visibleMessages)
+                            }
                             val revertedCount = if (revertCutoffIdx >= 0) state.messages.size - revertCutoffIdx else 0
                             val baseMessages = remember(visibleMessages, state.isCurrentSessionBusy) {
                                 val source = if (state.isCurrentSessionBusy) reconcileToolActivity(visibleMessages, true)
@@ -1914,6 +1917,22 @@ fun ChatScreen(
                                         ) {
                                             TypingIndicatorRow(agent = liveAgent, modelId = state.resolvedModelLabel)
                                         }
+                                    }
+                                }
+                                if (liveShellPills.isNotEmpty()) {
+                                    items(
+                                        items = liveShellPills,
+                                        key = { "live_shell_${it.shellId}" },
+                                        contentType = { "live_shell_pill" },
+                                    ) { shell ->
+                                        AnimatedBackgroundResultPill(
+                                            pill = backgroundShellPill(shell),
+                                            icon = Icons.Rounded.Terminal,
+                                            tint = EmeraldOk,
+                                            onClick = { selectedShellForDetail = shell },
+                                            clickLabel = "Open shell output",
+                                            isLive = true,
+                                        )
                                     }
                                 }
                                 item(key = "chat_bottom_anchor", contentType = "bottom_anchor") {
@@ -3878,6 +3897,7 @@ private fun ConversationOutlineDialog(
 ) {
     val colors = MaterialTheme.colorScheme
     var query by remember { mutableStateOf("") }
+    var showOlderContextInfo by remember { mutableStateOf(false) }
     val trimmedQuery = query.trim()
     val fullOutline = remember(messages) {
         buildConversationOutline(messages, includeEarlier = true)
@@ -4172,51 +4192,131 @@ private fun ConversationOutlineDialog(
                             )
                         }
                     } else {
-                        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                            LazyColumn(
-                                state = outlineListState,
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                items(fullOutline, key = { it.messageId }) { item ->
-                                    OutlineItemCard(
-                                        item = item,
-                                        query = "",
-                                        highlight = false,
-                                        onClick = { onSelect(item.messageId) },
+                        Column(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                                LazyColumn(
+                                    state = outlineListState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    items(fullOutline, key = { it.messageId }) { item ->
+                                        OutlineItemCard(
+                                            item = item,
+                                            query = "",
+                                            highlight = false,
+                                            onClick = { onSelect(item.messageId) },
+                                        )
+                                    }
+                                }
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = isLoadingOlderMessages,
+                                    enter = fadeIn(tween(150)),
+                                    exit = fadeOut(tween(180)),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(bottom = 4.dp),
+                                ) {
+                                    Surface(
+                                        color = colors.surfaceVariant,
+                                        contentColor = colors.onSurface,
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = colors.primary,
+                                                strokeWidth = 1.8.dp,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                            Text(
+                                                text = "Loading older messages…",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (shouldShowOutlineOlderHint(trimmedQuery, hasMoreMessages, isLoadingOlderMessages)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showOlderContextInfo = true }
+                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Info,
+                                        contentDescription = "Older context help",
+                                        tint = colors.onSurfaceVariant.copy(alpha = 0.75f),
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = OUTLINE_OLDER_CONTEXT_HINT,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant.copy(alpha = 0.75f),
                                     )
                                 }
                             }
-                            androidx.compose.animation.AnimatedVisibility(
-                                visible = isLoadingOlderMessages,
-                                enter = fadeIn(tween(150)),
-                                exit = fadeOut(tween(180)),
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(bottom = 4.dp),
+                        }
+                    }
+                }
+            }
+            if (showOlderContextInfo) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { showOlderContextInfo = false },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        color = colors.surfaceVariant,
+                        shape = RoundedCornerShape(20.dp),
+                        shadowElevation = 12.dp,
+                        modifier = Modifier
+                            .fillMaxWidth(0.82f)
+                            .border(1.dp, colors.outline, RoundedCornerShape(20.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                            ),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Older context",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                            )
+                            Text(
+                                text = "Scroll down to the bottom of the outline to load older messages. Searching also loads the full history automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
                             ) {
-                                Surface(
-                                    color = colors.surfaceVariant,
-                                    contentColor = colors.onSurface,
-                                    shape = RoundedCornerShape(999.dp),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        CircularProgressIndicator(
-                                            color = colors.primary,
-                                            strokeWidth = 1.8.dp,
-                                            modifier = Modifier.size(12.dp),
-                                        )
-                                        Text(
-                                            text = "Loading older messages…",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.onSurfaceVariant,
-                                        )
-                                    }
+                                TextButton(onClick = { showOlderContextInfo = false }) {
+                                    Text("Got it", color = colors.primary)
                                 }
                             }
                         }
@@ -5318,13 +5418,12 @@ private fun AnimatedBackgroundResultPill(
     tint: Color,
     onClick: (() -> Unit)? = null,
     clickLabel: String = "",
+    isLive: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     var visible by remember(pill) { mutableStateOf(false) }
     LaunchedEffect(pill) { visible = true }
-    val label = if (pill.shellId != null && !pill.label.contains(" · ")) {
-        "${pill.label} · ${pill.stateTag}"
-    } else pill.label
+    val label = backgroundPillDisplayLabel(pill)
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.86f),
@@ -5333,13 +5432,14 @@ private fun AnimatedBackgroundResultPill(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 2.dp),
+                .padding(vertical = 1.dp),
             horizontalArrangement = Arrangement.Center,
         ) {
             Surface(
                 color = colors.surfaceVariant.copy(alpha = 0.78f),
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier
+                    .widthIn(max = 190.dp)
                     .border(
                         1.dp,
                         if (onClick != null) colors.primary.copy(alpha = 0.35f) else colors.outline.copy(alpha = 0.6f),
@@ -5349,29 +5449,48 @@ private fun AnimatedBackgroundResultPill(
                     .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = tint,
-                        modifier = Modifier.size(12.dp),
-                    )
+                    if (isLive) {
+                        val pulse = rememberInfiniteTransition(label = "bg_pill_pulse")
+                        val pulseAlpha by pulse.animateFloat(
+                            initialValue = 0.4f,
+                            targetValue = 1f,
+                            animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
+                            label = "bg_pill_alpha",
+                        )
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier
+                                .size(11.dp)
+                                .graphicsLayer { alpha = pulseAlpha },
+                        )
+                    } else {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (onClick != null) colors.onSurface else colors.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     if (onClick != null) {
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = clickLabel,
                             tint = colors.primary,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(13.dp),
                         )
                     }
                 }

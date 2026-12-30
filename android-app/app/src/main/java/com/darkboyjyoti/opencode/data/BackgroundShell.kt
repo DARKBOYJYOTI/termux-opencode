@@ -100,3 +100,15 @@ internal fun sessionShells(messages: List<ChatMessage>, jobs: List<BackgroundShe
         if (it.status == "running" && it.shellId !in liveIds) it.copy(status = "unknown") else it
     }.sortedBy { it.started.takeIf { t -> t > 0 } ?: it.completed }
 }
+
+internal fun liveRunningShellsForChat(
+    shells: List<BackgroundShell>,
+    messages: List<ChatMessage>,
+): List<BackgroundShell> {
+    val announcedIds = messages.mapNotNull { msg ->
+        msg.backgroundShell?.shellId ?: msg.shellId
+    }.toSet()
+    return shells.distinctBy { it.shellId }.filter { shell ->
+        shell.status == "running" && shell.shellId !in announcedIds
+    }
+}
