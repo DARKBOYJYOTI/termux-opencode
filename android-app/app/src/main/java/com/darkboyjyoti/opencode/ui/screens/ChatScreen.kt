@@ -1616,7 +1616,7 @@ fun ChatScreen(
                             ) {
                             LazyColumn(
                                 state = listState,
-                                userScrollEnabled = activeSelectionKey == null,
+                                // Allow manual scrolling while selecting text; ChatListBringIntoViewSpec keeps selection anchored.
                                 contentPadding = PaddingValues(
                                     start = 16.dp,
                                     end = 16.dp,
