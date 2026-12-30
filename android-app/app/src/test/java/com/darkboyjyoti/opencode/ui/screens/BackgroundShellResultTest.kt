@@ -1,6 +1,7 @@
 package com.darkboyjyoti.opencode.ui.screens
 
 import com.darkboyjyoti.opencode.data.SessionInfo
+import com.darkboyjyoti.opencode.data.SessionTime
 import com.darkboyjyoti.opencode.data.BackgroundShell
 import com.darkboyjyoti.opencode.data.ChatMessage
 import com.darkboyjyoti.opencode.data.parseShellJob
@@ -14,6 +15,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackgroundShellResultTest {
+    @Test fun sessionActivityPreservesShellOutputAndChildNavigationInTimeOrder() {
+        val shell = BackgroundShell("sh_1", "echo ok", "completed", started = 20, output = "ok")
+        val child = SessionInfo("ses_1", title = "Review", time = SessionTime(created = 10.0))
+        val steps = sessionActivitySteps(listOf(shell), listOf(child))
+        assertEquals("ses_1", steps.first().childSessionId)
+        assertEquals("Subagent · Review", steps.first().name)
+        assertEquals("running", steps.first().status)
+        assertEquals(shell, steps.last().backgroundShell)
+        assertEquals(null, steps.last().childSessionId)
+    }
+
     @Test fun idleHeaderHasNoActivityAndShellCountStaysReadable() {
         assertEquals(null, runningActivityLabel(0, 0))
         assertEquals("2 running", runningActivityLabel(2, 0))

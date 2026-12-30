@@ -942,7 +942,14 @@ fun ChatScreen(
         }.orEmpty()
     }
     val runningSubagents = remember(childSubagents, state.activeSessionIds) {
-        childSubagents.filter { it.id in state.activeSessionIds }
+        childSubagents.filter { it.id in state.activeSessionIds }.distinctBy { it.id }
+    }
+    val activityLabel = if (shellSession != null && !state.isLoadingMessages &&
+        state.connection == ConnectionState.CONNECTED && state.setupStep == SetupStep.NONE
+    ) runningActivityLabel(shells.count { it.status == "running" }, runningSubagents.size) else null
+    val typography = MaterialTheme.typography
+    val titleHeight = with(density) {
+        maxOf(42.dp, typography.titleMedium.lineHeight.toDp() + typography.labelSmall.lineHeight.toDp())
     }
 
     Column(
@@ -977,6 +984,13 @@ fun ChatScreen(
 
             Column(
                 modifier = Modifier
+                    .height(titleHeight)
+                    .then(
+                        if (activityLabel == null) Modifier else Modifier.clickable(
+                            onClickLabel = "Open activity summary",
+                            role = androidx.compose.ui.semantics.Role.Button,
+                        ) { activeActivitySheetKey = SESSION_ACTIVITY },
+                    )
                     .weight(1f)
                     .padding(horizontal = 10.dp)
                     .graphicsLayer {
@@ -993,7 +1007,9 @@ fun ChatScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (parentSessionId != null) {
+                if (activityLabel != null) {
+                    ActivitySubtitle(activityLabel)
+                } else if (parentSessionId != null) {
                     Text(
                         text = "Subagent",
                         style = MaterialTheme.typography.labelSmall,
@@ -1087,7 +1103,7 @@ fun ChatScreen(
                                 }
                             }
                         }
-                        state.messages.isEmpty() && !hasLiveItem && shells.isEmpty() -> {
+                        state.messages.isEmpty() && !hasLiveItem && shells.isEmpty() && runningSubagents.isEmpty() -> {
                             EmptyChatHero(
                                 greeting = heroGreeting,
                                 serverVersion = state.serverInfo?.version.orEmpty(),
@@ -1831,9 +1847,14 @@ fun ChatScreen(
                             // Claude-style Live Activity Bottom Sheet (0px chat reflow on open/close)
                             val openSheetKey = activeActivitySheetKey
                             if (openSheetKey != null) {
-                                val resolvedSheetData = remember(openSheetKey, chatRows, shells) {
-                                    if (openSheetKey == SHELL_SUMMARY) {
-                                        shells.map { it.asActivityStep() } to false
+                                // Keep output accessible if a shell finishes while this sheet is open.
+                                val priorShells = remember(server, shellSession, openSheetKey) {
+                                    if (openSheetKey == SESSION_ACTIVITY) shells.filter { it.status != "running" }
+                                        .mapTo(mutableSetOf()) { it.shellId } else emptySet()
+                                }
+                                val resolvedSheetData = remember(openSheetKey, chatRows, shells, runningSubagents, priorShells) {
+                                    if (openSheetKey == SESSION_ACTIVITY) {
+                                        sessionActivitySteps(shells.filterNot { it.shellId in priorShells }, runningSubagents) to false
                                     } else chatRows.firstNotNullOfOrNull { r ->
                                         when (r) {
                                             is ChatListRow.AssistantSteps ->
@@ -1854,6 +1875,7 @@ fun ChatScreen(
                                     ClaudeActivityBottomSheet(
                                         steps = resolvedSheetData.first,
                                         isTurnStreaming = resolvedSheetData.second,
+                                        openChildrenDirectly = openSheetKey == SESSION_ACTIVITY,
                                         shellDetail = { shell ->
                                             if (shellSession != null) {
                                                 BackgroundShellDetail(shell, vm.shellActivity, shellSession) {
@@ -2549,29 +2571,6 @@ fun ChatScreen(
                 }
 
                 AnimatedVisibility(
-                    visible = runningSubagents.isNotEmpty(),
-                    enter = fadeIn(tween(150)) + expandVertically(tween(180)),
-                    exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
-                ) {
-                    Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
-                        SubagentsStrip(
-                            subagents = runningSubagents,
-                            activeIds = state.activeSessionIds,
-                            onOpenSubagent = { sub ->
-                                state.currentSession?.id?.let { curId ->
-                                    vm.saveSessionScrollPosition(
-                                        curId,
-                                        listState.firstVisibleItemIndex,
-                                        listState.firstVisibleItemScrollOffset,
-                                    )
-                                }
-                                vm.selectSession(sub)
-                            },
-                        )
-                    }
-                }
-
-                AnimatedVisibility(
                     visible = state.connection == ConnectionState.CONNECTED,
                     enter = fadeIn(tween(150)) + expandVertically(tween(180)),
                     exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
@@ -2657,11 +2656,6 @@ fun ChatScreen(
                                     maxLines = 1,
                                 )
                             }
-                        }
-                        val runningShells = shells.count { it.status == "running" }
-                        if (runningShells > 0 && !state.isLoadingMessages) {
-                            Spacer(Modifier.width(6.dp))
-                            BackgroundShellChip(runningShells) { activeActivitySheetKey = SHELL_SUMMARY }
                         }
                         if (orderedAgents.isNotEmpty() || state.isLoadingAgents) {
                             Spacer(Modifier.width(7.dp))

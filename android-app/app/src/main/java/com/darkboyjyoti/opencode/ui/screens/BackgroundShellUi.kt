@@ -1,6 +1,12 @@
 package com.darkboyjyoti.opencode.ui.screens
 
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,11 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,16 +29,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darkboyjyoti.opencode.data.BackgroundShell
 import com.darkboyjyoti.opencode.data.ChatPart
+import com.darkboyjyoti.opencode.data.SessionInfo
 import com.darkboyjyoti.opencode.ui.ShellActivity
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
 
-internal const val SHELL_SUMMARY = "background_shell_summary"
+internal const val SESSION_ACTIVITY = "session_activity"
 
 private fun BackgroundShell.label() = when (status) {
     "running" -> "Running"
@@ -56,25 +61,47 @@ internal fun BackgroundShell.asActivityStep() = ChatPart.ToolCall(
 )
 
 internal fun runningActivityLabel(shells: Int, subagents: Int): String? =
-    if (shells > 0) "$shells running" else null
+    buildList {
+        if (shells > 0) add("$shells running")
+        if (subagents > 0) add(if (subagents == 1) "1 subagent" else "$subagents subagents")
+    }.joinToString(" · ").ifEmpty { null }
+
+internal fun sessionActivitySteps(
+    shells: List<BackgroundShell>,
+    children: List<SessionInfo>,
+): List<ChatPart.ToolCall> {
+    val agents = children.map { child ->
+        child.time.created.toLong() to ChatPart.ToolCall(
+            id = "child_${child.id}",
+            name = "Subagent · ${child.title?.takeIf { it.isNotBlank() } ?: child.agent ?: child.id}",
+            status = "running",
+            childSessionId = child.id,
+        )
+    }
+    // Summary reverses the chronological source list for display.
+    return (shells.map { it.started to it.asActivityStep() } + agents)
+        .sortedBy { it.first }.map { it.second }
+}
 
 @Composable
-internal fun BackgroundShellChip(count: Int, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = colors.primaryContainer,
-        contentColor = colors.onPrimaryContainer,
-    ) {
-        Row(
-            Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Rounded.Terminal, "Background tasks", Modifier.size(15.dp))
-            Text(runningActivityLabel(count, 0).orEmpty(), style = MaterialTheme.typography.labelSmall, maxLines = 1)
-        }
+internal fun ActivitySubtitle(label: String) {
+    val pulse = rememberInfiniteTransition(label = "activity")
+    val opacity by pulse.animateFloat(
+        initialValue = 1f, targetValue = 0.45f,
+        animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
+        label = "activity dot",
+    )
+    val color = MaterialTheme.colorScheme.primary
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(6.dp).graphicsLayer { alpha = opacity }.background(color, CircleShape))
+        Text(
+            text = label,
+            modifier = Modifier.padding(start = 5.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
