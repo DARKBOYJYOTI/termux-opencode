@@ -114,16 +114,24 @@ class ConversationOutlineTest {
         assertTrue(outlineHighlightRanges("Needle", "missing").isEmpty())
     }
 
-    @Test fun outlineAutoLoadRequiresUserScrollAtTheBottom() {
-        assertFalse(shouldAutoLoadOlderOutline("", true, false, false, false, 9, 10))
-        assertTrue(shouldAutoLoadOlderOutline("", true, false, false, true, 9, 10))
-        assertTrue(shouldAutoLoadOlderOutline("", true, false, false, true, 8, 10))
-        assertTrue(shouldAutoLoadOlderOutline("", true, false, false, true, 7, 10))
-        assertFalse(shouldAutoLoadOlderOutline("", true, false, false, true, 6, 10))
-        assertFalse(shouldAutoLoadOlderOutline("needle", true, false, false, true, 9, 10))
-        assertFalse(shouldAutoLoadOlderOutline("", false, false, false, true, 9, 10))
-        assertFalse(shouldAutoLoadOlderOutline("", true, true, false, true, 9, 10))
-        assertFalse(shouldAutoLoadOlderOutline("", true, false, true, true, 9, 10))
+    @Test fun outlineAutoLoadPrefetchesNearBottomAndShortLists() {
+        // Active scroll prefetches 8 items before the end.
+        assertTrue(shouldAutoLoadOlderOutline("", true, false, false, true, 12, 20))
+        assertFalse(shouldAutoLoadOlderOutline("", true, false, false, true, 11, 20))
+        // After fling settles within 4 items of the end, background prefetch still runs.
+        assertTrue(shouldAutoLoadOlderOutline("", true, false, false, false, 16, 20))
+        assertFalse(shouldAutoLoadOlderOutline("", true, false, false, false, 15, 20))
+        // Short non-scrollable list prefetches even when not scrolling.
+        assertTrue(shouldAutoLoadOlderOutline("", true, false, false, false, 4, 5, canScrollForward = false))
+        // Failed page only retries on active scroll near the end.
+        assertFalse(shouldAutoLoadOlderOutline("", true, false, false, false, 19, 20, olderPageFailed = true))
+        assertTrue(shouldAutoLoadOlderOutline("", true, false, false, true, 17, 20, olderPageFailed = true))
+        assertFalse(shouldAutoLoadOlderOutline("", true, false, false, true, 16, 20, olderPageFailed = true))
+        // Guard rails.
+        assertFalse(shouldAutoLoadOlderOutline("needle", true, false, false, true, 19, 20))
+        assertFalse(shouldAutoLoadOlderOutline("", false, false, false, true, 19, 20))
+        assertFalse(shouldAutoLoadOlderOutline("", true, true, false, true, 19, 20))
+        assertFalse(shouldAutoLoadOlderOutline("", true, false, true, true, 19, 20))
         assertFalse(shouldAutoLoadOlderOutline("", true, false, false, true, -1, 0))
     }
 
