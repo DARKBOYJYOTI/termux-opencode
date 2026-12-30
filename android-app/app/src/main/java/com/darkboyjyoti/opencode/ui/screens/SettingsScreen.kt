@@ -3781,11 +3781,13 @@ private fun ColorThemeSelector(
     val isDark = colors.background.luminance() < 0.5f
     // Brand-free round color theme chips matching exact Theme.kt light/dark primaries
     val options = listOf(
-        com.darkboyjyoti.opencode.data.ColorTheme.OPENCODE to if (isDark) Color(0xFF5C9CF5) else Color(0xFF2563EB),
-        com.darkboyjyoti.opencode.data.ColorTheme.CLAUDE to if (isDark) Color(0xFFD97757) else Color(0xFFC96442),
-        com.darkboyjyoti.opencode.data.ColorTheme.GEMINI to if (isDark) Color(0xFFA8C7FA) else Color(0xFF1A73E8),
-        com.darkboyjyoti.opencode.data.ColorTheme.CHATGPT to Color(0xFF10A37F),
-    )
+        com.darkboyjyoti.opencode.data.ColorTheme.OPENCODE,
+        com.darkboyjyoti.opencode.data.ColorTheme.CLAUDE,
+        com.darkboyjyoti.opencode.data.ColorTheme.GEMINI,
+        com.darkboyjyoti.opencode.data.ColorTheme.CHATGPT,
+    ).map { theme ->
+        theme to com.darkboyjyoti.opencode.ui.theme.colorThemeAccent(theme, isDark).primary
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()

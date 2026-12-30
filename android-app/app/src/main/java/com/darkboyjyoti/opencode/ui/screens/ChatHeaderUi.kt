@@ -109,13 +109,11 @@ internal fun buildConversationOutline(
             isEarlier = compactionIndex >= 0 && index < compactionIndex,
         )
     }
-    return if (includeEarlier) full else full.filterNot { it.isEarlier }
+    val newestFirst = full.asReversed()
+    return if (includeEarlier) newestFirst else newestFirst.filterNot { it.isEarlier }
 }
 
-internal fun conversationOutlineInitialIndex(outline: List<ConversationOutlineItem>): Int {
-    val firstCurrent = outline.indexOfFirst { !it.isEarlier }
-    return if (firstCurrent >= 0) firstCurrent else 0
-}
+internal fun conversationOutlineInitialIndex(outline: List<ConversationOutlineItem>): Int = 0
 
 internal fun hasEarlierConversationOutline(messages: List<ChatMessage>): Boolean {
     val compactionIndex = latestCompactionIndex(messages)
@@ -142,8 +140,8 @@ internal fun searchConversationOutline(
     if (query.isBlank()) return emptyList()
     val matches = filterConversationOutline(outline, query)
     if (matches.isEmpty()) return emptyList()
-    val current = matches.filterNot { it.isEarlier }.asReversed()
-    val earlier = matches.filter { it.isEarlier }.asReversed()
+    val current = matches.filterNot { it.isEarlier }
+    val earlier = matches.filter { it.isEarlier }
     return buildList {
         if (current.isNotEmpty()) add(ConversationOutlineSearchSection("Current context", current))
         if (earlier.isNotEmpty()) add(ConversationOutlineSearchSection("Earlier", earlier))
@@ -205,14 +203,16 @@ internal fun shouldAutoLoadOlderOutline(
     isLoadingOlderMessages: Boolean,
     isLoadingMessages: Boolean,
     isScrollInProgress: Boolean,
-    firstVisibleItemIndex: Int,
+    lastVisibleItemIndex: Int,
+    totalItemsCount: Int,
 ): Boolean =
     query.isBlank() &&
         hasMoreMessages &&
         !isLoadingOlderMessages &&
         !isLoadingMessages &&
         isScrollInProgress &&
-        firstVisibleItemIndex <= 2
+        totalItemsCount > 0 &&
+        lastVisibleItemIndex >= totalItemsCount - 3
 
 internal fun resolveConversationOutlineTarget(
     messages: List<ChatMessage>,
