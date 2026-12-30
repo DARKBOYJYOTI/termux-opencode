@@ -1,6 +1,7 @@
 package com.darkboyjyoti.opencode.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.SwitchDefaults
@@ -28,22 +29,6 @@ val EmeraldOk = Color(0xFF22C55E)
 val AmberWarn = Color(0xFFF59E0B)
 val CoralError = Color(0xFFEF4444)
 val VioletSkill = Color(0xFF8B5CF6)
-
-// Claude Dark: deep warm charcoal.
-private val DarkChrome = Color(0xFF161513)
-private val DarkCanvas = DarkChrome
-private val DarkCard = Color(0xFF22211F)
-private val DarkBorder = Color(0xFF3A3834)
-private val DarkTextPrimary = Color(0xFFEEECE2)
-private val DarkTextSecondary = Color(0xFFBAB8B0)
-
-// Claude Light (flat #FAF9F5 paper surface matching Claude Desktop/Mobile — no darker outer chrome frame)
-private val LightChrome = Color(0xFFFAF9F5)
-private val LightCanvas = Color(0xFFFAF9F5)
-private val LightCard = Color(0xFFFFFFFF)
-private val LightBorder = Color(0xFFE8E6DF)
-private val LightTextPrimary = Color(0xFF141413)
-private val LightTextSecondary = Color(0xFF6B6A65)
 
 @OptIn(ExperimentalTextApi::class)
 val InterFontFamily = FontFamily(
@@ -76,136 +61,9 @@ val MonoFontFamily = FontFamily(
     Font(resId = R.font.jetbrains_mono_bold, weight = FontWeight.Bold),
 )
 
-private val ClaudeDarkScheme = darkColorScheme(
-    primary = ClaudeAccent,
-    onPrimary = DarkCanvas,
-    primaryContainer = Color(0xFF34221B),
-    onPrimaryContainer = Color(0xFFFDE6DC),
-    secondary = Color(0xFFFFFFFF),               // Crisp white primary action circle in dark mode
-    onSecondary = Color(0xFF141414),
-    secondaryContainer = Color(0xFF272624),      // Subtle elevated pill highlight
-    onSecondaryContainer = DarkTextPrimary,
-    tertiary = EmeraldOk,
-    background = DarkChrome,
-    onBackground = DarkTextPrimary,
-    surface = DarkCanvas,
-    onSurface = DarkTextPrimary,
-    surfaceVariant = DarkCard,
-    onSurfaceVariant = DarkTextSecondary,
-    outline = DarkBorder,
-    error = CoralError,
-    onError = Color.White,
-)
-
-private val ClaudeLightScheme = lightColorScheme(
-    primary = Color(0xFFC96442),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFF9E6DF),
-    onPrimaryContainer = Color(0xFF431A0C),
-    secondary = Color(0xFF141414),               // Crisp jet-black primary action circle in light mode
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFEBE8E0),      // Subtle elevated pill highlight
-    onSecondaryContainer = LightTextPrimary,
-    tertiary = Color(0xFF16A34A),
-    background = LightChrome,
-    onBackground = LightTextPrimary,
-    surface = LightCanvas,
-    onSurface = LightTextPrimary,
-    surfaceVariant = LightCard,
-    onSurfaceVariant = LightTextSecondary,
-    outline = LightBorder,
-    error = Color(0xFFDC2626),
-    onError = Color.White,
-)
-
-// Gemini (Exact Google Gemini Android palette: untinted neutral #131314 dark / pure #FFFFFF light)
-private val GeminiDarkScheme = darkColorScheme(
-    primary = Color(0xFFA8C7FA),
-    onPrimary = Color(0xFF062E6F),
-    primaryContainer = Color(0xFF1B2C47),
-    onPrimaryContainer = Color(0xFFD3E3FD),
-    secondary = Color(0xFFFFFFFF),
-    onSecondary = Color(0xFF131314),
-    secondaryContainer = Color(0xFF282A2C),
-    onSecondaryContainer = Color(0xFFE3E3E3),
-    tertiary = EmeraldOk,
-    background = Color(0xFF131314),
-    onBackground = Color(0xFFE3E3E3),
-    surface = Color(0xFF131314),
-    onSurface = Color(0xFFE3E3E3),
-    surfaceVariant = Color(0xFF1E1F20),
-    onSurfaceVariant = Color(0xFFC4C7C5),
-    outline = Color(0xFF333537),
-    error = CoralError,
-    onError = Color.White,
-)
-
-private val GeminiLightScheme = lightColorScheme(
-    primary = Color(0xFF1A73E8),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFD3E3FD),
-    onPrimaryContainer = Color(0xFF041E49),
-    secondary = Color(0xFF1F1F1F),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFF0F4F9),
-    onSecondaryContainer = Color(0xFF1F1F1F),
-    tertiary = Color(0xFF16A34A),
-    background = Color(0xFFFFFFFF),
-    onBackground = Color(0xFF1F1F1F),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF1F1F1F),
-    surfaceVariant = Color(0xFFF0F4F9),
-    onSurfaceVariant = Color(0xFF444746),
-    outline = Color(0xFFE1E3E1),
-    error = Color(0xFFDC2626),
-    onError = Color.White,
-)
-
-// ChatGPT: neutral dark surfaces and white light surfaces.
-private val ChatGptDarkScheme = darkColorScheme(
-    primary = Color(0xFF10A37F),
-    onPrimary = Color(0xFF141414),
-    primaryContainer = Color(0xFF13332B),
-    onPrimaryContainer = Color(0xFFC8F5E9),
-    secondary = Color(0xFFFFFFFF),
-    onSecondary = Color(0xFF171717),
-    secondaryContainer = Color(0xFF242424),
-    onSecondaryContainer = Color(0xFFECECEC),
-    tertiary = EmeraldOk,
-    background = Color(0xFF141414),
-    onBackground = Color(0xFFECECEC),
-    surface = Color(0xFF141414),
-    onSurface = Color(0xFFECECEC),
-    surfaceVariant = Color(0xFF202020),
-    onSurfaceVariant = Color(0xFFC2C2C2),
-    outline = Color(0xFF3E3E3E),
-    error = CoralError,
-    onError = Color.White,
-)
-
-private val ChatGptLightScheme = lightColorScheme(
-    primary = Color(0xFF10A37F),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFDCF7EF),
-    onPrimaryContainer = Color(0xFF064E3B),
-    secondary = Color(0xFF0D0D0D),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFF4F4F4),
-    onSecondaryContainer = Color(0xFF0D0D0D),
-    tertiary = Color(0xFF16A34A),
-    background = Color(0xFFFFFFFF),
-    onBackground = Color(0xFF0D0D0D),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF0D0D0D),
-    surfaceVariant = Color(0xFFF4F4F4),
-    onSurfaceVariant = Color(0xFF5D5D5D),
-    outline = Color(0xFFE5E5E5),
-    error = Color(0xFFDC2626),
-    onError = Color.White,
-)
-
-// OpenCode (Exact OpenCode neutral grayscale ramp: #141414 dark / #FFFFFF light)
-private val OpenCodeDarkScheme = darkColorScheme(
+// Shared OpenCode neutral surfaces. Every color theme uses this same neutral ramp
+// so rounded cards, backgrounds, and outlines stay consistent; only accents change.
+private val NeutralDarkScheme = darkColorScheme(
     primary = Color(0xFF5C9CF5),
     onPrimary = Color(0xFF0A1426),
     primaryContainer = Color(0xFF1A2842),
@@ -226,7 +84,7 @@ private val OpenCodeDarkScheme = darkColorScheme(
     onError = Color.White,
 )
 
-private val OpenCodeLightScheme = lightColorScheme(
+private val NeutralLightScheme = lightColorScheme(
     primary = Color(0xFF2563EB),
     onPrimary = Color.White,
     primaryContainer = Color(0xFFDBEAFE),
@@ -246,6 +104,91 @@ private val OpenCodeLightScheme = lightColorScheme(
     error = Color(0xFFDC2626),
     onError = Color.White,
 )
+
+internal data class ColorThemeAccent(
+    val primary: Color,
+    val onPrimary: Color,
+    val primaryContainer: Color,
+    val onPrimaryContainer: Color,
+)
+
+internal fun colorThemeAccent(colorTheme: ColorTheme, isDark: Boolean): ColorThemeAccent =
+    when (colorTheme) {
+        ColorTheme.OPENCODE -> if (isDark) {
+            ColorThemeAccent(
+                primary = Color(0xFF5C9CF5),
+                onPrimary = Color(0xFF0A1426),
+                primaryContainer = Color(0xFF1A2842),
+                onPrimaryContainer = Color(0xFFD8E7FE),
+            )
+        } else {
+            ColorThemeAccent(
+                primary = Color(0xFF2563EB),
+                onPrimary = Color.White,
+                primaryContainer = Color(0xFFDBEAFE),
+                onPrimaryContainer = Color(0xFF1E3A8A),
+            )
+        }
+
+        ColorTheme.CLAUDE -> if (isDark) {
+            ColorThemeAccent(
+                primary = Color(0xFFD97757),
+                onPrimary = Color(0xFF1F0D06),
+                primaryContainer = Color(0xFF382118),
+                onPrimaryContainer = Color(0xFFFDE6DC),
+            )
+        } else {
+            ColorThemeAccent(
+                primary = Color(0xFFC96442),
+                onPrimary = Color.White,
+                primaryContainer = Color(0xFFF9E6DF),
+                onPrimaryContainer = Color(0xFF431A0C),
+            )
+        }
+
+        ColorTheme.GEMINI -> if (isDark) {
+            ColorThemeAccent(
+                primary = Color(0xFFA8C7FA),
+                onPrimary = Color(0xFF062E6F),
+                primaryContainer = Color(0xFF1B2C47),
+                onPrimaryContainer = Color(0xFFD3E3FD),
+            )
+        } else {
+            ColorThemeAccent(
+                primary = Color(0xFF1A73E8),
+                onPrimary = Color.White,
+                primaryContainer = Color(0xFFD3E3FD),
+                onPrimaryContainer = Color(0xFF041E49),
+            )
+        }
+
+        ColorTheme.CHATGPT -> if (isDark) {
+            ColorThemeAccent(
+                primary = Color(0xFF10A37F),
+                onPrimary = Color(0xFF041F18),
+                primaryContainer = Color(0xFF12332B),
+                onPrimaryContainer = Color(0xFFC8F5E9),
+            )
+        } else {
+            ColorThemeAccent(
+                primary = Color(0xFF10A37F),
+                onPrimary = Color.White,
+                primaryContainer = Color(0xFFDCF7EF),
+                onPrimaryContainer = Color(0xFF064E3B),
+            )
+        }
+    }
+
+internal fun themeColorScheme(colorTheme: ColorTheme, isDark: Boolean): ColorScheme {
+    val base = if (isDark) NeutralDarkScheme else NeutralLightScheme
+    val accent = colorThemeAccent(colorTheme, isDark)
+    return base.copy(
+        primary = accent.primary,
+        onPrimary = accent.onPrimary,
+        primaryContainer = accent.primaryContainer,
+        onPrimaryContainer = accent.onPrimaryContainer,
+    )
+}
 
 private val ClaudeTypography = Typography(
     headlineMedium = TextStyle(
@@ -348,12 +291,7 @@ fun OpenCodeTheme(
     content: @Composable () -> Unit,
 ) {
     val isDark = resolveIsDarkTheme(themeMode)
-    val baseScheme = when (colorTheme) {
-        ColorTheme.CLAUDE -> if (isDark) ClaudeDarkScheme else ClaudeLightScheme
-        ColorTheme.GEMINI -> if (isDark) GeminiDarkScheme else GeminiLightScheme
-        ColorTheme.CHATGPT -> if (isDark) ChatGptDarkScheme else ChatGptLightScheme
-        ColorTheme.OPENCODE -> if (isDark) OpenCodeDarkScheme else OpenCodeLightScheme
-    }
+    val baseScheme = themeColorScheme(colorTheme, isDark)
     val scheme = baseScheme.copy(
         surfaceContainerLowest = baseScheme.background,
         surfaceContainerLow = baseScheme.surface,

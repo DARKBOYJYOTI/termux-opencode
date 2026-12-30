@@ -3854,9 +3854,6 @@ private fun ConversationOutlineDialog(
     val searchSections = remember(fullOutline, trimmedQuery) {
         searchConversationOutline(fullOutline, trimmedQuery)
     }
-    var pendingAnchorId by remember { mutableStateOf<String?>(null) }
-    var pendingAnchorOffset by remember { mutableIntStateOf(0) }
-
     LaunchedEffect(
         trimmedQuery.isNotBlank(),
         hasMoreMessages,
@@ -3899,14 +3896,15 @@ private fun ConversationOutlineDialog(
             isLoadingFullHistory
         ) return@LaunchedEffect
         snapshotFlow {
+            val info = outlineListState.layoutInfo
             Triple(
-                outlineListState.firstVisibleItemIndex,
                 outlineListState.isScrollInProgress,
-                outlineListState.layoutInfo.visibleItemsInfo.firstOrNull()?.key,
+                info.visibleItemsInfo.lastOrNull()?.index ?: -1,
+                info.totalItemsCount,
             )
         }
             .distinctUntilChanged()
-            .collect { (firstIndex, scrolling, firstKey) ->
+            .collect { (scrolling, lastIndex, totalCount) ->
                 if (
                     shouldAutoLoadOlderOutline(
                         query = "",
@@ -3914,31 +3912,13 @@ private fun ConversationOutlineDialog(
                         isLoadingOlderMessages = false,
                         isLoadingMessages = false,
                         isScrollInProgress = scrolling,
-                        firstVisibleItemIndex = firstIndex,
+                        lastVisibleItemIndex = lastIndex,
+                        totalItemsCount = totalCount,
                     )
                 ) {
-                    if (pendingAnchorId == null) {
-                        pendingAnchorId = firstKey as? String
-                            ?: fullOutline.getOrNull(firstIndex)?.messageId
-                        pendingAnchorOffset = outlineListState.firstVisibleItemScrollOffset
-                        onLoadOlderMessages()
-                    }
+                    onLoadOlderMessages()
                 }
             }
-    }
-
-    LaunchedEffect(fullOutline.size, isLoadingOlderMessages) {
-        if (isLoadingOlderMessages) return@LaunchedEffect
-        val anchorId = pendingAnchorId ?: return@LaunchedEffect
-        val targetIndex = fullOutline.indexOfFirst { it.messageId == anchorId }
-        if (targetIndex >= 0) {
-            val currentFirstKey = outlineListState.layoutInfo.visibleItemsInfo.firstOrNull()?.key
-            if (currentFirstKey != anchorId) {
-                outlineListState.scrollToItem(targetIndex, pendingAnchorOffset)
-            }
-        }
-        pendingAnchorId = null
-        pendingAnchorOffset = 0
     }
 
     var hadSearchQuery by remember { mutableStateOf(false) }
@@ -4178,8 +4158,8 @@ private fun ConversationOutlineDialog(
                                 enter = fadeIn(tween(150)),
                                 exit = fadeOut(tween(180)),
                                 modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .padding(top = 4.dp),
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 4.dp),
                             ) {
                                 Surface(
                                     color = colors.surfaceVariant,

@@ -17,15 +17,15 @@ class ConversationOutlineTest {
             ChatMessage("m4", "assistant", parts = listOf(ChatPart.Text("## Latest answer"))),
         )
         val defaultOutline = buildConversationOutline(messages)
-        assertEquals(listOf("Latest question", "Latest answer"), defaultOutline.map { it.title })
-        assertEquals(listOf("m3", "m4"), defaultOutline.map { it.messageId })
+        assertEquals(listOf("Latest answer", "Latest question"), defaultOutline.map { it.title })
+        assertEquals(listOf("m4", "m3"), defaultOutline.map { it.messageId })
         assertEquals(0, conversationOutlineInitialIndex(defaultOutline))
 
         val fullOutline = buildConversationOutline(messages, includeEarlier = true)
-        assertEquals(listOf("Earlier question", "Latest question", "Latest answer"), fullOutline.map { it.title })
-        assertEquals(listOf("m1", "m3", "m4"), fullOutline.map { it.messageId })
-        assertEquals(listOf(true, false, false), fullOutline.map { it.isEarlier })
-        assertEquals(1, conversationOutlineInitialIndex(fullOutline))
+        assertEquals(listOf("Latest answer", "Latest question", "Earlier question"), fullOutline.map { it.title })
+        assertEquals(listOf("m4", "m3", "m1"), fullOutline.map { it.messageId })
+        assertEquals(listOf(false, false, true), fullOutline.map { it.isEarlier })
+        assertEquals(0, conversationOutlineInitialIndex(fullOutline))
         assertTrue(hasEarlierConversationOutline(messages))
     }
 
@@ -40,11 +40,11 @@ class ConversationOutlineTest {
         assertEquals(listOf("Final answer"), buildConversationOutline(messages).map { it.title })
         val full = buildConversationOutline(messages, includeEarlier = true)
         assertEquals(
-            listOf("First question", "Second question", "Final answer"),
+            listOf("Final answer", "Second question", "First question"),
             full.map { it.title },
         )
-        assertEquals(listOf(true, true, false), full.map { it.isEarlier })
-        assertEquals(2, conversationOutlineInitialIndex(full))
+        assertEquals(listOf(false, true, true), full.map { it.isEarlier })
+        assertEquals(0, conversationOutlineInitialIndex(full))
     }
 
     @Test fun outlineWithoutCompactionOrOlderMessagesHasNoEarlierItems() {
@@ -114,15 +114,17 @@ class ConversationOutlineTest {
         assertTrue(outlineHighlightRanges("Needle", "missing").isEmpty())
     }
 
-    @Test fun outlineAutoLoadRequiresUserScrollAtTheTop() {
-        assertFalse(shouldAutoLoadOlderOutline("", true, false, false, false, 0))
-        assertTrue(shouldAutoLoadOlderOutline("", true, false, false, true, 1))
-        assertTrue(shouldAutoLoadOlderOutline("", true, false, false, true, 2))
-        assertFalse(shouldAutoLoadOlderOutline("needle", true, false, false, true, 0))
-        assertFalse(shouldAutoLoadOlderOutline("", false, false, false, true, 0))
-        assertFalse(shouldAutoLoadOlderOutline("", true, true, false, true, 0))
-        assertFalse(shouldAutoLoadOlderOutline("", true, false, true, true, 0))
-        assertFalse(shouldAutoLoadOlderOutline("", true, false, false, true, 3))
+    @Test fun outlineAutoLoadRequiresUserScrollAtTheBottom() {
+        assertFalse(shouldAutoLoadOlderOutline("", true, false, false, false, 9, 10))
+        assertTrue(shouldAutoLoadOlderOutline("", true, false, false, true, 9, 10))
+        assertTrue(shouldAutoLoadOlderOutline("", true, false, false, true, 8, 10))
+        assertTrue(shouldAutoLoadOlderOutline("", true, false, false, true, 7, 10))
+        assertFalse(shouldAutoLoadOlderOutline("", true, false, false, true, 6, 10))
+        assertFalse(shouldAutoLoadOlderOutline("needle", true, false, false, true, 9, 10))
+        assertFalse(shouldAutoLoadOlderOutline("", false, false, false, true, 9, 10))
+        assertFalse(shouldAutoLoadOlderOutline("", true, true, false, true, 9, 10))
+        assertFalse(shouldAutoLoadOlderOutline("", true, false, true, true, 9, 10))
+        assertFalse(shouldAutoLoadOlderOutline("", true, false, false, true, -1, 0))
     }
 
     @Test fun mergedAssistantOutlineTargetResolvesToGroupStart() {
