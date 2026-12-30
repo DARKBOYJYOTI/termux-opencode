@@ -37,23 +37,45 @@ class BackgroundShellResultTest {
     @Test fun sessionActivityPreservesShellOutputAndChildNavigationInTimeOrder() {
         val shell = BackgroundShell("sh_1", "echo ok", "completed", started = 20, output = "ok")
         val child = SessionInfo("ses_1", title = "Review", time = SessionTime(created = 10.0))
-        val steps = sessionActivitySteps(listOf(shell), listOf(child))
-        assertEquals("ses_1", steps.first().childSessionId)
-        assertEquals("Subagent · Review", steps.first().name)
-        assertEquals("running", steps.first().status)
-        assertEquals(shell, steps.last().backgroundShell)
-        assertEquals(null, steps.last().childSessionId)
+        val steps = sessionActivitySteps(listOf(shell), listOf(child), setOf("ses_1"))
+        val shown = summaryOrder(steps.size).map { steps[it] }
+        assertEquals("ses_1", shown.first().childSessionId)
+        assertEquals("Subagent · Review", shown.first().name)
+        assertEquals("running", shown.first().status)
+        assertEquals("Running", sessionActivitySection(shown.first()))
+        assertEquals(shell, shown.last().backgroundShell)
+        assertEquals(null, shown.last().childSessionId)
+        assertEquals("Completed", sessionActivitySection(shown.last()))
+    }
+
+    @Test fun completedSubagentsStayAvailableWithStatusAndDuration() {
+        val child = SessionInfo(
+            "ses_done", title = "Audit",
+            time = SessionTime(created = 100.0, updated = 250.0),
+        )
+        val step = sessionActivitySteps(emptyList(), listOf(child)).single()
+        assertEquals("completed", step.status)
+        assertEquals(150L, step.durationMs)
+        assertEquals("Completed", sessionActivitySection(step))
+        val failed = SessionInfo("ses_fail", title = "Broken", outcome = "error", time = SessionTime(created = 5.0))
+        assertEquals("error", sessionActivitySteps(emptyList(), listOf(failed)).single().status)
+        val active = sessionActivitySteps(emptyList(), listOf(child), setOf("ses_done")).single()
+        assertEquals("running", active.status)
+        assertEquals("Running", sessionActivitySection(active))
     }
 
     @Test fun idleHeaderHasNoActivityAndShellCountStaysReadable() {
         assertEquals(null, runningActivityLabel(0, 0))
-        assertEquals("2 running", runningActivityLabel(2, 0))
+        assertEquals("2 BG running", runningActivityLabel(2, 0))
+        assertEquals(null, completedActivityLabel(0, 0))
     }
 
     @Test fun activeChildrenShareTheSessionSubtitleWithShells() {
-        assertEquals("1 subagent", runningActivityLabel(0, 1))
-        assertEquals("2 subagents", runningActivityLabel(0, 2))
-        assertEquals("2 running · 1 subagent", runningActivityLabel(2, 1))
+        assertEquals("1 Sub running", runningActivityLabel(0, 1))
+        assertEquals("2 Sub running", runningActivityLabel(0, 2))
+        assertEquals("2 BG running · 1 Sub running", runningActivityLabel(2, 1))
+        assertEquals("1 background shell · 1 subagent", completedActivityLabel(1, 1))
+        assertEquals("2 background shells · 3 subagents", completedActivityLabel(2, 3))
     }
 
     @Test fun shellResultDoesNotCreateAUserTurn() {
@@ -77,14 +99,26 @@ class BackgroundShellResultTest {
         assertEquals("hi done", parsed?.output)
     }
 
-    @Test fun subagentBackgroundResultsStillMatchChildSessions() {
+    @Test fun subagentBackgroundResultsAreHiddenFromChat() {
         val text = """<background-result kind="subagent" id="ses_abc" state="completed">done</background-result>"""
-        assertFalse(isHiddenBackgroundResult(text, listOf(SessionInfo(id = "ses_abc"))))
+        assertTrue(isHiddenBackgroundResult(text, listOf(SessionInfo(id = "ses_abc"))))
         assertTrue(isHiddenBackgroundResult(text, listOf(SessionInfo(id = "ses_other"))))
     }
 
     @Test fun normalUserTextIsNotHiddenByBackgroundHelper() {
         assertFalse(isHiddenBackgroundResult("hello", emptyList()))
+    }
+
+    @Test fun subagentToolCallsAreHiddenButNormalToolsRemain() {
+        val task = ChatPart.ToolCall("t", "task", "running")
+        val child = ChatPart.ToolCall("c", "custom", "completed", childSessionId = "ses_1")
+        val read = ChatPart.ToolCall("r", "read", "completed")
+        val text = ChatPart.Text("done")
+        assertEquals(listOf(read, text), filterSubagentToolParts(listOf(task, child, read, text)))
+        assertTrue(task.isSubagentToolCall())
+        assertTrue(child.isSubagentToolCall())
+        assertFalse(read.isSubagentToolCall())
+        assertFalse(ChatPart.ToolCall("x", "list_agents", "completed").isSubagentToolCall())
     }
 
     @Test fun jobIsScopedToSessionAndNoticeOverridesRunningSnapshot() {
