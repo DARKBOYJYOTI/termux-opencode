@@ -2,6 +2,7 @@ package com.darkboyjyoti.opencode.ui.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -135,10 +136,23 @@ internal fun ServerAttachmentDialog(
             }
         },
         confirmButton = {
-            Button(enabled = paths.isNotEmpty(), onClick = { if (attach(paths)) dismiss() }) {
+            Button(
+                enabled = paths.isNotEmpty(),
+                onClick = { if (attach(paths)) dismiss() },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary,
+                ),
+                shape = CircleShape,
+            ) {
                 Text(if (paths.isEmpty()) "Attach" else "Attach (${paths.size})")
             }
         },
-        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+        dismissButton = {
+            TextButton(
+                onClick = dismiss,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.secondary),
+            ) { Text("Cancel") }
+        },
     )
 }

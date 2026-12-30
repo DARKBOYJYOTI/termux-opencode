@@ -65,38 +65,67 @@ internal fun BackgroundShell.asActivityStep() = ChatPart.ToolCall(
 
 internal fun runningActivityLabel(shells: Int, subagents: Int): String? =
     buildList {
-        if (shells > 0) add("$shells running")
+        if (shells > 0) add("$shells BG running")
+        if (subagents > 0) add("$subagents Sub running")
+    }.joinToString(" · ").ifEmpty { null }
+
+internal fun completedActivityLabel(shells: Int, subagents: Int): String? =
+    buildList {
+        if (shells > 0) add(if (shells == 1) "1 background shell" else "$shells background shells")
         if (subagents > 0) add(if (subagents == 1) "1 subagent" else "$subagents subagents")
     }.joinToString(" · ").ifEmpty { null }
 
 internal fun sessionActivitySteps(
     shells: List<BackgroundShell>,
     children: List<SessionInfo>,
+    runningChildIds: Set<String> = emptySet(),
 ): List<ChatPart.ToolCall> {
-    val agents = children.map { child ->
-        child.time.created.toLong() to ChatPart.ToolCall(
+    val shellSteps = shells.distinctBy { it.shellId }.map { shell ->
+        (shell.status == "running") to (shell.started to shell.asActivityStep())
+    }
+    val childSteps = children.distinctBy { it.id }.map { child ->
+        val running = child.id in runningChildIds
+        val created = child.time.created.toLong()
+        val updated = child.time.updated.toLong()
+        val outcome = child.outcome?.lowercase().orEmpty()
+        val status = when {
+            running -> "running"
+            "error" in outcome || "fail" in outcome || "cancel" in outcome -> "error"
+            else -> "completed"
+        }
+        val durationMs = if (!running && created > 0 && updated > created) updated - created else null
+        running to (created to ChatPart.ToolCall(
             id = "child_${child.id}",
             name = "Subagent · ${child.title?.takeIf { it.isNotBlank() } ?: child.agent ?: child.id}",
-            status = "running",
+            status = status,
+            durationMs = durationMs,
             childSessionId = child.id,
-        )
+            startedMs = created,
+        ))
     }
-    // Summary reverses the chronological source list for display.
-    return (shells.map { it.started to it.asActivityStep() } + agents)
-        .sortedBy { it.first }.map { it.second }
+    val combined = shellSteps + childSteps
+    val (active, history) = combined.partition { it.first }
+    // Summary reverses the chronological source list for display, so history goes first here.
+    return (history.sortedBy { it.second.first } + active.sortedBy { it.second.first })
+        .map { it.second.second }
+}
+
+internal fun sessionActivitySection(step: ChatPart): String? = when (step) {
+    is ChatPart.ToolCall -> if (step.status == "running" || step.status == "streaming") "Running" else "Completed"
+    else -> null
 }
 
 @Composable
-internal fun ActivitySubtitle(label: String) {
+internal fun ActivitySubtitle(label: String, live: Boolean = true) {
     val pulse = rememberInfiniteTransition(label = "activity")
     val opacity by pulse.animateFloat(
         initialValue = 1f, targetValue = 0.45f,
         animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
         label = "activity dot",
     )
-    val color = MaterialTheme.colorScheme.primary
+    val color = if (live) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(6.dp).graphicsLayer { alpha = opacity }.background(color, CircleShape))
+        Box(Modifier.size(6.dp).graphicsLayer { alpha = if (live) opacity else 0.7f }.background(color, CircleShape))
         Text(
             text = label,
             modifier = Modifier.padding(start = 5.dp),

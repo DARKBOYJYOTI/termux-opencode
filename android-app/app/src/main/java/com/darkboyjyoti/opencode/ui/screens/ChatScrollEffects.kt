@@ -39,6 +39,23 @@ internal fun sendScrollDecision(
     else -> SendScrollDecision.ANIMATE
 }
 
+internal fun ChatPart.ToolCall.isSubagentToolCall(): Boolean {
+    if (!childSessionId.isNullOrBlank()) return true
+    val lower = name.trim().lowercase()
+    return lower == "task" || lower == "agent" || lower == "subagent" || "subagent" in lower
+}
+
+internal fun filterSubagentToolParts(parts: List<ChatPart>): List<ChatPart> =
+    parts.filterNot { it is ChatPart.ToolCall && it.isSubagentToolCall() }
+
+internal fun hideSubagentToolActivity(msg: ChatMessage): ChatMessage? {
+    if (msg.type != "assistant" || msg.parts.none { it is ChatPart.ToolCall && it.isSubagentToolCall() }) return msg
+    val parts = filterSubagentToolParts(msg.parts)
+    if (parts.isEmpty() && msg.parts.isNotEmpty() &&
+        msg.errorText.isNullOrBlank() && msg.warningText.isNullOrBlank()) return null
+    return msg.copy(parts = parts)
+}
+
 // Normalize display copies only. A late authoritative update can still replace an unknown result.
 internal fun reconcileToolActivity(messages: List<ChatMessage>, busy: Boolean): List<ChatMessage> {
     val latest = if (busy) messages.indexOfLast { it.type == "assistant" || it.type == "user" } else -1

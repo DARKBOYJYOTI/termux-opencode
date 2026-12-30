@@ -38,7 +38,7 @@ class BackgroundShellResultTest {
         val shell = BackgroundShell("sh_1", "echo ok", "completed", started = 20, output = "ok")
         val child = SessionInfo("ses_1", title = "Review", time = SessionTime(created = 10.0))
         val steps = sessionActivitySteps(listOf(shell), listOf(child), setOf("ses_1"))
-        val shown = summaryOrder(steps.size).map { steps[it] }
+        val shown = steps.asReversed()
         assertEquals("ses_1", shown.first().childSessionId)
         assertEquals("Subagent · Review", shown.first().name)
         assertEquals("running", shown.first().status)
@@ -119,6 +119,15 @@ class BackgroundShellResultTest {
         assertTrue(child.isSubagentToolCall())
         assertFalse(read.isSubagentToolCall())
         assertFalse(ChatPart.ToolCall("x", "list_agents", "completed").isSubagentToolCall())
+        val taskPart = ChatPart.ToolCall("t", "task", "completed")
+        val textPart = ChatPart.Text("answer")
+        val onlyTask = ChatMessage("m1", "assistant", parts = listOf(taskPart))
+        val mixed = ChatMessage("m2", "assistant", parts = listOf(taskPart, textPart))
+        val failed = ChatMessage("m3", "assistant", parts = listOf(taskPart), errorText = "boom")
+        assertEquals(null, hideSubagentToolActivity(onlyTask))
+        assertEquals(listOf(textPart), hideSubagentToolActivity(mixed)?.parts)
+        assertEquals(emptyList<ChatPart>(), hideSubagentToolActivity(failed)?.parts)
+        assertEquals(onlyTask.copy(parts = listOf(read)), hideSubagentToolActivity(onlyTask.copy(parts = listOf(read))))
     }
 
     @Test fun jobIsScopedToSessionAndNoticeOverridesRunningSnapshot() {
