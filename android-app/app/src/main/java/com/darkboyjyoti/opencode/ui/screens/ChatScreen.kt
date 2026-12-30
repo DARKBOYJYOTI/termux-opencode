@@ -111,7 +111,13 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -204,6 +210,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.darkboyjyoti.opencode.data.BackgroundShell
 import com.darkboyjyoti.opencode.data.ChatMessage
 import com.darkboyjyoti.opencode.data.parseShellNotice
 import com.darkboyjyoti.opencode.data.sessionShells
@@ -716,6 +723,17 @@ fun ChatScreen(
     val shellSession = state.currentSession?.id
     val server = state.settings.activeServerId
     var activeActivitySheetKey by remember(server, shellSession) { mutableStateOf<String?>(null) }
+    var sessionSheetSteps by remember(server, shellSession) { mutableStateOf<List<ChatPart.ToolCall>>(emptyList()) }
+    var showHeaderMenu by remember(server, shellSession) { mutableStateOf(false) }
+    var showRenameChatDialog by remember(server, shellSession) { mutableStateOf(false) }
+    var renameChatInput by remember(server, shellSession) { mutableStateOf("") }
+    var showConversationOutline by remember(server, shellSession) { mutableStateOf(false) }
+    var showSearchChatsDialog by remember(server, shellSession) { mutableStateOf(false) }
+    var outlineTargetMessageId by remember(server, shellSession) { mutableStateOf<String?>(null) }
+    var selectedShellForDetail by remember(server, shellSession) { mutableStateOf<BackgroundShell?>(null) }
+    LaunchedEffect(activeActivitySheetKey) {
+        if (activeActivitySheetKey != SESSION_ACTIVITY) sessionSheetSteps = emptyList()
+    }
     val jobs = androidx.compose.runtime.key(server, shellSession, state.connection) {
         if (shellSession != null && state.connection == ConnectionState.CONNECTED) {
             remember(vm) { vm.shellActivity.jobs(shellSession) }
@@ -951,13 +969,10 @@ fun ChatScreen(
     }
     val runningSubagentIds = remember(runningSubagents) { runningSubagents.mapTo(mutableSetOf()) { it.id } }
     val runningShellCount = shells.count { it.status == "running" }
-    val completedShellCount = (shells.size - runningShellCount).coerceAtLeast(0)
-    val completedSubagentCount = childSubagents.distinctBy { it.id }.count { it.id !in runningSubagentIds }
     val activityLive = runningShellCount > 0 || runningSubagentIds.isNotEmpty()
     val activityLabel = if (shellSession != null && !state.isLoadingMessages &&
         state.connection == ConnectionState.CONNECTED && state.setupStep == SetupStep.NONE
-    ) runningActivityLabel(runningShellCount, runningSubagentIds.size)
-        ?: completedActivityLabel(completedShellCount, completedSubagentCount) else null
+    ) runningActivityLabel(runningShellCount, runningSubagentIds.size) else null
     val typography = MaterialTheme.typography
     val titleHeight = with(density) {
         maxOf(42.dp, typography.titleMedium.lineHeight.toDp() + typography.labelSmall.lineHeight.toDp())
@@ -993,17 +1008,18 @@ fun ChatScreen(
                 }
             }
 
+            val currentActivityLabel = activityLabel
             Column(
                 modifier = Modifier
-                    .height(titleHeight)
+                    .animateContentSize(tween(180))
                     .then(
-                        if (activityLabel == null) Modifier else Modifier.clickable(
+                        if (currentActivityLabel == null) Modifier else Modifier.clickable(
                             onClickLabel = "Open activity summary",
                             role = androidx.compose.ui.semantics.Role.Button,
                         ) { activeActivitySheetKey = SESSION_ACTIVITY },
                     )
                     .weight(1f)
-                    .padding(horizontal = 10.dp)
+                    .padding(horizontal = 10.dp, vertical = 2.dp)
                     .graphicsLayer {
                         translationX = slide * 36.dp.toPx() * 0.45f
                         alpha = 1f - kotlin.math.abs(slide) * 0.55f
@@ -1018,9 +1034,14 @@ fun ChatScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (activityLabel != null) {
-                    ActivitySubtitle(activityLabel, live = activityLive)
-                } else if (parentSessionId != null) {
+                AnimatedVisibility(
+                    visible = currentActivityLabel != null,
+                    enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+                    exit = fadeOut(tween(130)) + shrinkVertically(tween(150)),
+                ) {
+                    ActivitySubtitle(currentActivityLabel.orEmpty(), live = activityLive)
+                }
+                if (currentActivityLabel == null && parentSessionId != null) {
                     Text(
                         text = "Subagent",
                         style = MaterialTheme.typography.labelSmall,
@@ -1035,22 +1056,8 @@ fun ChatScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CircularChromeButton(
-                    onClick = {
-                        val next = !autoSpeakEnabled
-                        com.darkboyjyoti.opencode.data.EdgeTtsManager.setAutoSpeakEnabled(context, next)
-                        vm.showToast(if (next) "Auto voice replies ON" else "Auto voice replies muted")
-                    },
-                ) {
-                    Icon(
-                        imageVector = if (autoSpeakEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                        contentDescription = if (autoSpeakEnabled) "Mute auto voice replies" else "Enable auto voice replies",
-                        tint = if (autoSpeakEnabled) colors.primary else colors.onSurfaceVariant,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
                 val canNew = !state.isBlankChat
-                CircularChromeButton(
+                RoundedSquareChromeButton(
                     onClick = {
                         if (canNew) {
                             com.darkboyjyoti.opencode.data.EdgeTtsManager.resetAutoSpeakForNewChat()
@@ -1065,6 +1072,98 @@ fun ChatScreen(
                         tint = if (canNew) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.45f),
                         modifier = Modifier.size(21.dp),
                     )
+                }
+                Box {
+                    RoundedSquareChromeButton(onClick = { showHeaderMenu = true }) {
+                        Icon(
+                            Icons.Rounded.MoreVert,
+                            contentDescription = "Chat options",
+                            tint = colors.onSurface,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showHeaderMenu,
+                        onDismissRequest = { showHeaderMenu = false },
+                        shape = RoundedCornerShape(18.dp),
+                        containerColor = colors.surfaceVariant,
+                        modifier = Modifier.border(1.dp, colors.outline, RoundedCornerShape(18.dp)),
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (autoSpeakEnabled) "Mute auto voice replies" else "Enable auto voice replies") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (autoSpeakEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                                    contentDescription = null,
+                                    tint = if (autoSpeakEnabled) colors.primary else colors.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            },
+                            onClick = {
+                                showHeaderMenu = false
+                                val next = !autoSpeakEnabled
+                                com.darkboyjyoti.opencode.data.EdgeTtsManager.setAutoSpeakEnabled(context, next)
+                                vm.showToast(if (next) "Auto voice replies ON" else "Auto voice replies muted")
+                            },
+                        )
+                        val currentSessionId = state.currentSession?.id
+                        val isPinned = currentSessionId != null && currentSessionId in state.settings.pinnedSessionIds
+                        if (currentSessionId != null) {
+                            DropdownMenuItem(
+                                text = { Text(if (isPinned) "Unpin" else "Pin") },
+                                leadingIcon = { Icon(Icons.Rounded.PushPin, null, tint = colors.primary, modifier = Modifier.size(19.dp)) },
+                                onClick = {
+                                    showHeaderMenu = false
+                                    vm.togglePinSession(currentSessionId)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Share") },
+                                leadingIcon = { Icon(Icons.Rounded.Share, null, tint = colors.primary, modifier = Modifier.size(19.dp)) },
+                                onClick = {
+                                    showHeaderMenu = false
+                                    val shareText = buildSessionShareText(state.currentSession?.title, state.messages)
+                                    if (shareText.isBlank()) {
+                                        vm.showToast("Nothing to share yet")
+                                    } else {
+                                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(android.content.Intent.EXTRA_SUBJECT, state.currentSession?.title?.ifBlank { "Chat" } ?: "Chat")
+                                            putExtra(android.content.Intent.EXTRA_TEXT, shareText)
+                                        }
+                                        runCatching {
+                                            context.startActivity(android.content.Intent.createChooser(send, "Share chat"))
+                                        }.onFailure { vm.showToast("No app available to share") }
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Rename") },
+                                leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.primary, modifier = Modifier.size(19.dp)) },
+                                onClick = {
+                                    showHeaderMenu = false
+                                    renameChatInput = state.currentSession?.title.orEmpty()
+                                    showRenameChatDialog = true
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Conversation outline") },
+                            leadingIcon = { Icon(Icons.Rounded.FormatListBulleted, null, tint = colors.primary, modifier = Modifier.size(19.dp)) },
+                            onClick = {
+                                showHeaderMenu = false
+                                showConversationOutline = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Search chats") },
+                            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.primary, modifier = Modifier.size(19.dp)) },
+                            onClick = {
+                                showHeaderMenu = false
+                                showSearchChatsDialog = true
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -1128,7 +1227,7 @@ fun ChatScreen(
                                 val sliced = if (revertCutoffIdx >= 0) state.messages.subList(0, revertCutoffIdx) else state.messages
                                 sliced.mapNotNull { hideSubagentToolActivity(it) }.filterNot { msg ->
                                     msg.isInjectedInstruction || when (msg.type) {
-                                        "background_shell" -> true
+                                        "background_shell" -> false
                                         "shell" -> msg.shellId != null && shells.any { it.shellId == msg.shellId }
                                         "user" -> {
                                             val t = msg.text.trimStart()
@@ -1240,6 +1339,21 @@ fun ChatScreen(
                             }
                             val activeTurnUserIndex = remember(chatRows, activeTurnUserOrdinal) {
                                 if (activeTurnUserOrdinal >= 0) chatRows.indexOfFirst { it.userOrdinal == activeTurnUserOrdinal } else -1
+                            }
+                            LaunchedEffect(outlineTargetMessageId, chatRows) {
+                                val targetId = outlineTargetMessageId ?: return@LaunchedEffect
+                                val targetIndex = chatRows.indexOfFirst { row ->
+                                    when (row) {
+                                        is ChatListRow.FullMessage -> row.msg.id == targetId
+                                        is ChatListRow.AssistantHeader -> row.msg.id == targetId
+                                        else -> false
+                                    }
+                                }
+                                outlineTargetMessageId = null
+                                if (targetIndex >= 0) {
+                                    follow.pause()
+                                    listState.animateScrollToItem(targetIndex)
+                                }
                             }
 
                             // Synchronous BoxWithConstraints viewport measurement (zero 1-frame onSizeChanged lag)
@@ -1582,6 +1696,7 @@ fun ChatScreen(
                                                     contextLimit = state.activeContextLimit,
                                                     models = state.models,
                                                     childSubagents = childSubagents,
+                                                    shells = shells,
                                                     onOpenSubagent = { sub ->
                                                         state.currentSession?.id?.let { curId ->
                                                             vm.saveSessionScrollPosition(
@@ -1592,6 +1707,7 @@ fun ChatScreen(
                                                         }
                                                         vm.selectSession(sub)
                                                     },
+                                                    onOpenShell = { shell -> selectedShellForDetail = shell },
                                                     onHeaderCollapsed = null,
                                                     expandedGroupKey = null,
                                                     onToggleGroup = { gKey ->
@@ -1860,9 +1976,18 @@ fun ChatScreen(
                             // Claude-style Live Activity Bottom Sheet (0px chat reflow on open/close)
                             val openSheetKey = activeActivitySheetKey
                             if (openSheetKey != null) {
-                                val resolvedSheetData = remember(openSheetKey, chatRows, shells, childSubagents, runningSubagentIds) {
+                                val liveSessionSteps = remember(shells, childSubagents, runningSubagentIds) {
+                                    sessionActivitySteps(shells, childSubagents, runningSubagentIds)
+                                }
+                                val displayedSessionSteps = mergeSessionActivitySteps(sessionSheetSteps, liveSessionSteps)
+                                LaunchedEffect(openSheetKey, liveSessionSteps) {
                                     if (openSheetKey == SESSION_ACTIVITY) {
-                                        sessionActivitySteps(shells, childSubagents, runningSubagentIds) to false
+                                        sessionSheetSteps = displayedSessionSteps
+                                    }
+                                }
+                                val resolvedSheetData = remember(openSheetKey, chatRows, shells, displayedSessionSteps) {
+                                    if (openSheetKey == SESSION_ACTIVITY) {
+                                        displayedSessionSteps to false
                                     } else chatRows.firstNotNullOfOrNull { r ->
                                         when (r) {
                                             is ChatListRow.AssistantSteps ->
@@ -1902,9 +2027,6 @@ fun ChatScreen(
                                             }
                                             vm.openSessionById(subId)
                                         },
-                                        sectionFor = if (openSheetKey == SESSION_ACTIVITY) {
-                                            { step: ChatPart -> sessionActivitySection(step) }
-                                        } else null,
                                     )
                                 } else {
                                     LaunchedEffect(openSheetKey) {
@@ -3047,21 +3169,7 @@ fun ChatScreen(
                                         onClick = {
                                             showAttachMenu = false
                                             pendingOwner = pickerOwner
-                                            textFilePicker.launch(
-                                                arrayOf(
-                                                    "text/*",
-                                                    "application/json",
-                                                    "application/xml",
-                                                    "application/javascript",
-                                                    "application/x-yaml",
-                                                    "application/yaml",
-                                                    "application/x-kotlin",
-                                                    "application/x-python",
-                                                    "application/x-sh",
-                                                    "application/typescript",
-                                                    "application/octet-stream",
-                                                )
-                                            )
+                                            textFilePicker.launch(localFilePickerMimeTypes())
                                         },
                                     )
                                     DropdownMenuItem(
@@ -3636,6 +3744,119 @@ fun ChatScreen(
         )
     }
 
+    selectedShellForDetail?.let { shell ->
+        if (shellSession != null) {
+            BackgroundShellBottomSheet(
+                shell = shell,
+                activity = vm.shellActivity,
+                sessionId = shellSession,
+                onStop = { vm.stopBackgroundShell(shellSession, shell) },
+                onDismiss = { selectedShellForDetail = null },
+            )
+        }
+    }
+
+    if (showRenameChatDialog) {
+        val sid = state.currentSession?.id
+        AlertDialog(
+            onDismissRequest = { showRenameChatDialog = false },
+            containerColor = colors.surfaceVariant,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("Rename chat", style = MaterialTheme.typography.titleMedium, color = colors.onSurface) },
+            text = {
+                OutlinedTextField(
+                    value = renameChatInput,
+                    onValueChange = { renameChatInput = it },
+                    label = { Text("Chat title") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (sid != null) vm.renameSession(sid, renameChatInput)
+                        showRenameChatDialog = false
+                    },
+                    enabled = sid != null && renameChatInput.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("Rename") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameChatDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showConversationOutline) {
+        val outline = remember(state.messages) { buildConversationOutline(state.messages) }
+        AlertDialog(
+            onDismissRequest = { showConversationOutline = false },
+            containerColor = colors.surfaceVariant,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("Conversation outline", style = MaterialTheme.typography.titleMedium, color = colors.onSurface) },
+            text = {
+                if (outline.isEmpty()) {
+                    Text("No conversation outline yet", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(outline, key = { it.messageId }) { item ->
+                            Surface(
+                                color = colors.surface,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        showConversationOutline = false
+                                        outlineTargetMessageId = item.messageId
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (item.isUser) Icons.Rounded.ChatBubbleOutline else Icons.Rounded.Description,
+                                        contentDescription = null,
+                                        tint = if (item.isUser) colors.primary else colors.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showConversationOutline = false }) { Text("Close") }
+            },
+        )
+    }
+
+    if (showSearchChatsDialog) {
+        ChatSearchDialog(
+            sessions = state.sessions,
+            onSelect = { session ->
+                showSearchChatsDialog = false
+                vm.selectSession(session)
+            },
+            onDismiss = { showSearchChatsDialog = false },
+        )
+    }
+
     if (state.btwModal.visible) {
         BtwSideQuestionModal(
             btwState = state.btwModal,
@@ -3644,6 +3865,76 @@ fun ChatScreen(
             onDismiss = { vm.dismissBtwModal() },
         )
     }
+}
+
+@Composable
+private fun ChatSearchDialog(
+    sessions: List<SessionInfo>,
+    onSelect: (SessionInfo) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(sessions, query) {
+        val topLevel = sessions.filter { it.parentID.isNullOrBlank() }
+        if (query.isBlank()) topLevel
+        else topLevel.filter { s ->
+            (s.title ?: s.id).contains(query.trim(), ignoreCase = true)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surfaceVariant,
+        shape = RoundedCornerShape(22.dp),
+        title = { Text("Search chats", style = MaterialTheme.typography.titleMedium, color = colors.onSurface) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search chats") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.onSurfaceVariant) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (filtered.isEmpty()) {
+                    Text("No matching chats", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(filtered, key = { it.id }) { session ->
+                            Surface(
+                                color = colors.surface,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onSelect(session) },
+                            ) {
+                                Text(
+                                    text = session.title?.ifBlank { "New Chat" } ?: "New Chat",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
 }
 
 @Composable
@@ -4042,6 +4333,26 @@ fun CircularChromeButton(
         enabled = enabled,
         color = colors.surfaceVariant,
         shape = CircleShape,
+        shadowElevation = 1.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
+        modifier = Modifier.size(42.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) { content() }
+    }
+}
+
+@Composable
+fun RoundedSquareChromeButton(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        color = colors.surfaceVariant,
+        shape = RoundedCornerShape(13.dp),
         shadowElevation = 1.dp,
         border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
         modifier = Modifier.size(42.dp),
@@ -4601,8 +4912,76 @@ private fun InlineStepGroupRow(
 }
 
 @Suppress("UNUSED_PARAMETER")
-internal fun isHiddenBackgroundResult(text: String, childSubagents: List<SessionInfo>): Boolean =
-    text.trimStart().startsWith("<background-result")
+internal fun isHiddenBackgroundResult(text: String, childSubagents: List<SessionInfo>): Boolean = false
+
+@Composable
+private fun AnimatedBackgroundResultPill(
+    pill: BackgroundResultPill,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
+    onClick: (() -> Unit)? = null,
+    clickLabel: String = "",
+) {
+    val colors = MaterialTheme.colorScheme
+    var visible by remember(pill) { mutableStateOf(false) }
+    LaunchedEffect(pill) { visible = true }
+    val label = if (pill.shellId != null && !pill.label.contains(" · ")) {
+        "${pill.label} · ${pill.stateTag}"
+    } else pill.label
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.86f),
+        exit = fadeOut(tween(120)) + scaleOut(tween(140), targetScale = 0.9f),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Surface(
+                color = colors.surfaceVariant.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .border(
+                        1.dp,
+                        if (onClick != null) colors.primary.copy(alpha = 0.35f) else colors.outline.copy(alpha = 0.6f),
+                        RoundedCornerShape(999.dp),
+                    )
+                    .clip(RoundedCornerShape(999.dp))
+                    .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (onClick != null) colors.onSurface else colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (onClick != null) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = clickLabel,
+                            tint = colors.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun ShellOutputCard(
@@ -4667,7 +5046,9 @@ private fun MessageItem(
     contextLimit: Int = 200_000,
     models: List<com.darkboyjyoti.opencode.data.ModelInfo> = emptyList(),
     childSubagents: List<com.darkboyjyoti.opencode.data.SessionInfo> = emptyList(),
+    shells: List<BackgroundShell> = emptyList(),
     onOpenSubagent: (com.darkboyjyoti.opencode.data.SessionInfo) -> Unit = {},
+    onOpenShell: (BackgroundShell) -> Unit = {},
     expandedGroupKey: String? = null,
     onToggleGroup: (String) -> Unit = {},
     expandedStepItemKey: String? = null,
@@ -4778,85 +5159,49 @@ private fun MessageItem(
                 }
             }
         }
+        "background_shell" -> {
+            val shell = msg.backgroundShell
+            if (shell != null) {
+                AnimatedBackgroundResultPill(
+                    pill = backgroundShellPill(shell),
+                    icon = Icons.Rounded.Terminal,
+                    tint = EmeraldOk,
+                    onClick = { onOpenShell(shell) },
+                    clickLabel = "Open shell output",
+                )
+            }
+        }
         "user" -> {
             val trimmedUserText = msg.text.trim()
             val isInternalBgResult = trimmedUserText.startsWith("<background-result")
             val isServerRestartResume = trimmedUserText.startsWith("The server restarted while you were working")
-            if (isInternalBgResult || isServerRestartResume) {
-                val matchedSubagent = if (isInternalBgResult && childSubagents.isNotEmpty()) {
-                    val attrId = Regex("""(?:session_id|sessionId|id)="([^"]+)"""").find(trimmedUserText)?.groupValues?.getOrNull(1)
-                    val sesId = Regex("""\bses_[A-Za-z0-9_-]+""").find(trimmedUserText)?.value
-                    childSubagents.firstOrNull { sub ->
-                        (!attrId.isNullOrBlank() && sub.id == attrId) ||
-                            (!sesId.isNullOrBlank() && sub.id == sesId)
-                    } ?: childSubagents.firstOrNull { sub ->
-                        val t = sub.title?.trim().orEmpty()
-                        t.length >= 3 && trimmedUserText.contains(t, ignoreCase = true)
+            if (isInternalBgResult) {
+                val pill = parseBackgroundResultPill(trimmedUserText, childSubagents)
+                if (pill != null) {
+                    val sub = pill.targetSubagentId?.let { id -> childSubagents.firstOrNull { it.id == id } }
+                    val shell = pill.shellId?.let { id -> shells.firstOrNull { it.shellId == id } }
+                        ?: if (pill.shellId != null) parseShellNotice(trimmedUserText) else null
+                    val click = when {
+                        sub != null -> { { onOpenSubagent(sub) } }
+                        shell != null -> { { onOpenShell(shell) } }
+                        else -> null
                     }
-                } else null
-
-                val pillLabel = if (isInternalBgResult) {
-                    val kind = Regex("""kind="([^"]+)"""").find(trimmedUserText)?.groupValues?.getOrNull(1)
-                        ?.replaceFirstChar { it.uppercase() } ?: "Background task"
-                    val stateTag = Regex("""state="([^"]+)"""").find(trimmedUserText)?.groupValues?.getOrNull(1) ?: "completed"
-                    val subTitle = matchedSubagent?.title?.trim()?.takeIf { it.isNotBlank() }
-                    if (subTitle != null) "$subTitle · $stateTag" else "$kind · $stateTag"
-                } else {
-                    "Server restarted · resumed"
+                    AnimatedBackgroundResultPill(
+                        pill = pill,
+                        icon = if (pill.targetSubagentId != null) Icons.Rounded.AutoAwesome else Icons.Rounded.Terminal,
+                        tint = if (pill.targetSubagentId != null) VioletSkill else EmeraldOk,
+                        onClick = click,
+                        clickLabel = if (pill.targetSubagentId != null) "Open subagent" else "Open shell output",
+                    )
+                    return
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp),
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    Surface(
-                        color = colors.surfaceVariant.copy(alpha = 0.78f),
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier
-                            .border(
-                                1.dp,
-                                if (matchedSubagent != null) colors.primary.copy(alpha = 0.35f) else colors.outline.copy(alpha = 0.6f),
-                                RoundedCornerShape(999.dp),
-                            )
-                            .clip(RoundedCornerShape(999.dp))
-                            .then(
-                                if (matchedSubagent != null) {
-                                    Modifier.clickable { onOpenSubagent(matchedSubagent) }
-                                } else {
-                                    Modifier
-                                }
-                            ),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (matchedSubagent != null) Icons.Rounded.AutoAwesome else Icons.Rounded.Info,
-                                contentDescription = null,
-                                tint = if (matchedSubagent != null) VioletSkill else colors.onSurfaceVariant,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text = pillLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (matchedSubagent != null) colors.onSurface else colors.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (matchedSubagent != null) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = "Open subagent",
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                            }
-                        }
-                    }
-                }
+            }
+            if (isServerRestartResume) {
+                AnimatedBackgroundResultPill(
+                    pill = BackgroundResultPill("Server restarted · resumed", stateTag = "resumed"),
+                    icon = Icons.Rounded.Info,
+                    tint = colors.onSurfaceVariant,
+                )
                 return
             }
 
