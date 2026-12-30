@@ -1,0 +1,79 @@
+package com.darkboyjyoti.opencode.ui.screens
+
+import com.darkboyjyoti.opencode.ui.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import okio.Buffer
+import kotlinx.serialization.json.*
+import com.darkboyjyoti.opencode.data.*
+
+class ChatRegressionTest {
+    @Test fun dockMustBeIncludedBeforeBottomRestore() {
+        assertFalse(restoreReady(355, 12, 12, 4, 4))
+        assertFalse(restoreReady(0, 12, 12, 4, 4))
+        assertFalse(restoreReady(355, 12, 367, 3, 4))
+        assertTrue(restoreReady(355, 12, 367, 4, 4))
+    }
+
+    @Test fun readerTracksKeyAfterPrependWhileBottomTracksNewMessages() {
+        val saved = ChatBookmark(1, 73, "b", false)
+        val keys = listOf("older", "a", "b", "new")
+        assertEquals(2 to 73, saved.resolve(keys))
+        assertEquals(0 to 73, saved.resolve(listOf("a")))
+        assertEquals(null, saved.copy(bottom = true).resolve(keys))
+    }
+
+    @Test fun footerKeepsSpaceUntilLastPage() {
+        assertTrue(outlineFooterVisible("", true, true))
+        assertTrue(outlineFooterVisible("", true, false))
+        assertTrue(outlineFooterVisible("", false, true))
+        assertFalse(outlineFooterVisible("", false, false))
+        assertFalse(outlineFooterVisible("query", true, true))
+    }
+
+    @Test fun headerActionRunsOnlyAfterDismissAndOnlyOnce() {
+        val menu = ChatMenuState()
+        var count = 0
+        menu.open()
+        menu.dismiss { count++ }
+        assertFalse(menu.expanded)
+        assertEquals(0, count)
+        menu.exited()
+        menu.exited()
+        assertEquals(1, count)
+        menu.open()
+        menu.dismiss { count++ }
+        menu.open()
+        menu.exited()
+        assertEquals(1, count)
+    }
+
+    @Test fun largeTextAndSelectionsSurviveWithoutInlineDraftPayloads() {
+        assertEquals(20 * 1024 * 1024, DIRECT_ATTACHMENT_BYTES)
+        assertEquals(25, selectedFiles((1..25).toList() + 1).size)
+        val dir = java.nio.file.Files.createTempDirectory("attachments").toFile()
+        try {
+            val bytes = ByteArray(2 * 1024 * 1024 + 3) { 65 }
+            val file = stageAttachment(dir, bytes.inputStream(), "a\"b.txt", false)
+            assertTrue(file.uri.length < 150)
+            assertEquals(file.uri, stageAttachment(dir, bytes.inputStream(), file.name, false).uri)
+            val out = Buffer()
+            promptBody(dir, "hello\"", listOf(file)).writeTo(out)
+            val body = Json.parseToJsonElement(out.readUtf8()).jsonObject
+            assertEquals("hello\"", body.getValue("text").jsonPrimitive.content)
+            val item = body.getValue("files").jsonArray.single().jsonObject
+            assertEquals(file.name, item.getValue("name").jsonPrimitive.content)
+            assertArrayEquals(bytes, java.util.Base64.getDecoder().decode(item.getValue("uri").jsonPrimitive.content.substringAfter(',')))
+            assertThrows(IllegalArgumentException::class.java) {
+                stageAttachment(dir, byteArrayOf(1,0,2).inputStream(), "binary", false)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                stageAttachment(dir, ByteArray(DIRECT_ATTACHMENT_BYTES + 1).inputStream(), "huge", false)
+            }
+            assertEquals(1, dir.listFiles()!!.size)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+}
