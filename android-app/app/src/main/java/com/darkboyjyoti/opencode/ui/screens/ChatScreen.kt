@@ -993,23 +993,6 @@ fun ChatScreen(
                 val newChatMemOn by com.darkboyjyoti.opencode.data.MemoryManager.newChatMemoryEnabled.collectAsStateWithLifecycle()
                 val activeRootSid = state.currentSession?.let { s -> s.parentID?.takeIf { it.isNotBlank() } ?: s.id }
                 val sessionMemOn = globalMemOn && (if (activeRootSid == null) newChatMemOn else activeRootSid !in disabledMemSessions)
-                CircularChromeButton(
-                    onClick = {
-                        if (!globalMemOn) {
-                            vm.showToast("Memory is OFF in Settings > Memory & Automation")
-                        } else {
-                            val nextOn = com.darkboyjyoti.opencode.data.MemoryManager.toggleSessionMemory(context, activeRootSid)
-                            vm.showToast(if (nextOn) "Memory ON for this chat" else "Memory OFF for this chat (incognito)")
-                        }
-                    },
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Psychology,
-                        contentDescription = if (sessionMemOn) "Disable memory for this chat" else "Enable memory for this chat",
-                        tint = if (sessionMemOn) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
                 val canNew = !state.isBlankChat
                 CircularChromeButton(
                     onClick = {
@@ -1066,6 +1049,35 @@ fun ChatScreen(
                                     val next = !autoSpeakEnabled
                                     com.darkboyjyoti.opencode.data.EdgeTtsManager.setAutoSpeakEnabled(context, next)
                                     vm.showToast(if (next) "Auto voice replies ON" else "Auto voice replies muted")
+                                }
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    when {
+                                        !globalMemOn -> "Incognito (memory OFF)"
+                                        sessionMemOn -> "Enable incognito"
+                                        else -> "Disable incognito"
+                                    },
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Psychology,
+                                    contentDescription = null,
+                                    tint = if (globalMemOn && !sessionMemOn) colors.primary else colors.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            },
+                            onClick = {
+                                headerMenu.dismiss {
+                                    if (!globalMemOn) {
+                                        vm.showToast("Memory is OFF in Settings > Memory & Automation")
+                                    } else {
+                                        val nextOn = com.darkboyjyoti.opencode.data.MemoryManager.toggleSessionMemory(context, activeRootSid)
+                                        vm.showToast(if (nextOn) "Memory ON for this chat" else "Memory OFF for this chat (incognito)")
+                                    }
                                 }
                             },
                         )
