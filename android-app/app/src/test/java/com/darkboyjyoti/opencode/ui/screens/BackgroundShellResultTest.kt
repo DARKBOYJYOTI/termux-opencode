@@ -14,6 +14,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackgroundShellResultTest {
+    @Test fun idleHeaderHasNoActivityAndShellCountStaysReadable() {
+        assertEquals(null, runningActivityLabel(0, 0))
+        assertEquals("2 running", runningActivityLabel(2, 0))
+    }
+
+    @Test fun activeChildrenShareTheSessionSubtitleWithShells() {
+        assertEquals("1 subagent", runningActivityLabel(0, 1))
+        assertEquals("2 subagents", runningActivityLabel(0, 2))
+        assertEquals("2 running · 1 subagent", runningActivityLabel(2, 1))
+    }
+
     @Test fun shellResultDoesNotCreateAUserTurn() {
         val text = """<background-result kind="shell" id="sh_1" state="completed" command="echo hi">hi</background-result>"""
         assertTrue(isHiddenBackgroundResult(text, emptyList()))

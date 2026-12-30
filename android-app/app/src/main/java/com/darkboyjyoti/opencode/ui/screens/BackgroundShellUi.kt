@@ -55,6 +55,9 @@ internal fun BackgroundShell.asActivityStep() = ChatPart.ToolCall(
     backgroundShell = this,
 )
 
+internal fun runningActivityLabel(shells: Int, subagents: Int): String? =
+    if (shells > 0) "$shells running" else null
+
 @Composable
 internal fun BackgroundShellChip(count: Int, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
@@ -70,7 +73,7 @@ internal fun BackgroundShellChip(count: Int, onClick: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Rounded.Terminal, "Background tasks", Modifier.size(15.dp))
-            Text("$count running", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            Text(runningActivityLabel(count, 0).orEmpty(), style = MaterialTheme.typography.labelSmall, maxLines = 1)
         }
     }
 }
