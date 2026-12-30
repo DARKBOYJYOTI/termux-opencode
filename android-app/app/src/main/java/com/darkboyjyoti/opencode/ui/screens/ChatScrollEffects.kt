@@ -1,5 +1,7 @@
 package com.darkboyjyoti.opencode.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
@@ -21,6 +23,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal fun shouldHandlePromptSubmit(incomingNonce: Int, lastHandledNonce: Int): Boolean =
     incomingNonce > lastHandledNonce
+
+/**
+ * Chat selection focuses a [androidx.compose.foundation.text.selection.SelectionContainer], whose
+ * FocusableNode would otherwise scroll the whole selected message into view. Keep selection
+ * anchored where the user long-pressed; outline jumps and user scrolling still use LazyListState.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+internal object ChatListBringIntoViewSpec : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
+}
 
 internal const val SEND_IME_WAIT_TIMEOUT_MS = 650L
 internal const val SEND_IME_SETTLE_FRAMES = 2
