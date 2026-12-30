@@ -216,14 +216,16 @@ internal fun shouldAutoLoadOlderOutline(
     isScrollInProgress: Boolean,
     lastVisibleItemIndex: Int,
     totalItemsCount: Int,
-): Boolean =
-    query.isBlank() &&
-        hasMoreMessages &&
-        !isLoadingOlderMessages &&
-        !isLoadingMessages &&
-        isScrollInProgress &&
-        totalItemsCount > 0 &&
-        lastVisibleItemIndex >= totalItemsCount - 3
+    olderPageFailed: Boolean = false,
+    canScrollForward: Boolean = true,
+): Boolean {
+    if (query.isNotBlank() || !hasMoreMessages || isLoadingOlderMessages || isLoadingMessages) return false
+    if (totalItemsCount <= 0 || lastVisibleItemIndex < 0) return false
+    // Failed pages only retry when the user actively scrolls near the end (or taps Retry).
+    if (olderPageFailed) return isScrollInProgress && lastVisibleItemIndex >= totalItemsCount - 3
+    val threshold = if (isScrollInProgress) 8 else 4
+    return !canScrollForward || lastVisibleItemIndex >= totalItemsCount - threshold
+}
 
 internal fun resolveConversationOutlineTarget(
     messages: List<ChatMessage>,

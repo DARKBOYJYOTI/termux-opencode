@@ -29,8 +29,8 @@ internal fun restoreReady(dock: Int, base: Int, padding: Int, measured: Int, exp
 internal fun outlineFooterVisible(query: String, more: Boolean, loading: Boolean) =
     query.isBlank() && (more || loading)
 
-internal fun outlineListLoadingVisible(query: String, loading: Boolean, settled: Boolean) =
-    query.isBlank() && loading && settled
+internal fun outlineListLoadingVisible(query: String, loading: Boolean) =
+    query.isBlank() && loading
 
 internal class ChatMenuState {
     var expanded by mutableStateOf(false)

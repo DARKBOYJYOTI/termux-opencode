@@ -65,10 +65,9 @@ class ChatRegressionTest {
     }
 
     @Test fun outlineListSpinnerShowsOnlyWhileLoadingWithoutSearch() {
-        assertTrue(outlineListLoadingVisible("", true, true))
-        assertFalse(outlineListLoadingVisible("", true, false))
-        assertFalse(outlineListLoadingVisible("", false, true))
-        assertFalse(outlineListLoadingVisible("query", true, true))
+        assertTrue(outlineListLoadingVisible("", true))
+        assertFalse(outlineListLoadingVisible("", false))
+        assertFalse(outlineListLoadingVisible("query", true))
     }
 
     @Test fun headerActionRunsOnlyAfterDismissAndOnlyOnce() {

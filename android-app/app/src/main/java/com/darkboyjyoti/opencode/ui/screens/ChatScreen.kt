@@ -713,7 +713,6 @@ fun ChatScreen(
     val shellSession = state.currentSession?.id
     val server = state.settings.activeServerId
     var activeActivitySheetKey by remember(server, shellSession) { mutableStateOf<String?>(null) }
-    var sessionSheetSteps by remember(server, shellSession) { mutableStateOf<List<ChatPart.ToolCall>>(emptyList()) }
     val headerMenu = remember(server, shellSession) { ChatMenuState() }
     var showRenameChatDialog by remember(server, shellSession) { mutableStateOf(false) }
     var renameChatInput by remember(server, shellSession) { mutableStateOf("") }
@@ -721,9 +720,6 @@ fun ChatScreen(
     var outlineScrollNonce by remember(server, shellSession) { mutableIntStateOf(0) }
     var outlineScrollRequest by remember(server, shellSession) { mutableStateOf<Pair<String, Int>?>(null) }
     var selectedShellForDetail by remember(server, shellSession) { mutableStateOf<BackgroundShell?>(null) }
-    LaunchedEffect(activeActivitySheetKey) {
-        if (activeActivitySheetKey != SESSION_ACTIVITY) sessionSheetSteps = emptyList()
-    }
     val jobs = androidx.compose.runtime.key(server, shellSession, state.connection) {
         if (shellSession != null && state.connection == ConnectionState.CONNECTED) {
             remember(vm) { vm.shellActivity.jobs(shellSession) }
@@ -924,12 +920,6 @@ fun ChatScreen(
     val runningSubagents = remember(childSubagents, state.activeSessionIds) {
         childSubagents.filter { it.id in state.activeSessionIds }.distinctBy { it.id }
     }
-    val runningSubagentIds = remember(runningSubagents) { runningSubagents.mapTo(mutableSetOf()) { it.id } }
-    val runningShellCount = shells.count { it.status == "running" }
-    val activityLive = runningShellCount > 0 || runningSubagentIds.isNotEmpty()
-    val activityLabel = if (shellSession != null && !state.isLoadingMessages &&
-        state.connection == ConnectionState.CONNECTED && state.setupStep == SetupStep.NONE
-    ) runningActivityLabel(runningShellCount, runningSubagentIds.size) else null
     val typography = MaterialTheme.typography
     val titleHeight = with(density) {
         maxOf(42.dp, typography.titleMedium.lineHeight.toDp() + typography.labelSmall.lineHeight.toDp())
@@ -966,16 +956,8 @@ fun ChatScreen(
                 }
             }
 
-            val currentActivityLabel = activityLabel
             Column(
                 modifier = Modifier
-                    .animateContentSize(tween(180))
-                    .then(
-                        if (currentActivityLabel == null) Modifier else Modifier.clickable(
-                            onClickLabel = "Open activity summary",
-                            role = androidx.compose.ui.semantics.Role.Button,
-                        ) { activeActivitySheetKey = SESSION_ACTIVITY },
-                    )
                     .weight(1f)
                     .padding(horizontal = 10.dp, vertical = 2.dp)
                     .graphicsLayer {
@@ -992,14 +974,7 @@ fun ChatScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                AnimatedVisibility(
-                    visible = currentActivityLabel != null,
-                    enter = fadeIn(tween(180)) + expandVertically(tween(180)),
-                    exit = fadeOut(tween(130)) + shrinkVertically(tween(150)),
-                ) {
-                    ActivitySubtitle(currentActivityLabel.orEmpty(), live = activityLive)
-                }
-                if (currentActivityLabel == null && parentSessionId != null) {
+                if (parentSessionId != null) {
                     Text(
                         text = "Subagent",
                         style = MaterialTheme.typography.labelSmall,
@@ -1963,19 +1938,8 @@ fun ChatScreen(
                             // Claude-style Live Activity Bottom Sheet (0px chat reflow on open/close)
                             val openSheetKey = activeActivitySheetKey
                             if (openSheetKey != null) {
-                                val liveSessionSteps = remember(shells, childSubagents, runningSubagentIds) {
-                                    sessionActivitySteps(shells, childSubagents, runningSubagentIds)
-                                }
-                                val displayedSessionSteps = mergeSessionActivitySteps(sessionSheetSteps, liveSessionSteps)
-                                LaunchedEffect(openSheetKey, liveSessionSteps) {
-                                    if (openSheetKey == SESSION_ACTIVITY) {
-                                        sessionSheetSteps = displayedSessionSteps
-                                    }
-                                }
-                                val resolvedSheetData = remember(openSheetKey, chatRows, shells, displayedSessionSteps) {
-                                    if (openSheetKey == SESSION_ACTIVITY) {
-                                        displayedSessionSteps to false
-                                    } else chatRows.firstNotNullOfOrNull { r ->
+                                val resolvedSheetData = remember(openSheetKey, chatRows, shells) {
+                                    chatRows.firstNotNullOfOrNull { r ->
                                         when (r) {
                                             is ChatListRow.AssistantSteps ->
                                                 if (r.segKey == openSheetKey) (r.steps to r.isTurnStreaming) else null
@@ -1995,7 +1959,6 @@ fun ChatScreen(
                                     ClaudeActivityBottomSheet(
                                         steps = resolvedSheetData.first,
                                         isTurnStreaming = resolvedSheetData.second,
-                                        openChildrenDirectly = openSheetKey == SESSION_ACTIVITY,
                                         shellDetail = { shell ->
                                             if (shellSession != null) {
                                                 BackgroundShellDetail(shell, vm.shellActivity, shellSession) {
@@ -3852,6 +3815,7 @@ private fun ConversationOutlineDialog(
         }
     }
 
+    var lastIdleAutoLoadCount by remember { mutableIntStateOf(-1) }
     LaunchedEffect(
         outlineListState,
         olderPageFailed,
@@ -3862,22 +3826,32 @@ private fun ConversationOutlineDialog(
         isLoadingFullHistory,
     ) {
         if (
-            trimmedQuery.isNotBlank() || olderPageFailed ||
+            trimmedQuery.isNotBlank() ||
             !hasMoreMessages ||
             isLoadingOlderMessages ||
             isLoadingMessages ||
             isLoadingFullHistory
         ) return@LaunchedEffect
+        data class OutlineScrollSample(
+            val scrolling: Boolean,
+            val lastIndex: Int,
+            val totalCount: Int,
+            val canScrollForward: Boolean,
+        )
         snapshotFlow {
             val info = outlineListState.layoutInfo
-            Triple(
-                outlineListState.isScrollInProgress,
-                info.visibleItemsInfo.lastOrNull()?.index ?: -1,
-                info.totalItemsCount,
+            OutlineScrollSample(
+                scrolling = outlineListState.isScrollInProgress,
+                lastIndex = info.visibleItemsInfo.lastOrNull()?.index ?: -1,
+                totalCount = info.totalItemsCount,
+                canScrollForward = outlineListState.canScrollForward,
             )
         }
             .distinctUntilChanged()
-            .collect { (scrolling, lastIndex, totalCount) ->
+            .collect { (scrolling, lastIndex, totalCount, canScrollMore) ->
+                if (!scrolling && totalCount == lastIdleAutoLoadCount && !olderPageFailed) {
+                    return@collect
+                }
                 if (
                     shouldAutoLoadOlderOutline(
                         query = "",
@@ -3887,8 +3861,11 @@ private fun ConversationOutlineDialog(
                         isScrollInProgress = scrolling,
                         lastVisibleItemIndex = lastIndex,
                         totalItemsCount = totalCount,
+                        olderPageFailed = olderPageFailed,
+                        canScrollForward = canScrollMore,
                     )
                 ) {
+                    lastIdleAutoLoadCount = if (scrolling) -1 else totalCount
                     onLoadOlderMessages()
                 }
             }
@@ -4112,12 +4089,7 @@ private fun ConversationOutlineDialog(
                         }
                     } else {
                         val loadingOlder = isLoadingOlderMessages || isLoadingFullHistory
-                        var showOutlineSpinner by remember { mutableStateOf(false) }
-                        LaunchedEffect(loadingOlder) {
-                            if (loadingOlder) delay(160)
-                            showOutlineSpinner = loadingOlder
-                        }
-                        val showListLoading = outlineListLoadingVisible(trimmedQuery, loadingOlder, showOutlineSpinner)
+                        val showListLoading = outlineListLoadingVisible(trimmedQuery, loadingOlder)
                         Column(
                             modifier = Modifier.fillMaxWidth().weight(1f),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -4136,26 +4108,42 @@ private fun ConversationOutlineDialog(
                                             onClick = { onSelect(item.messageId) },
                                         )
                                     }
-                                    if (showListLoading) {
-                                        item(key = "outline_loading_footer", contentType = "outline_loading") {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                            ) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(16.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = colors.primary,
-                                                )
-                                                Text(
-                                                    text = "Loading…",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = colors.onSurfaceVariant,
-                                                )
-                                            }
+                                }
+                                // Floating pill matches main chat so quick scrolling sees loading immediately with zero list shift.
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = showListLoading,
+                                    enter = fadeIn(tween(120)),
+                                    exit = fadeOut(tween(160)),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(bottom = 8.dp),
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = colors.surfaceVariant.copy(alpha = 0.96f),
+                                        tonalElevation = 2.dp,
+                                        shadowElevation = 4.dp,
+                                        modifier = Modifier.border(
+                                            width = 1.dp,
+                                            color = colors.outlineVariant.copy(alpha = 0.7f),
+                                            shape = RoundedCornerShape(999.dp),
+                                        ),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                                color = colors.primary,
+                                            )
+                                            Text(
+                                                text = "Loading older...",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant,
+                                            )
                                         }
                                     }
                                 }

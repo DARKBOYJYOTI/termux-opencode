@@ -1,7 +1,6 @@
 package com.darkboyjyoti.opencode.ui.screens
 
 import com.darkboyjyoti.opencode.data.SessionInfo
-import com.darkboyjyoti.opencode.data.SessionTime
 import com.darkboyjyoti.opencode.data.BackgroundShell
 import com.darkboyjyoti.opencode.data.ChatMessage
 import com.darkboyjyoti.opencode.data.ChatPart
@@ -33,62 +32,6 @@ class BackgroundShellResultTest {
         assertEquals("unknown", sessionShells(listOf(saved), emptyList()).single().status)
         val active = BackgroundShell("sh_1", "build", "running", jobId = "job_1")
         assertEquals("running", sessionShells(listOf(saved), listOf(active)).single().status)
-    }
-
-    @Test fun sessionActivityShowsOnlyRunningShellsAndSubagents() {
-        val doneShell = BackgroundShell("sh_done", "echo ok", "completed", started = 5, output = "ok")
-        val liveShell = BackgroundShell("sh_live", "sleep 9", "running", started = 20)
-        val idleChild = SessionInfo("ses_idle", title = "Review", time = SessionTime(created = 10.0))
-        val liveChild = SessionInfo("ses_live", title = "Audit", time = SessionTime(created = 30.0))
-        val steps = sessionActivitySteps(
-            listOf(doneShell, liveShell),
-            listOf(idleChild, liveChild),
-            setOf("ses_live"),
-        )
-        assertEquals(listOf("bg_sh_live", "child_ses_live"), steps.map { it.id })
-        assertEquals("sleep 9", steps.first().backgroundShell?.command)
-        assertEquals("ses_live", steps.last().childSessionId)
-        assertTrue(sessionActivitySteps(emptyList(), listOf(idleChild)).isEmpty())
-    }
-
-    @Test fun openSummaryKeepsFinishedItemsUntilItCloses() {
-        val shell = BackgroundShell("sh_1", "echo ok", "running", started = 20)
-        val shellStep = shell.asActivityStep()
-        val child = SessionInfo("ses_1", title = "Review", time = SessionTime(created = 10.0))
-        val childStep = ChatPart.ToolCall(
-            id = "child_ses_1",
-            name = "Subagent · Review",
-            status = "running",
-            childSessionId = "ses_1",
-        )
-        val kept = mergeSessionActivitySteps(
-            listOf(childStep, shellStep),
-            emptyList(),
-        )
-        assertEquals(listOf("child_ses_1", "bg_sh_1"), kept.map { it.id })
-        val updated = ChatPart.ToolCall(
-            id = "child_ses_1",
-            name = "Subagent · Review",
-            status = "completed",
-            childSessionId = "ses_1",
-        )
-        val newShell = BackgroundShell("sh_2", "sleep 5", "running", started = 30).asActivityStep()
-        val merged = mergeSessionActivitySteps(kept, listOf(updated, newShell))
-        assertEquals(listOf("child_ses_1", "bg_sh_1", "bg_sh_2"), merged.map { it.id })
-        assertEquals("completed", merged.first().status)
-    }
-
-    @Test fun idleHeaderHasNoActivityAndShellCountStaysReadable() {
-        assertEquals(null, runningActivityLabel(0, 0))
-        assertEquals("1 bg shell", runningActivityLabel(1, 0))
-        assertEquals("2 bg shells", runningActivityLabel(2, 0))
-    }
-
-    @Test fun activeChildrenShareTheSessionSubtitleWithShells() {
-        assertEquals("1 subagent", runningActivityLabel(0, 1))
-        assertEquals("2 subagents", runningActivityLabel(0, 2))
-        assertEquals("1 bg shell · 1 subagent", runningActivityLabel(1, 1))
-        assertEquals("2 bg shells · 1 subagent", runningActivityLabel(2, 1))
     }
 
     @Test fun backgroundResultPillsExposeSubagentAndShellTargets() {
