@@ -216,7 +216,7 @@ class StandaloneEngineService : Service() {
 
         schedulerJob = scope.launch {
             SchedulerManager.init(applicationContext)
-            val localApi = OpenCodeApi().apply {
+            val localApi = OpenCodeApi(java.io.File(noBackupFilesDir, "prompt-files")).apply {
                 baseUrl = "http://127.0.0.1:$port"
                 this.password = password
             }
