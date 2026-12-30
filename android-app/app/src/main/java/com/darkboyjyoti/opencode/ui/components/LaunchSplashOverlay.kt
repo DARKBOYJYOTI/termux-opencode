@@ -32,7 +32,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.darkboyjyoti.opencode.R
-import com.darkboyjyoti.opencode.ui.theme.ClaudeAccent
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 

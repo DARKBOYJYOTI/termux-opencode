@@ -45,7 +45,6 @@ import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,7 +55,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -79,7 +77,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.darkboyjyoti.opencode.BuildConfig
 import com.darkboyjyoti.opencode.R
 import com.darkboyjyoti.opencode.data.AppUpdateManager
 import com.darkboyjyoti.opencode.ui.AppUiState
@@ -87,7 +84,6 @@ import com.darkboyjyoti.opencode.ui.AppUpdatePhase
 import com.darkboyjyoti.opencode.ui.AppUpdateUiState
 import com.darkboyjyoti.opencode.ui.MainViewModel
 import com.darkboyjyoti.opencode.ui.theme.MonoFontFamily
-import com.darkboyjyoti.opencode.ui.theme.claudeSwitchColors
 
 private enum class AboutDocDialog {
     HELP,

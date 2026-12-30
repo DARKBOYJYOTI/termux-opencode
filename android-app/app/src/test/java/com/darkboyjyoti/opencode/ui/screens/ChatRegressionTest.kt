@@ -64,6 +64,13 @@ class ChatRegressionTest {
         assertFalse(outlineFooterVisible("query", true, true))
     }
 
+    @Test fun outlineListSpinnerShowsOnlyWhileLoadingWithoutSearch() {
+        assertTrue(outlineListLoadingVisible("", true, true))
+        assertFalse(outlineListLoadingVisible("", true, false))
+        assertFalse(outlineListLoadingVisible("", false, true))
+        assertFalse(outlineListLoadingVisible("query", true, true))
+    }
+
     @Test fun headerActionRunsOnlyAfterDismissAndOnlyOnce() {
         val menu = ChatMenuState()
         var count = 0

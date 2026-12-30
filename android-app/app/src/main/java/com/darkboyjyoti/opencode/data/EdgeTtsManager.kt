@@ -61,7 +61,6 @@ object EdgeTtsManager {
     private const val PREFS_NAME = "opencode_tts_prefs"
     private const val KEY_ENGINE = "tts_engine"
     private const val KEY_VOICE = "tts_voice"
-    private const val KEY_AUTO_SPEAK = "tts_auto_speak"
 
     const val ENGINE_GEMINI = "gemini"
     const val ENGINE_EDGE = "edge"

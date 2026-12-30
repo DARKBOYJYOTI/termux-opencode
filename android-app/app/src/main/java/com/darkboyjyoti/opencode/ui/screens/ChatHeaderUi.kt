@@ -208,12 +208,6 @@ internal fun outlineHighlightRanges(text: String, query: String): List<IntRange>
 
 internal const val OUTLINE_OLDER_CONTEXT_HINT = "Scroll down to load older context"
 
-internal fun shouldShowOutlineOlderHint(
-    query: String,
-    hasMoreMessages: Boolean,
-    isLoadingOlderMessages: Boolean,
-): Boolean = query.isBlank() && hasMoreMessages && !isLoadingOlderMessages
-
 internal fun shouldAutoLoadOlderOutline(
     query: String,
     hasMoreMessages: Boolean,
