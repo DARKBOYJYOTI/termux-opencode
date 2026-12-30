@@ -1,5 +1,6 @@
 package com.darkboyjyoti.opencode.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,6 +28,7 @@ class ChatScrollEffectsTest {
         )
     }
 
+    @OptIn(ExperimentalFoundationApi::class)
     @Test fun chatListIgnoresFocusBringIntoViewRequests() {
         assertEquals(0f, ChatListBringIntoViewSpec.calculateScrollDistance(-120f, 600f, 800f))
         assertEquals(0f, ChatListBringIntoViewSpec.calculateScrollDistance(1200f, 600f, 800f))

@@ -39,6 +39,7 @@ import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -158,6 +159,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableLongStateOf
@@ -728,8 +730,8 @@ fun ChatScreen(
     var showRenameChatDialog by remember(server, shellSession) { mutableStateOf(false) }
     var renameChatInput by remember(server, shellSession) { mutableStateOf("") }
     var showConversationOutline by remember(server, shellSession) { mutableStateOf(false) }
-    var showSearchChatsDialog by remember(server, shellSession) { mutableStateOf(false) }
-    var outlineTargetMessageId by remember(server, shellSession) { mutableStateOf<String?>(null) }
+    var outlineScrollNonce by remember(server, shellSession) { mutableIntStateOf(0) }
+    var outlineScrollRequest by remember(server, shellSession) { mutableStateOf<Pair<String, Int>?>(null) }
     var selectedShellForDetail by remember(server, shellSession) { mutableStateOf<BackgroundShell?>(null) }
     LaunchedEffect(activeActivitySheetKey) {
         if (activeActivitySheetKey != SESSION_ACTIVITY) sessionSheetSteps = emptyList()
@@ -1057,7 +1059,7 @@ fun ChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val canNew = !state.isBlankChat
-                RoundedSquareChromeButton(
+                CircularChromeButton(
                     onClick = {
                         if (canNew) {
                             com.darkboyjyoti.opencode.data.EdgeTtsManager.resetAutoSpeakForNewChat()
@@ -1074,7 +1076,7 @@ fun ChatScreen(
                     )
                 }
                 Box {
-                    RoundedSquareChromeButton(onClick = { showHeaderMenu = true }) {
+                    CircularChromeButton(onClick = { showHeaderMenu = true }) {
                         Icon(
                             Icons.Rounded.MoreVert,
                             contentDescription = "Chat options",
@@ -1095,7 +1097,7 @@ fun ChatScreen(
                                 Icon(
                                     imageVector = if (autoSpeakEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
                                     contentDescription = null,
-                                    tint = if (autoSpeakEnabled) colors.primary else colors.onSurfaceVariant,
+                                    tint = colors.onSurfaceVariant,
                                     modifier = Modifier.size(19.dp),
                                 )
                             },
@@ -1111,7 +1113,7 @@ fun ChatScreen(
                         if (currentSessionId != null) {
                             DropdownMenuItem(
                                 text = { Text(if (isPinned) "Unpin" else "Pin") },
-                                leadingIcon = { Icon(Icons.Rounded.PushPin, null, tint = colors.primary, modifier = Modifier.size(19.dp)) },
+                                leadingIcon = { Icon(Icons.Rounded.PushPin, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(19.dp)) },
                                 onClick = {
                                     showHeaderMenu = false
                                     vm.togglePinSession(currentSessionId)
@@ -1119,7 +1121,7 @@ fun ChatScreen(
                             )
                             DropdownMenuItem(
                                 text = { Text("Share") },
-                                leadingIcon = { Icon(Icons.Rounded.Share, null, tint = colors.primary, modifier = Modifier.size(19.dp)) },
+                                leadingIcon = { Icon(Icons.Rounded.Share, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(19.dp)) },
                                 onClick = {
                                     showHeaderMenu = false
                                     val shareText = buildSessionShareText(state.currentSession?.title, state.messages)
@@ -1139,7 +1141,7 @@ fun ChatScreen(
                             )
                             DropdownMenuItem(
                                 text = { Text("Rename") },
-                                leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.primary, modifier = Modifier.size(19.dp)) },
+                                leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(19.dp)) },
                                 onClick = {
                                     showHeaderMenu = false
                                     renameChatInput = state.currentSession?.title.orEmpty()
@@ -1149,18 +1151,10 @@ fun ChatScreen(
                         }
                         DropdownMenuItem(
                             text = { Text("Conversation outline") },
-                            leadingIcon = { Icon(Icons.Rounded.FormatListBulleted, null, tint = colors.primary, modifier = Modifier.size(19.dp)) },
+                            leadingIcon = { Icon(Icons.Rounded.FormatListBulleted, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(19.dp)) },
                             onClick = {
                                 showHeaderMenu = false
                                 showConversationOutline = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Search chats") },
-                            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.primary, modifier = Modifier.size(19.dp)) },
-                            onClick = {
-                                showHeaderMenu = false
-                                showSearchChatsDialog = true
                             },
                         )
                     }
@@ -1340,19 +1334,24 @@ fun ChatScreen(
                             val activeTurnUserIndex = remember(chatRows, activeTurnUserOrdinal) {
                                 if (activeTurnUserOrdinal >= 0) chatRows.indexOfFirst { it.userOrdinal == activeTurnUserOrdinal } else -1
                             }
-                            LaunchedEffect(outlineTargetMessageId, chatRows) {
-                                val targetId = outlineTargetMessageId ?: return@LaunchedEffect
-                                val targetIndex = chatRows.indexOfFirst { row ->
+                            val latestChatRowsForOutline by rememberUpdatedState(chatRows)
+                            LaunchedEffect(outlineScrollRequest) {
+                                val request = outlineScrollRequest ?: return@LaunchedEffect
+                                val targetId = request.first
+                                val targetIndex = latestChatRowsForOutline.indexOfFirst { row ->
                                     when (row) {
                                         is ChatListRow.FullMessage -> row.msg.id == targetId
                                         is ChatListRow.AssistantHeader -> row.msg.id == targetId
                                         else -> false
                                     }
                                 }
-                                outlineTargetMessageId = null
-                                if (targetIndex >= 0) {
-                                    follow.pause()
-                                    listState.animateScrollToItem(targetIndex)
+                                try {
+                                    if (targetIndex >= 0) {
+                                        follow.pause()
+                                        listState.animateScrollToItem(targetIndex)
+                                    }
+                                } finally {
+                                    if (outlineScrollRequest == request) outlineScrollRequest = null
                                 }
                             }
 
@@ -1603,8 +1602,12 @@ fun ChatScreen(
                                 }
                             }
 
+                            CompositionLocalProvider(
+                                LocalBringIntoViewSpec provides ChatListBringIntoViewSpec,
+                            ) {
                             LazyColumn(
                                 state = listState,
+                                userScrollEnabled = activeSelectionKey == null,
                                 contentPadding = PaddingValues(
                                     start = 16.dp,
                                     end = 16.dp,
@@ -1887,6 +1890,7 @@ fun ChatScreen(
                                 item(key = "chat_canvas_spacer", contentType = "canvas_spacer") {
                                     Spacer(Modifier.height(canvasTailSpacerDp))
                                 }
+                            }
                             }
                             } // end BoxWithConstraints
 
@@ -3790,70 +3794,14 @@ fun ChatScreen(
     }
 
     if (showConversationOutline) {
-        val outline = remember(state.messages) { buildConversationOutline(state.messages) }
-        AlertDialog(
-            onDismissRequest = { showConversationOutline = false },
-            containerColor = colors.surfaceVariant,
-            shape = RoundedCornerShape(22.dp),
-            title = { Text("Conversation outline", style = MaterialTheme.typography.titleMedium, color = colors.onSurface) },
-            text = {
-                if (outline.isEmpty()) {
-                    Text("No conversation outline yet", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        items(outline, key = { it.messageId }) { item ->
-                            Surface(
-                                color = colors.surface,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        showConversationOutline = false
-                                        outlineTargetMessageId = item.messageId
-                                    },
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (item.isUser) Icons.Rounded.ChatBubbleOutline else Icons.Rounded.Description,
-                                        contentDescription = null,
-                                        tint = if (item.isUser) colors.primary else colors.onSurfaceVariant,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Text(
-                                        text = item.title,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.onSurface,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+        ConversationOutlineDialog(
+            messages = state.messages,
+            onSelect = { messageId ->
+                showConversationOutline = false
+                outlineScrollNonce += 1
+                outlineScrollRequest = messageId to outlineScrollNonce
             },
-            confirmButton = {
-                TextButton(onClick = { showConversationOutline = false }) { Text("Close") }
-            },
-        )
-    }
-
-    if (showSearchChatsDialog) {
-        ChatSearchDialog(
-            sessions = state.sessions,
-            onSelect = { session ->
-                showSearchChatsDialog = false
-                vm.selectSession(session)
-            },
-            onDismiss = { showSearchChatsDialog = false },
+            onDismiss = { showConversationOutline = false },
         )
     }
 
@@ -3868,73 +3816,190 @@ fun ChatScreen(
 }
 
 @Composable
-private fun ChatSearchDialog(
-    sessions: List<SessionInfo>,
-    onSelect: (SessionInfo) -> Unit,
+private fun ConversationOutlineDialog(
+    messages: List<ChatMessage>,
+    onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     var query by remember { mutableStateOf("") }
-    val filtered = remember(sessions, query) {
-        val topLevel = sessions.filter { it.parentID.isNullOrBlank() }
-        if (query.isBlank()) topLevel
-        else topLevel.filter { s ->
-            (s.title ?: s.id).contains(query.trim(), ignoreCase = true)
-        }
+    var includeEarlier by remember { mutableStateOf(false) }
+    val hasEarlier = remember(messages) { hasEarlierConversationOutline(messages) }
+    val outline = remember(messages, includeEarlier) {
+        buildConversationOutline(messages, includeEarlier = includeEarlier)
     }
-    AlertDialog(
+    val filteredOutline = remember(outline, query) { filterConversationOutline(outline, query) }
+    androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surfaceVariant,
-        shape = RoundedCornerShape(22.dp),
-        title = { Text("Search chats", style = MaterialTheme.typography.titleMedium, color = colors.onSurface) },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Search chats") },
-                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.onSurfaceVariant) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        ConfigureEdgeToEdgeDialogWindow()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
                 )
-                if (filtered.isEmpty()) {
-                    Text("No matching chats", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                color = colors.surface,
+                shape = RoundedCornerShape(24.dp),
+                shadowElevation = 12.dp,
+                modifier = Modifier
+                    .fillMaxWidth(0.95f)
+                    .fillMaxHeight(0.86f)
+                    .border(1.dp, colors.outline, RoundedCornerShape(24.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(filtered, key = { it.id }) { session ->
-                            Surface(
-                                color = colors.surface,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onSelect(session) },
+                        Text(
+                            text = "Conversation outline",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = onDismiss) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Close outline",
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Search this chat") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        trailingIcon = if (query.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { query = "" }) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Clear search",
+                                        tint = colors.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        } else null,
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (hasEarlier) {
+                        Surface(
+                            color = if (includeEarlier) colors.onSurface.copy(alpha = 0.12f) else colors.surfaceVariant,
+                            contentColor = colors.onSurface,
+                            shape = RoundedCornerShape(999.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { includeEarlier = !includeEarlier },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(
-                                    text = session.title?.ifBlank { "New Chat" } ?: "New Chat",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                Icon(
+                                    imageVector = if (includeEarlier) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = null,
+                                    tint = colors.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
                                 )
+                                Text(
+                                    text = if (includeEarlier) "Hide earlier" else "Show earlier",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onSurface,
+                                )
+                            }
+                        }
+                    }
+                    if (filteredOutline.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (query.isBlank()) "No conversation outline yet" else "No matching messages",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(filteredOutline, key = { it.messageId }) { item ->
+                                Surface(
+                                    color = colors.surfaceVariant,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { onSelect(item.messageId) },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (item.isUser) Icons.Rounded.ChatBubbleOutline else Icons.Rounded.Description,
+                                            contentDescription = null,
+                                            tint = if (item.isUser) colors.primary else colors.onSurfaceVariant,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        },
-    )
+        }
+    }
 }
 
 @Composable

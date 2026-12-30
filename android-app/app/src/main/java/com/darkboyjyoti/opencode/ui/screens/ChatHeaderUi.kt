@@ -61,6 +61,7 @@ internal data class ConversationOutlineItem(
     val messageId: String,
     val title: String,
     val isUser: Boolean,
+    val searchText: String = title,
 )
 
 private fun refreshInternalText(text: String): Boolean {
@@ -69,25 +70,57 @@ private fun refreshInternalText(text: String): Boolean {
         trimmed.startsWith("The server restarted while you were working")
 }
 
-internal fun buildConversationOutline(messages: List<ChatMessage>): List<ConversationOutlineItem> =
-    messages.mapNotNull { msg ->
-        if (msg.isInjectedInstruction) return@mapNotNull null
-        val raw = when (msg.type) {
-            "user" -> msg.text
-            "assistant" -> msg.parts.filterIsInstance<ChatPart.Text>().joinToString("\n") { it.text }
-            else -> return@mapNotNull null
-        }
-        if (refreshInternalText(raw)) return@mapNotNull null
-        val line = raw.lineSequence()
-            .map { it.trim().trimStart('#', '-', '*', '>', '`', ' ').trim() }
-            .firstOrNull { it.isNotBlank() }
-            ?: return@mapNotNull null
-        ConversationOutlineItem(
-            messageId = msg.id,
-            title = line.take(80),
-            isUser = msg.type == "user",
-        )
+private fun conversationOutlineItem(msg: ChatMessage): ConversationOutlineItem? {
+    if (msg.isInjectedInstruction) return null
+    val raw = when (msg.type) {
+        "user" -> msg.text
+        "assistant" -> msg.parts.filterIsInstance<ChatPart.Text>().joinToString("\n") { it.text }
+        else -> return null
     }
+    if (refreshInternalText(raw)) return null
+    val line = raw.lineSequence()
+        .map { it.trim().trimStart('#', '-', '*', '>', '`', ' ').trim() }
+        .firstOrNull { it.isNotBlank() }
+        ?: return null
+    return ConversationOutlineItem(
+        messageId = msg.id,
+        title = line.take(80),
+        isUser = msg.type == "user",
+        searchText = raw,
+    )
+}
+
+private fun latestCompactionIndex(messages: List<ChatMessage>): Int =
+    messages.indexOfLast { it.type == "compaction" }
+
+internal fun buildConversationOutline(
+    messages: List<ChatMessage>,
+    includeEarlier: Boolean = false,
+): List<ConversationOutlineItem> {
+    val startIndex = if (includeEarlier) 0 else (latestCompactionIndex(messages) + 1).coerceAtLeast(0)
+    return messages.asSequence()
+        .drop(startIndex)
+        .mapNotNull(::conversationOutlineItem)
+        .toList()
+}
+
+internal fun hasEarlierConversationOutline(messages: List<ChatMessage>): Boolean {
+    val compactionIndex = latestCompactionIndex(messages)
+    if (compactionIndex <= 0) return false
+    return messages.subList(0, compactionIndex).any { conversationOutlineItem(it) != null }
+}
+
+internal fun filterConversationOutline(
+    outline: List<ConversationOutlineItem>,
+    query: String,
+): List<ConversationOutlineItem> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return outline
+    return outline.filter { item ->
+        item.title.contains(trimmed, ignoreCase = true) ||
+            item.searchText.contains(trimmed, ignoreCase = true)
+    }
+}
 
 internal fun buildSessionShareText(title: String?, messages: List<ChatMessage>): String {
     val lines = mutableListOf<String>()
