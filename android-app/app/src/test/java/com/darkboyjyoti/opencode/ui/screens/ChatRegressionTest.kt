@@ -8,6 +8,22 @@ import kotlinx.serialization.json.*
 import com.darkboyjyoti.opencode.data.*
 
 class ChatRegressionTest {
+    @Test fun rawRunningNoticeDoesNotDuplicateLiveJob() {
+        val job = BackgroundShell("sh_1", "build", "running", jobId = "job_1")
+        val message = ChatMessage("m", "user",
+            text = """<background-result kind="shell" id="job_1" state="running" command="build"></background-result>""")
+        assertTrue(liveRunningShellsForChat(listOf(job), listOf(message)).isEmpty())
+    }
+
+    @Test fun mixedResultsDoNotConsumePromptNumbersAfterPagination() {
+        val rows = buildChatListRows(listOf(
+            ChatMessage("a", "user", text = "first"),
+            ChatMessage("b", "user", text = """<background-result kind="subagent" id="ses_1" state="completed"/>"""),
+            ChatMessage("c", "user", text = "next"),
+        ), false)
+        assertEquals(listOf(0, -1, 1), rows.map { it.userOrdinal })
+    }
+
     @Test fun adjacentResultsAndLiveJobsShareMeasuredRowsWithoutBecomingPrompts() {
         val shell = BackgroundShell("sh1", "cmd", "cancelled")
         val child = SessionInfo("ses_1", title = "Review")
