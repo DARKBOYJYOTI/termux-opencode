@@ -216,6 +216,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.darkboyjyoti.opencode.data.BackgroundShell
+import com.darkboyjyoti.opencode.data.liveRunningShellsForChat
 import com.darkboyjyoti.opencode.data.ChatMessage
 import com.darkboyjyoti.opencode.data.parseShellNotice
 import com.darkboyjyoti.opencode.data.sessionShells
