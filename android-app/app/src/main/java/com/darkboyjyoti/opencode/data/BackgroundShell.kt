@@ -15,6 +15,8 @@ data class BackgroundShell(
     val output: String = "",
     // Only the server's job API can grant cancellation, never message text.
     val jobId: String? = null,
+    // Historical notice IDs can be job IDs. This alias never authorizes cancellation.
+    val noticeId: String? = null,
 )
 
 internal fun parseShellJob(info: JsonObject, sessionId: String): BackgroundShell? {
@@ -73,7 +75,7 @@ internal fun sessionShells(messages: List<ChatMessage>, jobs: List<BackgroundShe
             message.text.trimStart().startsWith("<background-result")) {
             parseShellNotice(message.text, created = message.createdMs)
         } else null
-        result?.let { aliases[it.shellId]?.let { job -> result.copy(shellId = job.shellId) } ?: result }
+        result?.let { aliases[it.shellId]?.let { job -> result.copy(shellId = job.shellId, noticeId = result.shellId) } ?: result }
     }
     val noticeIds = notices.map { it.shellId }.toSet()
     val jobIds = jobs.map { it.shellId }.toSet()
@@ -106,9 +108,10 @@ internal fun liveRunningShellsForChat(
     messages: List<ChatMessage>,
 ): List<BackgroundShell> {
     val announcedIds = messages.mapNotNull { msg ->
-        msg.backgroundShell?.shellId ?: msg.shellId
+        msg.backgroundShell?.shellId ?: msg.shellId ?: if (msg.type == "user" &&
+            msg.text.trimStart().startsWith("<background-result")) parseShellNotice(msg.text)?.shellId else null
     }.toSet()
     return shells.distinctBy { it.shellId }.filter { shell ->
-        shell.status == "running" && shell.shellId !in announcedIds
+        shell.status == "running" && shell.shellId !in announcedIds && shell.jobId !in announcedIds
     }
 }

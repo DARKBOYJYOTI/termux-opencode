@@ -1090,7 +1090,11 @@ fun ChatScreen(
                         border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
                     ) {
                         DisposableEffect(headerMenu) {
-                            onDispose { headerMenu.exited() }
+                            onDispose {
+                                val current = vm.state.value
+                                if (current.screen == AppScreen.CHAT && current.settings.activeServerId == server &&
+                                    current.currentSession?.id == shellSession) headerMenu.exited()
+                            }
                         }
                         DropdownMenuItem(
                             text = { Text(if (autoSpeakEnabled) "Mute auto voice replies" else "Enable auto voice replies") },
@@ -1646,14 +1650,12 @@ fun ChatScreen(
                             ) {
                                 if (initialHistorySynced && !showConversationOutline &&
                                     state.hasMoreMessages && !state.isLoadingOlderMessages && !state.isLoadingMessages) {
-                                    snapshotFlow { listState.firstVisibleItemIndex }
-                                        .distinctUntilChanged()
-                                        .collect { firstIdx ->
-                                            if (firstIdx <= 12 && displayMessages.isNotEmpty() &&
-                                                (!state.olderPageFailed || listState.isScrollInProgress)) {
-                                                vm.loadOlderMessages()
-                                            }
+                                    snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
+                                        .first { (firstIdx, scrolling) ->
+                                            firstIdx <= 12 && displayMessages.isNotEmpty() &&
+                                                (!state.olderPageFailed || scrolling)
                                         }
+                                    vm.loadOlderMessages()
                                 }
                             }
 
@@ -3464,7 +3466,7 @@ fun ChatScreen(
                                 }
                             }
 
-                            val canSend = (inputText.isNotBlank() || state.pendingAttachments.isNotEmpty()) &&
+                            val canSend = !state.isSending && (inputText.isNotBlank() || state.pendingAttachments.isNotEmpty()) &&
                                 state.connection == ConnectionState.CONNECTED && state.attachmentProgress == null
                             val sendHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
@@ -5442,7 +5444,7 @@ private fun BackgroundPillGroup(
     ) {
         items.forEach { pill ->
             val child = children.firstOrNull { it.id == pill.targetSubagentId }
-            val shell = pill.shellId?.let { id -> shells.firstOrNull { it.shellId == id || it.jobId == id } }
+            val shell = pill.shellId?.let { id -> shells.firstOrNull { it.shellId == id || it.jobId == id || it.noticeId == id } }
             val click: (() -> Unit)? = when {
                 child != null -> { { openChild(child) } }
                 shell != null -> { { openShell(shell) } }
@@ -5785,11 +5787,10 @@ private fun MessageItem(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (msg.attachments.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    androidx.compose.foundation.lazy.LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        msg.attachments.forEach { att ->
+                        items(msg.attachments) { att ->
                             AttachmentPreviewTile(attachment = att, onRemove = null)
                         }
                     }
@@ -6482,14 +6483,14 @@ internal fun buildChatListRows(
         while (!usedRowKeys.add("${base}_$n")) n++
         return "${base}_$n"
     }
+    var group = ArrayList<BackgroundResultPill>()
     fun appendPills(key: String, pills: List<BackgroundResultPill>) {
         if (pills.isEmpty()) return
-        val previous = out.lastOrNull() as? ChatListRow.Pills
-        if (previous != null) {
-            out[out.lastIndex] = previous.copy(items = previous.items + pills)
-        } else {
-            out.add(ChatListRow.Pills(claimRowKey(key), pills, if (out.isEmpty()) 0.dp else 6.dp))
+        if (out.lastOrNull() !is ChatListRow.Pills) {
+            group = ArrayList()
+            out.add(ChatListRow.Pills(claimRowKey(key), group, if (out.isEmpty()) 0.dp else 6.dp))
         }
+        group.addAll(pills)
     }
     var userOrd = 0
     displayMessages.forEachIndexed { msgIdx, msg ->

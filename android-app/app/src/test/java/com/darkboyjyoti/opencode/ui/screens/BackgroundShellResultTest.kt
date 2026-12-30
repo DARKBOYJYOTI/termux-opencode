@@ -243,6 +243,7 @@ class BackgroundShellResultTest {
         val text = """<background-result kind="shell" id="job_1" state="completed" command="echo hi">hi</background-result>"""
         val result = sessionShells(listOf(ChatMessage("m", "user", text = text)), listOf(job)).single()
         assertEquals("sh_1", result.shellId)
+        assertEquals("job_1", result.noticeId)
         assertEquals("completed", result.status)
         assertEquals("hi", result.output)
         assertEquals(null, result.jobId)

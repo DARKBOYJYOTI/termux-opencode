@@ -482,11 +482,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         schedulePersistDrafts()
     }
 
-    private fun clearDraft(key: String) {
-        val removed = synchronized(draftsLock) { promptDrafts.remove(key) != null }
-        if (removed) schedulePersistDrafts()
-    }
-
     private fun migrateDraft(fromKey: String, toKey: String) {
         if (fromKey == toKey) return
         val moved = synchronized(draftsLock) {
@@ -535,10 +530,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun loadDraftsFromDisk(server: String) {
+    private suspend fun loadDraftsFromDisk(singleServer: String?) {
         withContext(Dispatchers.IO) {
             runCatching {
-                if (!draftsFile.exists()) {
+                if (!draftsFile.exists() && !File(draftsFile.path + ".bak").exists()) {
                     cleanupAttachments(emptySet())
                     return@runCatching
                 }
@@ -553,7 +548,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 synchronized(draftsLock) {
                     decoded.forEach { (k, v) ->
-                        val key = if (':' in k) k else draftOwner(server, k)
+                        // Never assign unscoped legacy drafts to an arbitrary server.
+                        val key = when {
+                            ':' in k -> k
+                            singleServer != null -> draftOwner(singleServer, k)
+                            else -> "unassigned:$k"
+                        }
                         if (!promptDrafts.containsKey(key)) {
                             promptDrafts[key] = v
                         }
@@ -592,7 +592,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 prefs.setActiveServer(s.defaultServerId)
                 s = prefs.settingsFlow.first()
             }
-            loadDraftsFromDisk(s.activeServerId)
+            loadDraftsFromDisk(s.servers.singleOrNull()?.id)
             api.baseUrl = s.serverUrl
             api.password = s.serverPassword
             val needsSetup = !s.onboardingCompleted
@@ -3074,13 +3074,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             handleSlashCommand(text)
             return
         }
-        if (_state.value.isSending) return
+        if (_state.value.isSending || _state.value.attachmentProgress != null) return
         if (_state.value.stagedRevertMessageId != null) {
             _state.update { it.copy(stagedRevertMessageId = null) }
         }
 
         val draftKeyBefore = activeDraftKey()
         val sendServer = _state.value.settings.activeServerId
+        val sendUrl = api.baseUrl
         _state.update { it.copy(isSending = true) }
         viewModelScope.launch {
             if (sseJob?.isActive != true) {
@@ -3098,15 +3099,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             com.darkboyjyoti.opencode.data.MemoryManager.setActiveSessionId(rootSessionId)
             val memoryPrefix = com.darkboyjyoti.opencode.data.MemoryManager.buildTurnOneInjection(getApplication(), rootSessionId)
-            if (_state.value.settings.activeServerId != sendServer || _state.value.currentSession?.id != session.id) {
+            if (_state.value.settings.activeServerId != sendServer || api.baseUrl != sendUrl ||
+                _state.value.currentSession?.id != session.id) {
                 _state.update { it.copy(isSending = false) }
                 return@launch
             }
             pendingStreamClear = false
             pendingMarkIdleSessionId = null
-            clearDraft(draftKeyBefore)
             val sendKey = activeDraftKey(session.id)
-            clearDraft(sendKey)
+            val submitted = attachments.mapTo(hashSetOf()) { it.id }
+            val remaining = _state.value.pendingAttachments.filterNot { it.id in submitted }
+            updateDraftAttachments(sendKey, remaining)
+            if (getDraftText(sendKey) == rawInput) updateDraftText(sendKey, "")
             _liveStream.value = "" to ""
             feedback.hapticTick(_state.value.settings.hapticFeedback)
             feedback.playSendPop(_state.value.settings.soundFeedback)
@@ -3124,7 +3128,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isSending = true,
                     streamingText = "",
                     streamingReasoning = "",
-                    pendingAttachments = emptyList(),
+                    pendingAttachments = remaining,
                     messages = it.messages + optimistic,
                 )
             }
@@ -3145,7 +3149,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (e is CancellationException) throw e
                     val retry = (attachments + getDraftAttachments(sendKey)).distinctBy { it.id }
                     updateDraftAttachments(sendKey, retry)
-                    if (getDraftText(sendKey).isBlank()) updateDraftText(sendKey, text)
+                    val currentText = getDraftText(sendKey)
+                    if (currentText.isBlank()) updateDraftText(sendKey, text)
                     if (sendKey != activeDraftKey()) {
                         _state.update { it.copy(isSending = false) }
                         return@onFailure
@@ -3154,7 +3159,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         isSending = false,
                         messages = it.messages.filterNot { m -> m.id == optimistic.id },
                         errorMessage = "Send failed: ${e.message}",
-                        pendingComposerInsert = text,
+                        draftsLoadedVersion = it.draftsLoadedVersion + 1,
                         pendingAttachments = retry,
                     ) }
                 }
