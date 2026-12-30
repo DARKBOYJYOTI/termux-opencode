@@ -3,7 +3,6 @@ package com.darkboyjyoti.opencode.ui.screens
 import com.darkboyjyoti.opencode.ui.*
 import org.junit.Assert.*
 import org.junit.Test
-import java.io.File
 import okio.Buffer
 import kotlinx.serialization.json.*
 import com.darkboyjyoti.opencode.data.*
@@ -87,6 +86,22 @@ class ChatRegressionTest {
             }
             assertThrows(IllegalArgumentException::class.java) {
                 stageAttachment(dir, ByteArray(DIRECT_ATTACHMENT_BYTES + 1).inputStream(), "huge", false)
+            }
+            assertEquals(1, dir.listFiles()!!.size)
+            val ref = PromptAttachment("r", "file:///server/log", "log", "file")
+            val mixed = Buffer()
+            promptBody(dir, "", listOf(file, ref, file)).writeTo(mixed)
+            val items = Json.parseToJsonElement(mixed.readUtf8()).jsonObject.getValue("files").jsonArray
+            assertEquals(3, items.size)
+            assertEquals(ref.uri, items[1].jsonObject.getValue("uri").jsonPrimitive.content)
+            assertEquals(items[0], items[2])
+            assertThrows(IllegalArgumentException::class.java) {
+                file.copy(blobKey = "../outside").localFile(dir)
+            }
+            assertThrows(java.util.concurrent.CancellationException::class.java) {
+                stageAttachment(dir, bytes.inputStream(), "cancel", false) {
+                    throw java.util.concurrent.CancellationException()
+                }
             }
             assertEquals(1, dir.listFiles()!!.size)
         } finally {

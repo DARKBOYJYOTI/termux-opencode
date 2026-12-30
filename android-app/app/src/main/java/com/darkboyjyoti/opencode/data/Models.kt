@@ -278,6 +278,8 @@ data class PromptAttachment(
     val uri: String, // data:image/...;base64,... or file:///...
     val name: String,
     val kind: String, // image | url | file
+    val blobKey: String? = null,
+    val localMime: String? = null,
 )
 
 @Serializable
