@@ -338,7 +338,9 @@ class OpenCodeApi(
     ) {
         executeJson(
             buildRequest("/api/session/$sessionId/prompt")
-                .post(promptBody(attachmentDir, text, files))
+                .post(if (files.isEmpty()) {
+                    buildJsonObject { put("text", text) }.toString().toRequestBody(jsonMediaType)
+                } else promptBody(attachmentDir, text, files))
                 .build()
         )
     }
