@@ -59,7 +59,16 @@ internal class ShellActivity(
                 val known = (jobs + terminal).mapTo(mutableSetOf()) { it.shellId }
                 val missing = previous.filter { it.status == "running" && it.shellId !in known }
                 if (missing.isNotEmpty()) refreshMessages(sessionId)
-                for (job in missing) {
+                // On reconnect the list may already have dropped a previously seen shell.
+                val saved = state().messages.mapNotNull { message ->
+                    val id = message.shellId ?: return@mapNotNull null
+                    if (message.type != "shell" || !message.isBackgroundShell || message.shellStatus != "running" ||
+                        id in known || previous.any { it.shellId == id } || !id.matches(Regex("[a-zA-Z0-9_-]+"))) {
+                        return@mapNotNull null
+                    }
+                    BackgroundShell(id, message.shellCommand.orEmpty(), "unknown", message.createdMs)
+                }.distinctBy { it.shellId }.takeLast(8)
+                for (job in missing + saved) {
                     if (!current(sessionId, server)) return@flow
                     val info = try {
                         api.getShellInfo(job.shellId, state().currentSession?.location?.directory)
@@ -69,15 +78,19 @@ internal class ShellActivity(
                         null
                     }
                     if (!current(sessionId, server)) return@flow
-                    val status = shellStatus(info?.status, info?.exitCode)
-                    previous = previous.map { if (it.shellId == job.shellId) it.copy(status = status) else it }
+                    val resolved = shellStatus(info?.status, info?.exitCode)
+                    // Only the live job list may confirm a missing shell is still running.
+                    val status = if (resolved == "running") "unknown" else resolved
+                    previous = previous.filterNot { it.shellId == job.shellId } + job.copy(status = status)
                 }
                 previous = (previous + jobs + terminal).associateBy { it.shellId }.values.takeLastEntries()
             } else {
                 retries++
                 previous = (previous + terminal).associateBy { it.shellId }.values.takeLastEntries()
             }
-            emit(previous)
+            emit(if (jobs != null) previous else previous.map {
+                if (it.status == "running") it.copy(status = "unknown") else it
+            })
             if (previous.any { it.status == "running" } || retries in 1..2) {
                 withTimeoutOrNull(12_000L) { revision.first { it != seen } }
             } else {

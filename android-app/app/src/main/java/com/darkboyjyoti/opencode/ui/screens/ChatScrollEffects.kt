@@ -39,6 +39,29 @@ internal fun sendScrollDecision(
     else -> SendScrollDecision.ANIMATE
 }
 
+// Normalize display copies only. A late authoritative update can still replace an unknown result.
+internal fun reconcileToolActivity(messages: List<ChatMessage>, busy: Boolean): List<ChatMessage> {
+    val latest = if (busy) messages.indexOfLast { it.type == "assistant" || it.type == "user" } else -1
+    var result: MutableList<ChatMessage>? = null
+    messages.forEachIndexed { index, message ->
+        if (message.type != "assistant" || (index == latest && message.completedMs <= 0 && message.errorText.isNullOrBlank())) {
+            return@forEachIndexed
+        }
+        if (!message.isStreaming && message.parts.none {
+                it is ChatPart.ToolCall && (it.status == "running" || it.status == "streaming")
+            }) return@forEachIndexed
+        val parts = message.parts.map { part ->
+            if (part is ChatPart.ToolCall && (part.status == "running" || part.status == "streaming") &&
+                part.backgroundShell == null) {
+                part.copy(status = if (!part.error.isNullOrBlank()) "error" else "unknown")
+            } else part
+        }
+        if (result == null) result = messages.toMutableList()
+        result!![index] = message.copy(parts = parts, isStreaming = false)
+    }
+    return result ?: messages
+}
+
 internal fun mergeDisplayMessagesWithLiveStream(
     baseMessages: List<ChatMessage>,
     hasLiveItem: Boolean,
@@ -49,6 +72,7 @@ internal fun mergeDisplayMessagesWithLiveStream(
     pacedStreamingText: String,
     isCurrentSessionBusy: Boolean,
 ): List<ChatMessage> {
+    if (!isCurrentSessionBusy && !hasLiveItem) return reconcileToolActivity(baseMessages, false)
     if (!liveMergedIntoLast) {
         if (!hasLiveItem) return baseMessages
         val liveParts = buildList {
