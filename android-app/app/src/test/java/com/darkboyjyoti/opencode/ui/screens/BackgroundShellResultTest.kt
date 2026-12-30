@@ -96,19 +96,35 @@ class BackgroundShellResultTest {
             """<background-result kind="subagent" id="ses_abc" state="completed">done</background-result>""",
             listOf(child),
         )
-        assertEquals("Fix build · completed", subagent?.label)
+        assertEquals("subagent", subagent?.label)
+        assertEquals("subagent · completed", backgroundPillDisplayLabel(requireNotNull(subagent)))
         assertEquals("ses_abc", subagent?.targetSubagentId)
         val shell = parseBackgroundResultPill(
             """<background-result kind="shell" id="sh_1" state="completed" command="echo hi">hi</background-result>""",
             emptyList(),
         )
-        assertEquals("echo hi", shell?.label)
+        assertEquals("bg shell", shell?.label)
+        assertEquals("bg shell · completed", backgroundPillDisplayLabel(requireNotNull(shell)))
         assertEquals("sh_1", shell?.shellId)
         assertEquals("completed", shell?.stateTag)
         val synthetic = backgroundShellPill(BackgroundShell("sh_2", "npm test", "running"))
-        assertEquals("npm test", synthetic.label)
+        assertEquals("bg shell", synthetic.label)
+        assertEquals("bg shell · running", backgroundPillDisplayLabel(synthetic))
         assertEquals("sh_2", synthetic.shellId)
         assertEquals("running", synthetic.stateTag)
+        val restart = BackgroundResultPill("Server restarted · resumed", stateTag = "resumed")
+        assertEquals("Server restarted · resumed", backgroundPillDisplayLabel(restart))
+    }
+
+    @Test fun liveRunningShellPillsSkipAnnouncedShells() {
+        val running = BackgroundShell("sh_1", "sleep 9", "running", started = 1)
+        val done = BackgroundShell("sh_2", "echo ok", "completed", started = 2)
+        val announced = BackgroundShell("sh_3", "tail -f log", "running", started = 3)
+        val messages = listOf(
+            ChatMessage("m", "background_shell", backgroundShell = announced),
+        )
+        val live = liveRunningShellsForChat(listOf(done, running, announced), messages)
+        assertEquals(listOf("sh_1"), live.map { it.shellId })
     }
 
     @Test fun conversationOutlineListsUserPromptsAndAssistantHeadings() {
