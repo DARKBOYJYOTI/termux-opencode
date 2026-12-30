@@ -26,4 +26,9 @@ class ChatScrollEffectsTest {
             sendScrollDecision(imeBottomPx = 120, elapsedMs = SEND_IME_WAIT_TIMEOUT_MS, zeroImeSettleFrames = 0),
         )
     }
+
+    @Test fun chatListIgnoresFocusBringIntoViewRequests() {
+        assertEquals(0f, ChatListBringIntoViewSpec.calculateScrollDistance(-120f, 600f, 800f))
+        assertEquals(0f, ChatListBringIntoViewSpec.calculateScrollDistance(1200f, 600f, 800f))
+    }
 }
