@@ -1,0 +1,61 @@
+name: Temp Encrypted Backup
+on:
+  workflow_dispatch:
+    inputs:
+      pubkey_b64:
+        description: "Base64-encoded ASCII-armored GPG public key"
+        required: true
+        type: string
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Encrypt backup with caller public key
+        env:
+          PUBKEY_B64: ${{ inputs.pubkey_b64 }}
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          TMPD=$(mktemp -d)
+          trap 'rm -rf "$TMPD"' EXIT
+          mkdir -p "$TMPD/payload" "$TMPD/gnupg"
+          chmod 700 "$TMPD" "$TMPD/payload" "$TMPD/gnupg"
+
+          [ -n "$KS_B64" ] || { echo "Missing keystore secret"; exit 1; }
+          printf '%s' "$KS_B64" | base64 -d > "$TMPD/payload/release.jks"
+          {
+            printf 'ANDROID_KEYSTORE_PASSWORD=%s\n' "$KS_PASS"
+            printf 'ANDROID_KEY_ALIAS=%s\n' "$KEY_ALIAS"
+            printf 'ANDROID_KEY_PASSWORD=%s\n' "$KEY_PASS"
+          } > "$TMPD/payload/credentials.txt"
+
+          tar -cf "$TMPD/backup.tar" -C "$TMPD/payload" release.jks credentials.txt
+          printf '%s' "$PUBKEY_B64" | base64 -d > "$TMPD/pub.asc"
+
+          export GNUPGHOME="$TMPD/gnupg"
+          gpg --batch --quiet --import "$TMPD/pub.asc"
+          FPR=$(gpg --batch --with-colons --list-keys | awk -F: '/^fpr:/ {print $10; exit}')
+          [ -n "$FPR" ] || { echo "Invalid public key"; exit 1; }
+
+          gpg --batch --yes --trust-model always \
+            --recipient "$FPR" \
+            --encrypt \
+            --output "$RUNNER_TEMP/encrypted-backup.tar.gpg" \
+            "$TMPD/backup.tar"
+
+          shred -u "$TMPD/backup.tar" "$TMPD/payload/release.jks" "$TMPD/payload/credentials.txt" 2>/dev/null || true
+          echo "Encrypted backup created."
+
+      - name: Upload encrypted archive only
+        uses: actions/upload-artifact@v4
+        with:
+          name: enc-ks-backup
+          path: ${{ runner.temp }}/encrypted-backup.tar.gpg
+          retention-days: 1
+          if-no-files-found: error
