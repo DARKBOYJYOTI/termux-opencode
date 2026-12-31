@@ -5,6 +5,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import com.darkboyjyoti.opencode.ui.screens.ChatBookmark
+import com.darkboyjyoti.opencode.ui.screens.SessionRestoreTarget
+import com.darkboyjyoti.opencode.ui.screens.shouldRestoreSavedSession
 import com.darkboyjyoti.opencode.data.stageAttachment
 import com.darkboyjyoti.opencode.data.selectedFiles
 import android.webkit.MimeTypeMap
@@ -584,10 +586,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             var s = prefs.settingsFlow.first()
-            // On cold app launch, always connect to the user's chosen Default Server!
-            if (s.defaultServerId != s.activeServerId && s.servers.any { it.id == s.defaultServerId }) {
-                prefs.setActiveServer(s.defaultServerId)
+            // Preserve the saved server when restoring after background process death; otherwise use Default Server.
+            val restoreServerId = pendingSessionRestore?.serverId
+            val targetServerId = if (restoreServerId != null && s.servers.any { it.id == restoreServerId }) {
+                restoreServerId
+            } else {
+                s.defaultServerId
+            }
+            if (targetServerId != s.activeServerId && s.servers.any { it.id == targetServerId }) {
+                prefs.setActiveServer(targetServerId)
                 s = prefs.settingsFlow.first()
+            }
+            if (restoreServerId != null && restoreServerId != s.activeServerId) {
+                pendingSessionRestore = null
             }
             loadDraftsFromDisk(s.servers.singleOrNull()?.id)
             api.baseUrl = s.serverUrl
@@ -1497,7 +1508,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        if (current != null) {
+        val restored = tryRestorePendingSession(sessions)
+        if (current != null && !restored) {
             loadMessages(current.id)
             if (current.id in active) {
                 startActivePollingFallback(current.id, initialDelayMs = 1000L)
@@ -2067,6 +2079,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private var pendingOpenSessionId: String? = null
+    @Volatile
+    private var pendingSessionRestore: SessionRestoreTarget? = null
+
+    fun hasPendingSessionRestore(): Boolean = pendingSessionRestore != null
+
+    fun queueSessionRestore(serverId: String?, sessionId: String?) {
+        val srv = serverId?.trim().orEmpty()
+        val sid = sessionId?.trim().orEmpty()
+        if (srv.isBlank() || sid.isBlank()) return
+        // Ignore on configuration changes where the ViewModel and active session already survived.
+        if (_state.value.currentSession != null) return
+        pendingSessionRestore = SessionRestoreTarget(srv, sid)
+    }
+
+    private fun tryRestorePendingSession(sessions: List<SessionInfo>): Boolean {
+        val pending = pendingSessionRestore ?: return false
+        if (!shouldRestoreSavedSession(
+                pending = pending,
+                activeServerId = _state.value.settings.activeServerId,
+                hasCurrentSession = _state.value.currentSession != null,
+                onChatScreen = _state.value.screen == AppScreen.CHAT,
+            )
+        ) {
+            return false
+        }
+        val target = sessions.firstOrNull { it.id == pending.sessionId }
+        if (target != null) {
+            pendingSessionRestore = null
+            selectSession(target)
+            return true
+        }
+        // Keep waiting while server hasn't returned sessions yet; clear once a non-empty list confirms it's gone.
+        if (sessions.isNotEmpty()) {
+            pendingSessionRestore = null
+        }
+        return false
+    }
 
     fun returnToParentSession() {
         val parentId = _state.value.currentSession?.parentID?.trim().orEmpty()
@@ -2077,6 +2126,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openSessionById(sessionId: String) {
         val clean = sessionId.trim()
         if (clean.isBlank()) return
+        pendingSessionRestore = null
         val existing = _state.value.sessions.firstOrNull { it.id == clean }
         if (existing != null) {
             pendingOpenSessionId = null
@@ -2113,6 +2163,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     pendingOpenSessionId = null
                     selectSession(target)
                 }
+            } else {
+                tryRestorePendingSession(sessions)
             }
         }
     }
@@ -2120,6 +2172,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ── Session Operations ───────────────────────────────────────────────────
 
     fun selectSession(session: SessionInfo, fromAllSessions: Boolean = false) {
+        pendingSessionRestore = null
         fallbackPollJob?.cancel()
         refreshJob?.cancel()
         loadMessagesJob?.cancel()
@@ -2200,6 +2253,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startFreshBlankChat() {
+        pendingSessionRestore = null
         if (_state.value.isBlankChat && _state.value.screen == AppScreen.CHAT) {
             return
         }
@@ -2240,6 +2294,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 api.createSession(title = title, directory = _state.value.settings.workingDirectory)
             }.onSuccess { created ->
+                pendingSessionRestore = null
                 feedback.hapticTick(_state.value.settings.hapticFeedback)
                 _state.update {
                     it.copy(
@@ -2290,6 +2345,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { api.deleteSession(sessionId) }
                 .onSuccess {
                     prefs.removePinnedSession(sessionId)
+                    if (pendingSessionRestore?.sessionId == sessionId) pendingSessionRestore = null
                     _state.update { st ->
                         val next = st.sessions.filterNot { it.id == sessionId }
                         val deletedCurrent = st.currentSession?.id == sessionId
@@ -3087,6 +3143,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun ensureActiveSession(): SessionInfo? {
         _state.value.currentSession?.let { return it }
+        // If reopening after background kill and user hits Send before metadata sync finishes, restore first.
+        val pending = pendingSessionRestore
+        if (pending != null && pending.serverId == _state.value.settings.activeServerId) {
+            val resolved = _state.value.sessions.firstOrNull { it.id == pending.sessionId }
+                ?: runCatching { api.listSessions() }.getOrNull()?.firstOrNull { it.id == pending.sessionId }
+            if (resolved != null) {
+                pendingSessionRestore = null
+                selectSession(resolved)
+                return resolved
+            }
+            pendingSessionRestore = null
+        }
         val owner = activeDraftKey()
         val chosenModel = _state.value.activeModelInfo?.let {
             ModelRef(id = it.id, providerID = it.providerID)
@@ -5979,6 +6047,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun switchServer(serverId: String) {
         val target = _state.value.settings.servers.find { it.id == serverId } ?: return
+        pendingSessionRestore = null
         viewModelScope.launch {
             feedback.hapticTick(_state.value.settings.hapticFeedback)
             prefs.setActiveServer(target.id)

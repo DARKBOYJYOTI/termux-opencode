@@ -32,6 +32,20 @@ internal fun outlineFooterVisible(query: String, more: Boolean, loading: Boolean
 internal fun outlineListLoadingVisible(query: String, loading: Boolean) =
     query.isBlank() && loading
 
+internal data class SessionRestoreTarget(val serverId: String, val sessionId: String)
+
+internal fun shouldRestoreSavedSession(
+    pending: SessionRestoreTarget?,
+    activeServerId: String,
+    hasCurrentSession: Boolean,
+    onChatScreen: Boolean,
+): Boolean =
+    pending != null &&
+        !hasCurrentSession &&
+        onChatScreen &&
+        pending.serverId == activeServerId &&
+        pending.sessionId.isNotBlank()
+
 internal class ChatMenuState {
     var expanded by mutableStateOf(false)
         private set

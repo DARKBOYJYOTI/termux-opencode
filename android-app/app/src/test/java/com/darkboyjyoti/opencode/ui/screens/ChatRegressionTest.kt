@@ -70,6 +70,16 @@ class ChatRegressionTest {
         assertFalse(outlineListLoadingVisible("query", true))
     }
 
+    @Test fun sessionRestoreRunsOnlyOnMatchingServerWithoutActiveSession() {
+        val target = SessionRestoreTarget("srv_1", "ses_abc")
+        assertTrue(shouldRestoreSavedSession(target, "srv_1", hasCurrentSession = false, onChatScreen = true))
+        assertFalse(shouldRestoreSavedSession(target, "srv_2", hasCurrentSession = false, onChatScreen = true))
+        assertFalse(shouldRestoreSavedSession(target, "srv_1", hasCurrentSession = true, onChatScreen = true))
+        assertFalse(shouldRestoreSavedSession(target, "srv_1", hasCurrentSession = false, onChatScreen = false))
+        assertFalse(shouldRestoreSavedSession(null, "srv_1", hasCurrentSession = false, onChatScreen = true))
+        assertFalse(shouldRestoreSavedSession(SessionRestoreTarget("srv_1", "  "), "srv_1", hasCurrentSession = false, onChatScreen = true))
+    }
+
     @Test fun headerActionRunsOnlyAfterDismissAndOnlyOnce() {
         val menu = ChatMenuState()
         var count = 0
