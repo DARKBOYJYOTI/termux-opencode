@@ -63,6 +63,18 @@ This repository is organized into four clean, dedicated branches:
 | [`android-standalone`](https://github.com/DARKBOYJYOTI/termux-opencode/tree/android-standalone) | **OpenCode Standalone** | `com.dbj.oc.standalone` | Self-contained Android client with built-in Debian PRoot Linux engine, Cloudflare DoH proxy, and Shizuku support |
 | [`windows-desktop`](https://github.com/DARKBOYJYOTI/termux-opencode/tree/windows-desktop) | **OpenCode Windows** | Windows Desktop | Desktop client branch |
 
+### Download Android Apps (`android-v1.1.0`)
+
+Both Android apps can be installed side-by-side. Verify downloads against `SHA256SUMS.txt` on the [release page](https://github.com/DARKBOYJYOTI/termux-opencode/releases/tag/android-v1.1.0).
+
+| App | Package ID | Version | Download |
+| --- | --- | --- | --- |
+| **OpenCode Termux** | `com.dbj.oc.termux` | `1.1.0` | [OpenCode-Termux-v1.1.0.apk](https://github.com/DARKBOYJYOTI/termux-opencode/releases/download/android-v1.1.0/OpenCode-Termux-v1.1.0.apk) |
+| **OpenCode Standalone** | `com.dbj.oc.standalone` | `1.1.0` | [OpenCode-Standalone-v1.1.0.apk](https://github.com/DARKBOYJYOTI/termux-opencode/releases/download/android-v1.1.0/OpenCode-Standalone-v1.1.0.apk) |
+| **Checksums** | — | `1.1.0` | [SHA256SUMS.txt](https://github.com/DARKBOYJYOTI/termux-opencode/releases/download/android-v1.1.0/SHA256SUMS.txt) |
+
+> Android releases are tagged as `android-v*` and do not replace the CLI's `/releases/latest` release. Browse all releases on the [Releases page](https://github.com/DARKBOYJYOTI/termux-opencode/releases).
+
 ## Why this build instead of `proot` or the official binary
 
 | Feature | Official Linux Binary | `proot-distro` (Ubuntu/Debian) | `termux-opencode` (Native Bionic) |
