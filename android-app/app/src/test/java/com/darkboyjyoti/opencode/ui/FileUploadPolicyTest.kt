@@ -143,7 +143,7 @@ class FileUploadPolicyTest {
         assertTrue(append.contains("[Convert]::FromBase64String('QUJD')"))
         assertTrue(
             windowsFinalizeUploadCommand("C:\\t.part", "C:\\a.txt")
-                .contains("[IO.File]::Copy('C:\\t.part', 'C:\\a.txt', \$true)"),
+                .contains("[IO.File]::Copy('C:\\t.part', 'C:\\a.txt', \\\$true)"),
         )
         assertTrue(windowsCreateEmptyUploadCommand("C:\\t.part").contains("[byte[]]@()"))
     }
