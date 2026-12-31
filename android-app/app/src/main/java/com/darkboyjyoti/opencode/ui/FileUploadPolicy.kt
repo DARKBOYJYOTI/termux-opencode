@@ -109,12 +109,14 @@ internal suspend fun resolveUploadTargetPath(
         UploadConflictPolicy.SKIP -> null
         UploadConflictPolicy.KEEP_BOTH -> {
             var index = 1
-            while (true) {
-                val candidateName = uniqueUploadName(fileName, isDir, index)
-                val candidate = joinUploadPath(parentPath, listOf(candidateName), isWindows)
-                if (!exists(candidate)) return candidate
+            var candidateName = uniqueUploadName(fileName, isDir, index)
+            var candidate = joinUploadPath(parentPath, listOf(candidateName), isWindows)
+            while (exists(candidate)) {
                 index++
+                candidateName = uniqueUploadName(fileName, isDir, index)
+                candidate = joinUploadPath(parentPath, listOf(candidateName), isWindows)
             }
+            candidate
         }
     }
 }
@@ -132,12 +134,14 @@ internal suspend fun resolveUploadRootDir(
         UploadConflictPolicy.REPLACE, UploadConflictPolicy.SKIP -> UploadRootResolution(direct, existed = true)
         UploadConflictPolicy.KEEP_BOTH -> {
             var index = 1
-            while (true) {
-                val candidateName = uniqueUploadName(folderName, true, index)
-                val candidate = joinUploadPath(parentPath, listOf(candidateName), isWindows)
-                if (!exists(candidate)) return UploadRootResolution(candidate, existed = false)
+            var candidateName = uniqueUploadName(folderName, true, index)
+            var candidate = joinUploadPath(parentPath, listOf(candidateName), isWindows)
+            while (exists(candidate)) {
                 index++
+                candidateName = uniqueUploadName(folderName, true, index)
+                candidate = joinUploadPath(parentPath, listOf(candidateName), isWindows)
             }
+            UploadRootResolution(candidate, existed = false)
         }
     }
 }
