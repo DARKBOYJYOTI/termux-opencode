@@ -1,7 +1,9 @@
 package com.darkboyjyoti.opencode.ui
 
 import android.app.Application
+import android.content.ContentResolver
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Base64
 import com.darkboyjyoti.opencode.ui.screens.ChatBookmark
@@ -18,6 +20,8 @@ import kotlinx.coroutines.ensureActive
 import java.io.FileOutputStream
 import java.io.FileInputStream
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import androidx.compose.runtime.Immutable
@@ -57,6 +61,7 @@ import com.darkboyjyoti.opencode.data.ThemeMode
 import com.darkboyjyoti.opencode.data.UserSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -242,6 +247,8 @@ data class AppUiState(
     val activeWorkingDir: String = "",
     val folderBrowsePath: String = "",
     val folderBrowseEntries: List<FsEntry> = emptyList(),
+    val pendingUpload: PendingUpload? = null,
+    val uploadProgress: UploadProgress? = null,
     val isRefreshingMcps: Boolean = false,
     val isRefreshingSkills: Boolean = false,
     val isRefreshingSettings: Boolean = false,
@@ -3891,10 +3898,518 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ── File Manager Uploads ─────────────────────────────────────────────────
+
+    private data class UploadPlanFile(
+        val uri: Uri,
+        val relativePath: List<String>,
+        val sizeBytes: Long?,
+    )
+
+    private data class UploadPlan(
+        val dirs: List<List<String>>,
+        val files: List<UploadPlanFile>,
+    )
+
+    private var uploadJob: Job? = null
+
+    private fun uploadDestinationPath(): String =
+        _state.value.folderBrowsePath.trim().ifBlank { effectiveDir().trim() }
+
+    private fun uploadShellParent(destination: String): String =
+        destination.takeIf { it.startsWith("/") || (it.length >= 2 && it[1] == ':') } ?: ""
+
+    private fun uploadPathsEqual(a: String, b: String): Boolean {
+        val left = a.trim().trimEnd('/', '\\')
+        val right = b.trim().trimEnd('/', '\\')
+        return left.equals(right, ignoreCase = isWindowsUploadPath(a) || isWindowsUploadPath(b))
+    }
+
+    private fun queryOpenableMeta(resolver: ContentResolver, uri: Uri): Pair<String?, Long?> {
+        val result: Pair<String?, Long?>? = runCatching {
+            resolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { c ->
+                if (!c.moveToFirst()) return@use null
+                val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                val name = if (nameIdx >= 0 && !c.isNull(nameIdx)) c.getString(nameIdx) else null
+                val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx).takeIf { it >= 0L } else null
+                name to size
+            }
+        }.getOrNull()
+        return result ?: (null to null)
+    }
+
+    private fun treeRootDocumentUri(treeUri: Uri): Uri? = runCatching {
+        DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
+    }.getOrNull()
+
+    fun prepareFileUpload(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        if (uploadJob?.isActive == true || _state.value.uploadProgress != null) {
+            showToast("Upload already in progress")
+            return
+        }
+        val destination = uploadDestinationPath()
+        viewModelScope.launch {
+            val resolver = getApplication<Application>().contentResolver
+            val files = withContext(Dispatchers.IO) {
+                uris.mapIndexed { index, uri ->
+                    val meta = queryOpenableMeta(resolver, uri)
+                    val rawName = meta.first?.takeIf { it.isNotBlank() }
+                        ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                        ?: "file"
+                    val fallback = if (uris.size > 1) "file_${index + 1}" else "file"
+                    PickedUploadFile(
+                        uri = uri.toString(),
+                        name = safeUploadName(rawName, fallback = fallback),
+                        sizeBytes = meta.second,
+                    )
+                }
+            }
+            _state.update {
+                it.copy(
+                    pendingUpload = PendingUpload(
+                        kind = UploadKind.FILES,
+                        destinationPath = destination,
+                        files = files,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun prepareFolderUpload(treeUri: Uri) {
+        if (uploadJob?.isActive == true || _state.value.uploadProgress != null) {
+            showToast("Upload already in progress")
+            return
+        }
+        val destination = uploadDestinationPath()
+        viewModelScope.launch {
+            val resolver = getApplication<Application>().contentResolver
+            val folderName = withContext(Dispatchers.IO) {
+                val documentUri = treeRootDocumentUri(treeUri) ?: treeUri
+                val meta = queryOpenableMeta(resolver, documentUri)
+                val fallback = treeUri.lastPathSegment
+                    ?.substringAfterLast(':')
+                    ?.substringAfterLast('/')
+                    ?.takeIf { it.isNotBlank() }
+                safeUploadName(meta.first ?: fallback ?: "folder", fallback = "folder")
+            }
+            _state.update {
+                it.copy(
+                    pendingUpload = PendingUpload(
+                        kind = UploadKind.FOLDER,
+                        destinationPath = destination,
+                        folderTreeUri = treeUri.toString(),
+                        folderName = folderName,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun dismissPendingUpload() {
+        _state.update { it.copy(pendingUpload = null) }
+    }
+
+    fun cancelUpload() {
+        uploadJob?.cancel()
+    }
+
+    fun startPendingUpload(policy: UploadConflictPolicy) {
+        val pending = _state.value.pendingUpload ?: return
+        if (uploadJob?.isActive == true || _state.value.uploadProgress != null) {
+            _state.update { it.copy(pendingUpload = null, toastMessage = "Upload already in progress") }
+            return
+        }
+        _state.update { it.copy(pendingUpload = null) }
+        uploadJob = viewModelScope.launch {
+            var succeeded = 0
+            var skipped = 0
+            var failed = 0
+            var cancelled = false
+            var fatalError: String? = null
+            var displayFolderName = pending.folderName
+            val destination = pending.destinationPath
+            val isWindows = isWindowsUploadPath(destination)
+            val shellParent = uploadShellParent(destination)
+            val resolver = getApplication<Application>().contentResolver
+            val exists: suspend (String) -> Boolean = { path ->
+                remoteUploadPathExists(shellParent, path, isWindows)
+            }
+            _state.update {
+                it.copy(
+                    uploadProgress = UploadProgress(
+                        kind = pending.kind,
+                        destinationPath = destination,
+                        folderName = pending.folderName,
+                        totalFiles = if (pending.kind == UploadKind.FILES) pending.files.size else 0,
+                        fraction = if (pending.kind == UploadKind.FILES && pending.files.isNotEmpty()) 0f else null,
+                    ),
+                )
+            }
+            try {
+                if (pending.kind == UploadKind.FILES) {
+                    val total = pending.files.size
+                    pending.files.forEachIndexed { index, file ->
+                        currentCoroutineContext().ensureActive()
+                        val target = resolveUploadTargetPath(
+                            parentPath = destination,
+                            fileName = file.name,
+                            policy = policy,
+                            isWindows = isWindows,
+                            isDir = false,
+                            exists = exists,
+                        )
+                        if (target == null) {
+                            skipped++
+                            publishUploadProgress(
+                                pending.kind, destination, displayFolderName, "",
+                                index + 1, total, 0L, file.sizeBytes,
+                            )
+                            return@forEachIndexed
+                        }
+                        publishUploadProgress(
+                            pending.kind, destination, displayFolderName, file.name,
+                            index, total, 0L, file.sizeBytes,
+                        )
+                        val error = uploadContentUriToPath(
+                            resolver = resolver,
+                            uri = Uri.parse(file.uri),
+                            targetPath = target,
+                            isWindows = isWindows,
+                            shellParent = shellParent,
+                            declaredSize = file.sizeBytes,
+                        ) { uploaded, totalBytes ->
+                            publishUploadProgress(
+                                pending.kind, destination, displayFolderName, file.name,
+                                index, total, uploaded, totalBytes,
+                            )
+                        }
+                        if (error == null) succeeded++ else failed++
+                        publishUploadProgress(
+                            pending.kind, destination, displayFolderName, "",
+                            index + 1, total, 0L, null,
+                        )
+                    }
+                } else {
+                    val treeUriString = pending.folderTreeUri
+                    if (treeUriString.isNullOrBlank()) throw IOException("No folder selected")
+                    val treeUri = Uri.parse(treeUriString)
+                    val plan = withContext(Dispatchers.IO) { buildFolderUploadPlan(resolver, treeUri) }
+                    val total = plan.files.size
+                    publishUploadProgress(
+                        pending.kind, destination, displayFolderName, "",
+                        0, total, 0L, null,
+                    )
+                    val rootResolution = resolveUploadRootDir(
+                        parentPath = destination,
+                        folderName = pending.folderName,
+                        policy = policy,
+                        isWindows = isWindows,
+                        exists = exists,
+                    )
+                    val rootPath = rootResolution.path
+                    displayFolderName = rootPath.trimEnd('/', '\\')
+                        .substringAfterLast('/')
+                        .substringAfterLast('\\')
+                        .ifBlank { pending.folderName }
+                    publishUploadProgress(
+                        pending.kind, destination, displayFolderName, "",
+                        0, total, 0L, null,
+                    )
+                    createUploadDirectory(shellParent, rootPath, isWindows)
+                    for (dirRel in plan.dirs) {
+                        currentCoroutineContext().ensureActive()
+                        val dirPath = joinUploadPath(rootPath, dirRel, isWindows)
+                        createUploadDirectory(shellParent, dirPath, isWindows)
+                    }
+                    plan.files.forEachIndexed { index, file ->
+                        currentCoroutineContext().ensureActive()
+                        val parentRel = file.relativePath.dropLast(1)
+                        val fileName = file.relativePath.last()
+                        val parentPath = joinUploadPath(rootPath, parentRel, isWindows)
+                        val target = resolveUploadTargetPath(
+                            parentPath = parentPath,
+                            fileName = fileName,
+                            policy = policy,
+                            isWindows = isWindows,
+                            isDir = false,
+                            exists = exists,
+                        )
+                        if (target == null) {
+                            skipped++
+                            publishUploadProgress(
+                                pending.kind, destination, displayFolderName, "",
+                                index + 1, total, 0L, file.sizeBytes,
+                            )
+                            return@forEachIndexed
+                        }
+                        publishUploadProgress(
+                            pending.kind, destination, displayFolderName, fileName,
+                            index, total, 0L, file.sizeBytes,
+                        )
+                        val error = uploadContentUriToPath(
+                            resolver = resolver,
+                            uri = file.uri,
+                            targetPath = target,
+                            isWindows = isWindows,
+                            shellParent = shellParent,
+                            declaredSize = file.sizeBytes,
+                        ) { uploaded, totalBytes ->
+                            publishUploadProgress(
+                                pending.kind, destination, displayFolderName, fileName,
+                                index, total, uploaded, totalBytes,
+                            )
+                        }
+                        if (error == null) succeeded++ else failed++
+                        publishUploadProgress(
+                            pending.kind, destination, displayFolderName, "",
+                            index + 1, total, 0L, null,
+                        )
+                    }
+                }
+            } catch (_: CancellationException) {
+                cancelled = true
+            } catch (e: Exception) {
+                fatalError = e.message ?: "error"
+            } finally {
+                if (succeeded > 0) feedback.hapticConfirm(_state.value.settings.hapticFeedback)
+                val message = uploadResultMessage(
+                    kind = pending.kind,
+                    folderName = displayFolderName.takeIf { it.isNotBlank() },
+                    succeeded = succeeded,
+                    skipped = skipped,
+                    failed = failed,
+                    cancelled = cancelled,
+                    error = fatalError,
+                )
+                _state.update { it.copy(uploadProgress = null, toastMessage = message) }
+                val current = _state.value.folderBrowsePath.trim()
+                if (uploadPathsEqual(current, destination)) {
+                    browseFolder(destination)
+                }
+                uploadJob = null
+            }
+        }
+    }
+
+    private fun publishUploadProgress(
+        kind: UploadKind,
+        destinationPath: String,
+        folderName: String,
+        currentFileName: String,
+        completedFiles: Int,
+        totalFiles: Int,
+        uploadedBytes: Long,
+        fileTotalBytes: Long?,
+    ) {
+        val fileFraction = fileTotalBytes?.takeIf { it > 0L }?.let {
+            (uploadedBytes.toFloat() / it.toFloat()).coerceIn(0f, 1f)
+        }
+        val fraction = if (totalFiles > 0) {
+            val completed = completedFiles.coerceIn(0, totalFiles).toFloat()
+            ((completed + (fileFraction ?: 0f)) / totalFiles.toFloat()).coerceIn(0f, 1f)
+        } else null
+        _state.update { st ->
+            if (st.uploadProgress == null) {
+                st
+            } else {
+                st.copy(
+                    uploadProgress = UploadProgress(
+                        kind = kind,
+                        destinationPath = destinationPath,
+                        folderName = folderName,
+                        currentFileName = currentFileName,
+                        completedFiles = completedFiles.coerceIn(0, maxOf(totalFiles, 0)),
+                        totalFiles = totalFiles,
+                        currentFileUploadedBytes = uploadedBytes,
+                        currentFileTotalBytes = fileTotalBytes ?: 0L,
+                        fraction = fraction,
+                    ),
+                )
+            }
+        }
+    }
+
+    private suspend fun remoteUploadPathExists(shellParent: String, path: String, isWindows: Boolean): Boolean {
+        val cmd = if (isWindows) windowsExistsCommand(path) else posixExistsCommand(path)
+        val (ok, out, _) = runShellWithOutput(shellParent, cmd, timeoutMs = 15_000L, pollDelayMs = 40L)
+        return ok && out.contains("${UPLOAD_EXISTS_MARKER}1")
+    }
+
+    private suspend fun createUploadDirectory(shellParent: String, path: String, isWindows: Boolean) {
+        val cmd = if (isWindows) windowsMkdirCommand(path) else posixMkdirCommand(path)
+        val (ok, _, err) = runShellWithOutput(shellParent, cmd, timeoutMs = 20_000L, pollDelayMs = 40L)
+        if (!ok) throw IOException("Cannot create folder: ${err ?: "error"}")
+    }
+
+    private fun buildFolderUploadPlan(resolver: ContentResolver, treeUri: Uri): UploadPlan {
+        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+        val dirs = mutableListOf<List<String>>()
+        val files = mutableListOf<UploadPlanFile>()
+        val visited = mutableSetOf<String>()
+        val stack = java.util.ArrayDeque<Pair<String, List<String>>>()
+        stack.addLast(rootId to emptyList())
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+        )
+        while (stack.isNotEmpty()) {
+            val (docId, relDir) = stack.removeLast()
+            if (!visited.add(docId)) continue
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+            val cursor = resolver.query(childrenUri, projection, null, null, null)
+                ?: throw IOException("Cannot read selected folder")
+            cursor.use { c ->
+                val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                if (idIdx < 0) throw IOException("Invalid folder listing")
+                while (c.moveToNext()) {
+                    val childId = if (c.isNull(idIdx)) null else c.getString(idIdx)
+                    if (childId.isNullOrBlank()) continue
+                    val rawName = if (nameIdx >= 0 && !c.isNull(nameIdx)) c.getString(nameIdx) else null
+                    val cleanName = safeUploadName(rawName ?: "file")
+                    val mime = if (mimeIdx >= 0 && !c.isNull(mimeIdx)) c.getString(mimeIdx) else null
+                    val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                    val childRel = relDir + cleanName
+                    if (isDir) {
+                        dirs += childRel
+                        stack.addLast(childId to childRel)
+                    } else {
+                        val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
+                            c.getLong(sizeIdx).takeIf { it >= 0L }
+                        } else null
+                        val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                        files += UploadPlanFile(childUri, childRel, size)
+                    }
+                }
+            }
+        }
+        return UploadPlan(dirs, files)
+    }
+
+    private suspend fun uploadContentUriToPath(
+        resolver: ContentResolver,
+        uri: Uri,
+        targetPath: String,
+        isWindows: Boolean,
+        shellParent: String,
+        declaredSize: Long?,
+        onProgress: (Long, Long?) -> Unit,
+    ): String? {
+        val tempPath = uploadTempPath(
+            targetPath,
+            isWindows,
+            UUID.randomUUID().toString().replace("-", ""),
+        )
+        val chunkLimit = uploadChunkLimitBytes(isWindows)
+        val buffer = ByteArray(chunkLimit)
+        var stream: InputStream? = null
+        try {
+            val opened = withContext(Dispatchers.IO) { resolver.openInputStream(uri) }
+                ?: return "Cannot open selected file"
+            stream = opened
+            var append = false
+            var wroteAny = false
+            var uploaded = 0L
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val read = withContext(Dispatchers.IO) {
+                    var total = 0
+                    while (total < buffer.size) {
+                        val n = opened.read(buffer, total, buffer.size - total)
+                        if (n < 0) break
+                        total += n
+                    }
+                    total
+                }
+                if (read <= 0) break
+                val base64Chunk = Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP)
+                val cmd = uploadChunkCommand(tempPath, base64Chunk, append, isWindows)
+                val (ok, _, err) = runShellWithOutput(
+                    shellParent,
+                    cmd,
+                    timeoutMs = 45_000L,
+                    pollDelayMs = 40L,
+                )
+                if (!ok) return err ?: "chunk write failed"
+                append = true
+                wroteAny = true
+                uploaded += read.toLong()
+                onProgress(uploaded, declaredSize)
+            }
+            if (!wroteAny) {
+                val emptyCmd = if (isWindows) {
+                    windowsCreateEmptyUploadCommand(tempPath)
+                } else {
+                    posixCreateEmptyUploadCommand(tempPath)
+                }
+                val (ok, _, err) = runShellWithOutput(
+                    shellParent,
+                    emptyCmd,
+                    timeoutMs = 20_000L,
+                    pollDelayMs = 40L,
+                )
+                if (!ok) return err ?: "empty file create failed"
+            }
+            currentCoroutineContext().ensureActive()
+            val finalizeCmd = if (isWindows) {
+                windowsFinalizeUploadCommand(tempPath, targetPath)
+            } else {
+                posixFinalizeUploadCommand(tempPath, targetPath)
+            }
+            val (ok, _, err) = runShellWithOutput(
+                shellParent,
+                finalizeCmd,
+                timeoutMs = 30_000L,
+                pollDelayMs = 40L,
+            )
+            if (!ok) return err ?: "finalize failed"
+            return null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return e.message ?: "error"
+        } finally {
+            withContext(NonCancellable) {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        runCatching { stream?.close() }
+                    }
+                }
+                runCatching {
+                    val cleanupCmd = if (isWindows) {
+                        windowsCleanupUploadCommand(tempPath)
+                    } else {
+                        posixCleanupUploadCommand(tempPath)
+                    }
+                    runShellWithOutput(
+                        shellParent,
+                        cleanupCmd,
+                        timeoutMs = 15_000L,
+                        pollDelayMs = 40L,
+                    )
+                }
+            }
+        }
+    }
+
     private suspend fun runShellWithOutput(
         effectiveParent: String,
         command: String,
         timeoutMs: Long = 30_000L,
+        pollDelayMs: Long = 150L,
     ): Triple<Boolean, String, String?> {
         val dirArg = effectiveParent.takeIf { it.isNotBlank() }
         var usedDir = dirArg
@@ -3920,11 +4435,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val terminalStatuses = setOf("exited", "completed", "failed", "killed", "error", "timed_out")
         var info: OpenCodeApi.ShellRunInfo? = run
-        val maxPolls = ((timeoutMs / 150L).toInt()).coerceIn(30, 200)
+        val pollWaitMs = pollDelayMs.coerceAtLeast(1L)
+        val maxPolls = ((timeoutMs / pollWaitMs).toInt()).coerceIn(30, 6000)
         repeat(maxPolls) {
             val st = info?.status?.lowercase().orEmpty()
             if (st in terminalStatuses) return@repeat
-            delay(150)
+            delay(pollWaitMs)
             info = api.getShellInfo(run.id, directory = usedDir) ?: info
         }
         val sb = StringBuilder()

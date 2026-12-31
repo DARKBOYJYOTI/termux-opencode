@@ -1,6 +1,8 @@
 package com.darkboyjyoti.opencode.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -78,6 +80,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DriveFolderUpload
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Movie
@@ -87,6 +90,7 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -100,6 +104,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
@@ -144,6 +149,13 @@ import com.darkboyjyoti.opencode.ui.AppScreen
 import com.darkboyjyoti.opencode.ui.AppUiState
 import com.darkboyjyoti.opencode.ui.MainViewModel
 import com.darkboyjyoti.opencode.ui.PluginEntry
+import com.darkboyjyoti.opencode.ui.UploadConflictPolicy
+import com.darkboyjyoti.opencode.ui.UploadKind
+import com.darkboyjyoti.opencode.ui.isWindowsUploadPath
+import com.darkboyjyoti.opencode.ui.joinUploadPath
+import com.darkboyjyoti.opencode.ui.uploadFileCountLabel
+import com.darkboyjyoti.opencode.ui.uploadFileNamesPreview
+import com.darkboyjyoti.opencode.ui.uploadFolderSummary
 import com.darkboyjyoti.opencode.ui.theme.AmberWarn
 import com.darkboyjyoti.opencode.ui.theme.agentAccentColor
 import com.darkboyjyoti.opencode.ui.theme.CoralError
@@ -2127,6 +2139,16 @@ fun FolderPickerScreen(
     var showBrowseSearch by remember { mutableStateOf(false) }
     var browseSearchQuery by remember { mutableStateOf("") }
     val browseSearchFocus = remember { FocusRequester() }
+    val uploadFilesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        vm.prepareFileUpload(uris)
+    }
+    val uploadFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) vm.prepareFolderUpload(uri)
+    }
 
     fun formatFileSize(bytes: Long): String = when {
         bytes < 1024L -> "$bytes B"
@@ -2386,6 +2408,31 @@ fun FolderPickerScreen(
                             showNewFolderDialog = true
                         },
                     )
+                    HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 2.dp))
+                    DropdownMenuItem(
+                        text = { Text("Upload Files", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                        leadingIcon = { Icon(Icons.Rounded.UploadFile, null, tint = colors.primary, modifier = Modifier.size(18.dp)) },
+                        onClick = {
+                            showNewMenu = false
+                            if (state.uploadProgress == null) {
+                                uploadFilesLauncher.launch(arrayOf("*/*"))
+                            } else {
+                                vm.showToast("Upload already in progress")
+                            }
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Upload Folder", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface) },
+                        leadingIcon = { Icon(Icons.Rounded.DriveFolderUpload, null, tint = colors.primary, modifier = Modifier.size(18.dp)) },
+                        onClick = {
+                            showNewMenu = false
+                            if (state.uploadProgress == null) {
+                                uploadFolderLauncher.launch(null)
+                            } else {
+                                vm.showToast("Upload already in progress")
+                            }
+                        },
+                    )
                 }
             }
             if (!isModal) {
@@ -2557,6 +2604,133 @@ fun FolderPickerScreen(
                     ) { Text("Create") }
                 },
                 dismissButton = { TextButton(onClick = dismissNewFolder) { Text("Cancel") } },
+            )
+        }
+
+        state.pendingUpload?.let { pending ->
+            val isFolderUpload = pending.kind == UploadKind.FOLDER
+            val isWindowsDestination = isWindowsUploadPath(pending.destinationPath)
+            val resultingFolderPath = joinUploadPath(
+                pending.destinationPath,
+                listOf(pending.folderName),
+                isWindowsDestination,
+            )
+            var conflictPolicy by remember(pending) { mutableStateOf(UploadConflictPolicy.KEEP_BOTH) }
+            AlertDialog(
+                onDismissRequest = { vm.dismissPendingUpload() },
+                shape = RoundedCornerShape(22.dp),
+                containerColor = colors.surface,
+                titleContentColor = colors.onSurface,
+                textContentColor = colors.onSurfaceVariant,
+                title = { Text(if (isFolderUpload) "Upload Folder" else "Upload Files") },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        Text(
+                            text = "DESTINATION",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurfaceVariant,
+                        )
+                        Text(
+                            text = shortenHomePath(pending.destinationPath).ifBlank { pending.destinationPath.ifBlank { "/" } },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurface,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        HorizontalDivider(color = colors.outline.copy(alpha = 0.7f))
+                        if (isFolderUpload) {
+                            Text(
+                                text = uploadFolderSummary(pending.folderName),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.onSurface,
+                            )
+                            Text(
+                                text = "To: ${shortenHomePath(resultingFolderPath)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            Text(
+                                text = uploadFileCountLabel(pending.files.size),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.onSurface,
+                            )
+                            Text(
+                                text = uploadFileNamesPreview(pending.files.map { it.name }, maxNames = 5),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "IF FILES ALREADY EXIST",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurfaceVariant,
+                        )
+                        UploadConflictPolicy.entries.forEach { option ->
+                            val selected = conflictPolicy == option
+                            val title = when (option) {
+                                UploadConflictPolicy.KEEP_BOTH -> "Keep both"
+                                UploadConflictPolicy.REPLACE -> "Replace"
+                                UploadConflictPolicy.SKIP -> "Skip"
+                            }
+                            val subtitle = when (option) {
+                                UploadConflictPolicy.KEEP_BOTH -> "Upload with a new name"
+                                UploadConflictPolicy.REPLACE -> "Overwrite existing files"
+                                UploadConflictPolicy.SKIP -> "Leave existing files unchanged"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { conflictPolicy = option }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                RadioButton(
+                                    selected = selected,
+                                    onClick = { conflictPolicy = option },
+                                    modifier = Modifier.size(34.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { vm.startPendingUpload(conflictPolicy) },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text("Upload") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { vm.dismissPendingUpload() }) { Text("Cancel") }
+                },
             )
         }
 
@@ -2905,6 +3079,83 @@ fun FolderPickerScreen(
                     .fillMaxSize()
                     .then(if (isModal) Modifier else Modifier.imePadding().navigationBarsPadding()),
             ) {
+                state.uploadProgress?.let { progress ->
+                    val total = progress.totalFiles
+                    val progressLabel = when {
+                        total > 0 && progress.currentFileName.isNotBlank() ->
+                            "Uploading ${progress.currentFileName} (${(progress.completedFiles + 1).coerceAtMost(total)}/$total)"
+                        total > 0 -> "Uploading ${progress.completedFiles}/$total files"
+                        progress.kind == UploadKind.FOLDER -> "Preparing folder..."
+                        else -> "Uploading..."
+                    }
+                    val progressFraction = progress.fraction
+                    val progressBytes = if (progress.currentFileTotalBytes > 0L) {
+                        val pct = ((progress.currentFileUploadedBytes * 100L) / progress.currentFileTotalBytes).coerceIn(0L, 100L)
+                        "${formatFileSize(progress.currentFileUploadedBytes)} / ${formatFileSize(progress.currentFileTotalBytes)} • $pct%"
+                    } else if (progress.currentFileUploadedBytes > 0L) {
+                        formatFileSize(progress.currentFileUploadedBytes)
+                    } else ""
+                    Surface(
+                        color = colors.primaryContainer.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = progressLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (progressBytes.isNotBlank()) {
+                                        Text(
+                                            text = progressBytes,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                TextButton(onClick = { vm.cancelUpload() }) {
+                                    Text("Cancel", color = colors.error)
+                                }
+                            }
+                            if (progressFraction != null) {
+                                LinearProgressIndicator(
+                                    progress = { progressFraction },
+                                    color = colors.primary,
+                                    trackColor = colors.surfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(99.dp)),
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    color = colors.primary,
+                                    trackColor = colors.surfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(99.dp)),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 androidx.compose.animation.AnimatedVisibility(visible = showPathInput) {
                     Row(
                         modifier = Modifier
