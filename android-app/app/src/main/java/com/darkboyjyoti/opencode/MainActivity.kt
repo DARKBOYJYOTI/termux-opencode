@@ -129,9 +129,34 @@ class MainActivity : ComponentActivity() {
             ?.let { pendingNotificationSessionId.value = it }
     }
 
+    companion object {
+        private const val KEY_SAVED_SERVER_ID = "saved_server_id"
+        private const val KEY_SAVED_SESSION_ID = "saved_session_id"
+    }
+
+    private var savedServerId: String? = null
+    private var savedSessionId: String? = null
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val srv = savedServerId
+        val sid = savedSessionId
+        if (!srv.isNullOrBlank() && !sid.isNullOrBlank()) {
+            outState.putString(KEY_SAVED_SERVER_ID, srv)
+            outState.putString(KEY_SAVED_SESSION_ID, sid)
+        } else {
+            outState.remove(KEY_SAVED_SERVER_ID)
+            outState.remove(KEY_SAVED_SESSION_ID)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        val restoredServerId = savedInstanceState?.getString(KEY_SAVED_SERVER_ID)
+        val restoredSessionId = savedInstanceState?.getString(KEY_SAVED_SESSION_ID)
+        savedServerId = restoredServerId
+        savedSessionId = restoredSessionId
         AiPermissionManager.init(applicationContext)
         com.darkboyjyoti.opencode.data.StandaloneDohProxy.ensureStartedAsync()
         intent?.getStringExtra(FeedbackManager.EXTRA_OPEN_SESSION_ID)
@@ -141,7 +166,21 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val vm: MainViewModel = viewModel()
+            remember(restoredServerId, restoredSessionId) {
+                if (!restoredServerId.isNullOrBlank() && !restoredSessionId.isNullOrBlank()) {
+                    vm.queueSessionRestore(restoredServerId, restoredSessionId)
+                }
+                true
+            }
             val state by vm.state.collectAsStateWithLifecycle()
+            LaunchedEffect(state.settings.activeServerId, state.currentSession?.id) {
+                val sid = state.currentSession?.id
+                // Preserve the saved target while a cold process-death restore is still waiting on connect.
+                if (sid != null || !vm.hasPendingSessionRestore()) {
+                    savedServerId = state.settings.activeServerId
+                    savedSessionId = sid
+                }
+            }
             val isVoiceRecording by com.darkboyjyoti.opencode.data.VoiceInputManager.isRecording.collectAsStateWithLifecycle()
             val isVoiceTranscribing by com.darkboyjyoti.opencode.data.VoiceInputManager.isTranscribing.collectAsStateWithLifecycle()
             val notifSessionId by pendingNotificationSessionId.collectAsStateWithLifecycle()
