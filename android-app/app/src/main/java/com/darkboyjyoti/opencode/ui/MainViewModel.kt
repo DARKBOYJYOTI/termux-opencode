@@ -50,6 +50,7 @@ import com.darkboyjyoti.opencode.data.PromptAttachment
 import com.darkboyjyoti.opencode.data.ProviderInfo
 import com.darkboyjyoti.opencode.data.ProjectInfo
 import com.darkboyjyoti.opencode.data.PtyInfo
+import com.darkboyjyoti.opencode.data.ReconnectPolicy
 import com.darkboyjyoti.opencode.data.SavedPermissionInfo
 import com.darkboyjyoti.opencode.data.ServerEvent
 import com.darkboyjyoti.opencode.data.ServerInfo
@@ -407,6 +408,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var lastSseEventMs: Long = 0L
     @Volatile private var lastBackgroundMs: Long = 0L
     @Volatile private var lastResumeSyncMs: Long = 0L
+    @Volatile private var lastServerRestartAttemptMs: Long = 0L
+    @Volatile private var localServerStoppedByUser: Boolean = false
 
     // Per-session prompt & attachment draft persistence (Gemini/OpenCode Workbench style)
     private val draftJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
@@ -837,7 +840,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     val alive = runCatching { api.getServerInfo() }.getOrNull()
                     if (alive == null) {
-                        handleServerDisconnected()
+                        markServerReconnecting()
+                        startSseLoop()
                         return@launch
                     }
                 }
@@ -866,8 +870,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else if (_state.value.connection == ConnectionState.DISCONNECTED && _state.value.passwordPromptServer == null && _state.value.settings.serverUrl.isNotBlank()) {
                 val st = _state.value
                 val shouldAutoStart = st.settings.activeServer?.isTermuxLocal == true &&
-                    (st.termuxExternalAppsDisabled || st.termuxOpenCodeInstalled == false)
+                    st.settings.autoStartTermux &&
+                    !localServerStoppedByUser
                 connectAndLoad(autoStartIfDown = shouldAutoStart)
+            } else if (_state.value.connection == ConnectionState.CONNECTING &&
+                sseJob?.isActive != true && connectJob?.isActive != true &&
+                !localServerStoppedByUser && _state.value.settings.serverUrl.isNotBlank()
+            ) {
+                startSseLoop()
             }
         }
     }
@@ -1159,6 +1169,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         com.darkboyjyoti.opencode.data.isLocalhostUrl(s.serverUrl)
                     if (autoStartIfDown && isTermuxLocal && _state.value.termuxInstalled && _state.value.hasTermuxPermission && s.serverPassword.isNotBlank()) {
                         _state.update { it.copy(isStartingServer = true) }
+                        lastServerRestartAttemptMs = System.currentTimeMillis()
                         TermuxBridge.startOpenCodeServer(
                             getApplication(),
                             s.serverPort,
@@ -1167,8 +1178,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             s.bindHost,
                         )
                         var lastErr: String = probe.message
-                        repeat(15) {
-                            delay(800)
+                        repeat(ReconnectPolicy.SERVER_START_POLL_ATTEMPTS) {
+                            delay(ReconnectPolicy.SERVER_START_POLL_INTERVAL_MS)
                             when (val retryProbe = api.probeServer(api.baseUrl, api.password)) {
                                 is OpenCodeApi.ProbeResult.Ok -> {
                                     _state.update { it.copy(serverStatuses = it.serverStatuses + (activeId to ConnectionState.CONNECTED)) }
@@ -1271,6 +1282,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val port = localSrv?.let { com.darkboyjyoti.opencode.data.extractPortFromUrl(it.url) } ?: s.serverPort
         val dir = localSrv?.workingDirectory?.ifBlank { s.workingDirectory } ?: s.workingDirectory
         val bindHost = overrideBindHost ?: s.bindHost
+        localServerStoppedByUser = false
+        lastServerRestartAttemptMs = System.currentTimeMillis()
         TermuxBridge.startOpenCodeServer(
             ctx,
             port,
@@ -1292,6 +1305,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopTermuxServer() {
         val ctx = getApplication<Application>()
+        localServerStoppedByUser = true
         TermuxBridge.stopOpenCodeServer(ctx)
         sseJob?.cancel()
         fallbackPollJob?.cancel()
@@ -1415,8 +1429,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun onServerConnected(info: ServerInfo) {
+    private suspend fun onServerConnected(info: ServerInfo, startSse: Boolean = true) {
         ptyFallbackUntilMs = 0L
+        localServerStoppedByUser = false
         _state.update {
             it.copy(
                 connection = ConnectionState.CONNECTED,
@@ -1431,7 +1446,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         // Start SSE FIRST so live streaming is immediately active before any prompt!
-        startSseLoop()
+        if (startSse) startSseLoop()
         refreshAllMetadata()
     }
 
@@ -1572,66 +1587,113 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ── SSE Event Loop + Live Fallback Poller ────────────────────────────────
 
-    private fun handleServerDisconnected() {
-        fallbackPollJob?.cancel()
-        sseJob?.cancel()
-        _liveStream.value = "" to ""
+    private fun markServerReconnecting() {
         _state.update { st ->
-            val cleanedMessages = st.messages.map { msg ->
-                val hasLiveParts = msg.parts.any { p ->
-                    p is ChatPart.ToolCall && (p.status == "running" || p.status == "streaming")
-                }
-                if (!msg.isStreaming && !hasLiveParts) {
-                    msg
-                } else {
-                    val fixedParts = if (hasLiveParts) {
-                        msg.parts.map { p ->
-                            if (p is ChatPart.ToolCall && (p.status == "running" || p.status == "streaming")) {
-                                p.copy(
-                                    status = "error",
-                                    error = p.error?.ifBlank { null } ?: "Server disconnected (Termux stopped)",
-                                )
-                            } else p
-                        }
-                    } else msg.parts
-                    msg.copy(
-                        isStreaming = false,
-                        parts = fixedParts,
-                        errorText = msg.errorText?.ifBlank { null } ?: "Connection lost — Termux / OpenCode server stopped.",
-                    )
-                }
-            }
             st.copy(
-                connection = ConnectionState.DISCONNECTED,
-                isSending = false,
-                activeSessionIds = emptySet(),
-                streamingText = "",
-                streamingReasoning = "",
-                messages = cleanedMessages,
+                connection = ConnectionState.CONNECTING,
                 serverStatuses = st.settings.activeServer?.id?.let { id ->
-                    st.serverStatuses + (id to ConnectionState.DISCONNECTED)
+                    st.serverStatuses + (id to ConnectionState.CONNECTING)
                 } ?: st.serverStatuses,
             )
+        }
+    }
+
+    private fun maybeAutoRestartLocalTermuxServer() {
+        val st = _state.value
+        val s = st.settings
+        val active = s.activeServer
+        val localSrv = s.servers.find { it.isTermuxLocal }
+        val isLocal = active?.isTermuxLocal == true || com.darkboyjyoti.opencode.data.isLocalhostUrl(s.serverUrl)
+        val pass = localSrv?.password?.trim().orEmpty().ifBlank { s.serverPassword.trim() }
+        val now = System.currentTimeMillis()
+        if (!ReconnectPolicy.shouldRestartLocalServer(
+                isLocalServer = isLocal,
+                autoStartTermux = s.autoStartTermux,
+                termuxInstalled = st.termuxInstalled,
+                hasTermuxPermission = st.hasTermuxPermission,
+                password = pass,
+                elapsedSinceLastRestartMs = now - lastServerRestartAttemptMs,
+            )
+        ) return
+        lastServerRestartAttemptMs = now
+        val port = localSrv?.let { com.darkboyjyoti.opencode.data.extractPortFromUrl(it.url) } ?: s.serverPort
+        val dir = localSrv?.workingDirectory?.ifBlank { s.workingDirectory } ?: s.workingDirectory
+        _state.update { it.copy(isStartingServer = true, connection = ConnectionState.CONNECTING) }
+        runCatching {
+            TermuxBridge.startOpenCodeServer(getApplication(), port, pass, dir, s.bindHost)
+        }.onFailure {
+            _state.update { state -> state.copy(isStartingServer = false) }
+        }
+    }
+
+    private suspend fun resyncAfterReconnect() {
+        val sid = _state.value.currentSession?.id
+        refreshSessionsOnly()
+        if (sid != null && _state.value.currentSession?.id == sid) {
+            loadMessages(sid)
+            if (sid in _state.value.activeSessionIds) {
+                startActivePollingFallback(sid, initialDelayMs = 500L)
+            }
         }
     }
 
     private fun startSseLoop() {
         sseJob?.cancel()
         sseJob = viewModelScope.launch {
+            var failedAttempts = 0
+            var probeFailures = 0
             while (isActive) {
+                if (_state.value.connection != ConnectionState.CONNECTED) {
+                    val info = runCatching { api.getServerInfo() }.getOrNull()
+                    if (info == null) {
+                        failedAttempts++
+                        probeFailures++
+                        if (ReconnectPolicy.shouldShowReconnecting(probeFailures)) {
+                            markServerReconnecting()
+                        }
+                        if (ReconnectPolicy.shouldRestartAfterFailures(probeFailures)) {
+                            maybeAutoRestartLocalTermuxServer()
+                        }
+                        delay(ReconnectPolicy.retryDelayMs(failedAttempts))
+                        continue
+                    }
+                    onServerConnected(info, startSse = false)
+                    resyncAfterReconnect()
+                    failedAttempts = 0
+                    probeFailures = 0
+                }
                 try {
                     api.subscribeEvents().collect { ev ->
+                        failedAttempts = 0
+                        probeFailures = 0
                         lastSseEventMs = System.currentTimeMillis()
                         handleEvent(ev)
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
-                    // Reconnect after brief backoff
+                    // Stream broke; probe and reconnect below.
                 }
-                delay(1200)
+                if (!isActive) return@launch
                 val alive = runCatching { api.getServerInfo() }.getOrNull()
                 if (alive == null) {
-                    handleServerDisconnected()
-                    return@launch
+                    failedAttempts++
+                    probeFailures++
+                    if (ReconnectPolicy.shouldShowReconnecting(probeFailures)) {
+                        markServerReconnecting()
+                    }
+                    if (ReconnectPolicy.shouldRestartAfterFailures(probeFailures)) {
+                        maybeAutoRestartLocalTermuxServer()
+                    }
+                    delay(ReconnectPolicy.retryDelayMs(failedAttempts))
+                } else {
+                    probeFailures = 0
+                    if (_state.value.connection != ConnectionState.CONNECTED) {
+                        onServerConnected(alive, startSse = false)
+                        resyncAfterReconnect()
+                    }
+                    failedAttempts = 0
+                    delay(500)
                 }
             }
         }
@@ -1648,8 +1710,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (active == null) {
                     val alive = runCatching { api.getServerInfo() }.getOrNull()
                     if (alive == null) {
-                        handleServerDisconnected()
-                        break
+                        if (sseJob?.isActive != true) startSseLoop()
+                        delay(1500)
+                        continue
                     }
                     delay(1500)
                     continue

@@ -5,7 +5,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -17,7 +16,6 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import com.darkboyjyoti.opencode.MainActivity
 import com.darkboyjyoti.opencode.R
 import java.util.concurrent.Executors
 import kotlin.math.PI
@@ -217,8 +215,7 @@ class FeedbackManager(private val context: Context) {
             if (!granted) return
         }
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val tapIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        val tapIntent = openMainActivityIntent(context).apply {
             if (!sessionId.isNullOrBlank()) {
                 putExtra(EXTRA_OPEN_SESSION_ID, sessionId)
             }
