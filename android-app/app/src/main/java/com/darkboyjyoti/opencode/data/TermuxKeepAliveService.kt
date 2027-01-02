@@ -233,6 +233,14 @@ class TermuxKeepAliveService : Service() {
             .build()
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep the foreground service and its notification alive when the task is swiped away.
+        if (_isRunning.value) {
+            runCatching { startForegroundCompat(buildNotification()) }
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         releaseLocks()
         _isRunning.value = false
